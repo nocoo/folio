@@ -429,6 +429,12 @@ const server = await createApp({
   mediaRoot,
   dataDir,
   dist: path.join(root, 'dist'),
+  devUser: {
+    name: process.env.DEV_USER_NAME || 'Studio Owner',
+    email: process.env.DEV_USER_EMAIL || 'owner@folio.studio',
+    avatar:
+      process.env.DEV_USER_AVATAR || 'https://picsum.photos/id/64/160/160',
+  },
 });
 await new Promise((resolve) => server.listen(port, host, resolve));
 console.log(

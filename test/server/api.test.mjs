@@ -139,7 +139,7 @@ test('disabling and enabling PIN preserves the current session and establishes o
       await (
         await fetch(`${f.url}/api/auth/status`, { headers: { Cookie: cookie } })
       ).json(),
-    ).toEqual({ enabled: false, unlocked: true });
+    ).toEqual({ enabled: false, unlocked: true, user: null });
     expect((await patch({ pinEnabled: true }, cookie)).status).toBe(200);
     expect(
       (await fetch(`${f.url}/api/index`, { headers: { Cookie: cookie } }))
@@ -266,6 +266,52 @@ test('realpath blocks symlink traversal and ffmpeg absence falls back', async ()
       if (previous === undefined) delete process.env.FFMPEG_BIN;
       else process.env.FFMPEG_BIN = previous;
     }
+  } finally {
+    await f.close();
+  }
+});
+
+test('auth status resolves Cloudflare Access identity headers and devUser fallback', async () => {
+  const f = await start({
+    devUser: { name: 'Studio Owner', email: 'owner@folio.studio' },
+  });
+  try {
+    const fallback = await (await fetch(`${f.url}/api/auth/status`)).json();
+    expect(fallback.user).toMatchObject({
+      name: 'Studio Owner',
+      email: 'owner@folio.studio',
+      source: 'local',
+    });
+    expect(fallback.user.avatar).toContain('gravatar.com/avatar/');
+
+    const fromHeader = await (
+      await fetch(`${f.url}/api/auth/status`, {
+        headers: {
+          'Cf-Access-Authenticated-User-Email': 'clara.lin@example.com',
+        },
+      })
+    ).json();
+    expect(fromHeader.user).toMatchObject({
+      name: 'Clara Lin',
+      email: 'clara.lin@example.com',
+      source: 'cloudflare-access',
+    });
+
+    const payload = Buffer.from(
+      JSON.stringify({ email: 'hannah@example.com', name: 'Hannah Park' }),
+    ).toString('base64url');
+    const fromJwt = await (
+      await fetch(`${f.url}/api/auth/status`, {
+        headers: {
+          'Cf-Access-Jwt-Assertion': `eyJhbGciOiJSUzI1NiJ9.${payload}.sig`,
+        },
+      })
+    ).json();
+    expect(fromJwt.user).toMatchObject({
+      name: 'Hannah Park',
+      email: 'hannah@example.com',
+      source: 'cloudflare-access',
+    });
   } finally {
     await f.close();
   }

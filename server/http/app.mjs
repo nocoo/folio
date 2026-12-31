@@ -1,7 +1,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   scan,
@@ -28,6 +28,59 @@ const defaults = {
   slideInterval: 3,
   gridColumns: 4,
 };
+
+function gravatarUrl(email) {
+  const digest = createHash('sha256')
+    .update(email.trim().toLowerCase())
+    .digest('hex');
+  return `https://www.gravatar.com/avatar/${digest}?s=80&d=404`;
+}
+
+function decodeJwtPayload(token) {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length < 2) return null;
+    const jsonText = Buffer.from(parts[1], 'base64url').toString('utf8');
+    return JSON.parse(jsonText);
+  } catch {
+    return null;
+  }
+}
+
+function nameFromEmail(email) {
+  const local = email.split('@')[0] || email;
+  return local
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((part) => part[0].toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function resolveAccessUser(req, fallbackUser) {
+  const jwt = decodeJwtPayload(req.headers['cf-access-jwt-assertion']);
+  const headerEmail = String(
+    req.headers['cf-access-authenticated-user-email'] || '',
+  ).trim();
+  const email = String(jwt?.email || headerEmail || '').trim();
+  if (email) {
+    const name = String(jwt?.name || '').trim() || nameFromEmail(email);
+    return {
+      name,
+      email,
+      avatar: gravatarUrl(email),
+      source: 'cloudflare-access',
+    };
+  }
+  if (fallbackUser?.email) {
+    return {
+      name: fallbackUser.name || nameFromEmail(fallbackUser.email),
+      email: fallbackUser.email,
+      avatar: fallbackUser.avatar || gravatarUrl(fallbackUser.email),
+      source: 'local',
+    };
+  }
+  return null;
+}
 const base = fileURLToPath(new URL('../../', import.meta.url));
 const emptyIndex = (registry) => ({
   schemaVersion: indexVersion,
@@ -160,11 +213,22 @@ export async function createApp(options = {}) {
           scanning: !!scanning,
           ready: !!data.scannedAt,
         });
-      if (route === '/api/auth/status')
+      if (route === '/api/auth/status') {
+        const devUser =
+          options.devUser ||
+          (process.env.DEV_USER_EMAIL
+            ? {
+                email: process.env.DEV_USER_EMAIL,
+                name: process.env.DEV_USER_NAME || undefined,
+                avatar: process.env.DEV_USER_AVATAR || undefined,
+              }
+            : null);
         return json(res, 200, {
           enabled: settings.pinEnabled,
           unlocked: auth(req),
+          user: resolveAccessUser(req, devUser),
         });
+      }
       if (route === '/api/auth/unlock' && method === 'POST') {
         const input = await body(req);
         if (!settings.pinEnabled)

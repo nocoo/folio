@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
   ContentIsland,
   Dialog,
   DialogContent,
@@ -16,6 +19,7 @@ import {
   SidebarNav,
   SidebarProvider,
   SidebarToggle,
+  SidebarUser,
   ThemeProvider,
   ThemeToggle,
   Toaster,
@@ -37,7 +41,6 @@ import {
   Camera,
   FolderOpen,
   Heart,
-  Lock,
   RefreshCw,
   Settings as SettingsIcon,
 } from '@nocoo/basalt/icons';
@@ -46,7 +49,14 @@ import '@nocoo/basalt/fonts.css';
 import '@nocoo/basalt/styles/standalone';
 import './style.css';
 import { ApiError, createClient } from './api/client';
-import type { Album, Index, Model, Settings, Video } from './api/types';
+import type {
+  Album,
+  AuthUser,
+  Index,
+  Model,
+  Settings,
+  Video,
+} from './api/types';
 import {
   type Route,
   albumColumns,
@@ -85,15 +95,42 @@ function readFavorites(): string[] {
   }
 }
 
+function userInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2)
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  return name.slice(0, 2).toUpperCase() || 'FS';
+}
+
+function useIsMobile() {
+  const [mobile, setMobile] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia('(max-width: 767px)').matches,
+  );
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 767px)');
+    const update = () => setMobile(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+  return mobile;
+}
+
 function App() {
+  const isMobile = useIsMobile();
   const [locked, setLocked] = useState<boolean | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [data, setData] = useState<Index>(emptyIndex);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [route, setRoute] = useState<Route>(() =>
     parseRoute(window.location.hash),
   );
   const [loadingRoute, setLoadingRoute] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const mobileTriggerRef = useRef<HTMLButtonElement>(null);
   const [series, setSeries] = useState('studio');
   const [search, setSearch] = useState('');
   const [dimension, setDimension] = useState('all');
@@ -146,7 +183,10 @@ function App() {
   useEffect(() => {
     void auth
       .status()
-      .then((s) => setLocked(!s.unlocked))
+      .then((s) => {
+        setLocked(!s.unlocked);
+        setUser(s.user ?? null);
+      })
       .catch(handleError);
   }, [handleError]);
 
@@ -178,7 +218,6 @@ function App() {
     }
   }, [data, series]);
 
-  // Synchronize route target data when navigating via URL hash or back/forward.
   useEffect(() => {
     if (locked !== false) return;
     if (route.page === 'model') {
@@ -283,32 +322,46 @@ function App() {
   const enabledSeries = Object.values(data.series).filter((s) => s.enabled);
   const activeSeries = data.series[series];
 
-  const breadcrumbs: { href?: string; label: string }[] = [
+  const trail: { href?: string; label: string }[] = [
     {
       label: activeSeries?.name || 'Archive',
-      href: route.page === 'list' ? undefined : formatRoute({ page: 'list' }),
+      href: formatRoute({ page: 'list' }),
     },
   ];
   if (route.page === 'favorites') {
-    breadcrumbs.push({ label: 'Favorites' });
+    trail.push({ label: 'Favorites' });
   } else if (route.page === 'settings') {
-    breadcrumbs.push({ label: 'Settings' });
+    trail.push({ label: 'Settings' });
   } else if (route.page === 'model' && model) {
-    breadcrumbs.push({ label: model.name });
+    trail.push({ label: model.name });
   } else if (route.page === 'album' && album) {
     if (model) {
-      breadcrumbs.push({
+      trail.push({
         label: model.name,
         href: formatRoute({ page: 'model', id: model.id }),
       });
     }
-    breadcrumbs.push({
+    trail.push({
       label: album.number === null ? 'Editorial' : issue(album.number),
     });
   }
+  const currentTrail = trail[trail.length - 1];
+  const ancestorTrail = trail.slice(0, -1);
 
-  const renderSidebarContent = (isDrawer: boolean) => (
-    <>
+  const displayName = user?.name || 'Studio Operator';
+  const displayEmail = user?.email || 'Cloudflare Access';
+
+  const userAvatar = (
+    <Avatar className="user-avatar">
+      {user?.avatar ? (
+        <AvatarImage src={user.avatar} alt={displayName} />
+      ) : null}
+      <AvatarFallback>{userInitials(displayName)}</AvatarFallback>
+    </Avatar>
+  );
+
+  const renderSidebar = (inDrawer: boolean) => (
+    <Sidebar resizable={!inDrawer} aria-label="Studio sidebar">
       <SidebarHeader>
         <SidebarBrand
           logo={
@@ -319,9 +372,9 @@ function App() {
             />
           }
           name="Folio"
-          version="0.3.0"
+          version="v0.3.0"
           action={
-            isDrawer ? (
+            inDrawer ? (
               <SidebarToggle
                 mode="dismiss"
                 onDismiss={() => setDrawerOpen(false)}
@@ -383,125 +436,143 @@ function App() {
       </SidebarNav>
 
       <SidebarFooter>
-        <SidebarItem
-          icon={<Lock size={16} strokeWidth={1.5} aria-hidden="true" />}
-          label="Lock archive"
-          onClick={lock}
+        <SidebarUser
+          name={displayName}
+          email={displayEmail}
+          avatar={userAvatar}
+          signOutLabel="Lock archive"
+          onSignOut={lock}
         />
       </SidebarFooter>
-    </>
+    </Sidebar>
   );
 
   return (
-    <SidebarProvider storageKey="folio-sidebar-collapsed">
-      <AppShell layout="responsive">
+    <>
+      <AppShell layout="workspace" className="folio-shell">
         <AppSkipLink href="#main-content">Skip to content</AppSkipLink>
 
-        <Sidebar className="desktop-sidebar" aria-label="Primary sidebar">
-          {renderSidebarContent(false)}
-        </Sidebar>
-
-        <SidebarDrawer open={drawerOpen} onOpenChange={setDrawerOpen}>
-          {renderSidebarContent(true)}
-        </SidebarDrawer>
+        {!isMobile ? (
+          <SidebarProvider
+            collapsed={collapsed}
+            onCollapsedChange={setCollapsed}
+            storageKey="folio-sidebar-collapsed"
+          >
+            {renderSidebar(false)}
+          </SidebarProvider>
+        ) : (
+          <SidebarDrawer
+            open={drawerOpen}
+            onOpenChange={setDrawerOpen}
+            id="folio-sidebar-drawer"
+            returnFocusRef={mobileTriggerRef}
+          >
+            {renderSidebar(true)}
+          </SidebarDrawer>
+        )}
 
         <AppMain>
           <AppHeader
-            sticky
+            titleAs="span"
             leading={
-              <AppHeaderMenuButton
-                className="mobile-menu-btn"
-                onClick={() => setDrawerOpen(true)}
-              />
+              isMobile ? (
+                <AppHeaderMenuButton
+                  ref={mobileTriggerRef}
+                  onClick={() => setDrawerOpen(true)}
+                  aria-controls="folio-sidebar-drawer"
+                />
+              ) : null
             }
-            breadcrumbs={breadcrumbs}
+            breadcrumbs={
+              !isMobile && ancestorTrail.length > 0 ? ancestorTrail : undefined
+            }
             breadcrumbsLabel="Archive navigation"
+            title={currentTrail?.label}
             actions={
               <>
                 <HeaderAction label="Refresh index" onClick={scan}>
                   <RefreshCw size={16} strokeWidth={1.5} aria-hidden="true" />
-                </HeaderAction>
-                <HeaderAction label="Lock archive" onClick={lock}>
-                  <Lock size={16} strokeWidth={1.5} aria-hidden="true" />
                 </HeaderAction>
                 <ThemeToggle />
               </>
             }
           />
 
-          <ContentIsland id="main-content" className="folio-island">
-            {loadingRoute ? (
-              <Loading />
-            ) : route.page === 'list' ? (
-              <ArchiveView
-                data={data}
-                series={series}
-                search={search}
-                setSearch={setSearch}
-                dimension={dimension}
-                setDimension={setDimension}
-                letter={letter}
-                setLetter={setLetter}
-                sort={sort}
-                setSort={setSort}
-                open={openModel}
-                scan={scan}
-              />
-            ) : route.page === 'favorites' ? (
-              <ArchiveView
-                data={data}
-                series={series}
-                search={search}
-                setSearch={setSearch}
-                dimension={dimension}
-                setDimension={setDimension}
-                letter={letter}
-                setLetter={setLetter}
-                sort={sort}
-                setSort={setSort}
-                favoritesOnly
-                favoriteIds={favs}
-                open={openModel}
-                scan={scan}
-              />
-            ) : route.page === 'settings' ? (
-              <SettingsView
-                settings={settings}
-                data={data}
-                scanning={scanning}
-                save={save}
-                scan={scan}
-                lock={lock}
-              />
-            ) : route.page === 'model' && model ? (
-              <ModelView
-                model={model}
-                tab={tab}
-                setTab={setTab}
-                group={group}
-                setGroup={setGroup}
-                sort={detailSort}
-                setSort={setDetailSort}
-                openAlbum={openAlbum}
-                openVideo={(v) => {
-                  setVideo(v);
-                  setFallback(false);
-                }}
-              />
-            ) : route.page === 'album' && album ? (
-              <AlbumView
-                album={album}
-                grid={grid}
-                setGrid={setGrid}
-                open={(i, playing = false) => {
-                  setLight(i);
-                  setSlidePlaying(playing);
-                }}
-              />
-            ) : (
-              <Loading />
-            )}
-          </ContentIsland>
+          <div className="island-frame">
+            <ContentIsland className="folio-island">
+              {loadingRoute ? (
+                <Loading />
+              ) : route.page === 'list' ? (
+                <ArchiveView
+                  data={data}
+                  series={series}
+                  search={search}
+                  setSearch={setSearch}
+                  dimension={dimension}
+                  setDimension={setDimension}
+                  letter={letter}
+                  setLetter={setLetter}
+                  sort={sort}
+                  setSort={setSort}
+                  open={openModel}
+                  scan={scan}
+                />
+              ) : route.page === 'favorites' ? (
+                <ArchiveView
+                  data={data}
+                  series={series}
+                  search={search}
+                  setSearch={setSearch}
+                  dimension={dimension}
+                  setDimension={setDimension}
+                  letter={letter}
+                  setLetter={setLetter}
+                  sort={sort}
+                  setSort={setSort}
+                  favoritesOnly
+                  favoriteIds={favs}
+                  open={openModel}
+                  scan={scan}
+                />
+              ) : route.page === 'settings' ? (
+                <SettingsView
+                  settings={settings}
+                  data={data}
+                  scanning={scanning}
+                  save={save}
+                  scan={scan}
+                  lock={lock}
+                />
+              ) : route.page === 'model' && model ? (
+                <ModelView
+                  model={model}
+                  tab={tab}
+                  setTab={setTab}
+                  group={group}
+                  setGroup={setGroup}
+                  sort={detailSort}
+                  setSort={setDetailSort}
+                  openAlbum={openAlbum}
+                  openVideo={(v) => {
+                    setVideo(v);
+                    setFallback(false);
+                  }}
+                />
+              ) : route.page === 'album' && album ? (
+                <AlbumView
+                  album={album}
+                  grid={grid}
+                  setGrid={setGrid}
+                  open={(i, playing = false) => {
+                    setLight(i);
+                    setSlidePlaying(playing);
+                  }}
+                />
+              ) : (
+                <Loading />
+              )}
+            </ContentIsland>
+          </div>
         </AppMain>
       </AppShell>
 
@@ -539,7 +610,7 @@ function App() {
       )}
 
       <Toaster />
-    </SidebarProvider>
+    </>
   );
 }
 
@@ -551,7 +622,7 @@ createRoot(document.getElementById('root')!).render(
       }}
     >
       <LinkProvider>
-        <TooltipProvider>
+        <TooltipProvider delayDuration={0}>
           <App />
         </TooltipProvider>
       </LinkProvider>

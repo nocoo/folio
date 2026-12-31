@@ -64,4 +64,14 @@ export type Settings = {
   series?: Series[];
   capabilities?: { videoTranscode: boolean };
 };
-export type Auth = { enabled: boolean; unlocked: boolean };
+export type AuthUser = {
+  name: string;
+  email: string;
+  avatar?: string | null;
+  source?: 'cloudflare-access' | 'local';
+};
+export type Auth = {
+  enabled: boolean;
+  unlocked: boolean;
+  user?: AuthUser | null;
+};

@@ -15,26 +15,37 @@ body {
   display: block;
 }
 
+.user-avatar {
+  width: 32px;
+  height: 32px;
+}
+
 .loading-mark {
   border-radius: 14px;
   display: block;
 }
 
-.mobile-menu-btn {
-  display: none;
+.folio-shell {
+  height: 100dvh;
+  overflow: hidden;
 }
 
-@media (max-width: 767px) {
-  .desktop-sidebar {
-    display: none;
-  }
-  .mobile-menu-btn {
-    display: inline-flex;
+.island-frame {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  padding: 0 12px 12px;
+}
+
+@media (min-width: 768px) {
+  .island-frame {
+    padding: 0 20px 20px;
   }
 }
 
 .folio-island {
-  padding: clamp(16px, 2.5vw, 28px);
+  overflow-y: auto;
 }
 
 .page-stack {
