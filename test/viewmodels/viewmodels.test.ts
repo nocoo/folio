@@ -8,6 +8,8 @@ import {
   authViewModel,
   adjacent,
   albumColumns,
+  computeMasonryAspect,
+  computeMasonryPositions,
   detailItems,
   emptyIndex,
   formatRoute,
@@ -17,6 +19,7 @@ import {
   modelSummary,
   parseRoute,
   playback,
+  resolveMasonryColumns,
   seriesGroups,
   settingsViewModel,
   PAGE_SIZE,
@@ -435,4 +438,24 @@ test('client routes, URL helpers, viewmodel loaders and error branches', async (
     detailItems([album, { ...album, id: 'c', number: 2 }], 'all', 'latest')[0]
       .id,
   ).toBe('a');
+});
+
+test('masonry aspect, column resolution and shortest-column placement', () => {
+  expect(computeMasonryAspect(800, 400)).toBe(2);
+  expect(computeMasonryAspect(100, 1000)).toBe(0.42);
+  expect(computeMasonryAspect(1000, 100)).toBe(2.4);
+  expect(computeMasonryAspect(null, undefined)).toBe(3 / 4);
+  expect(resolveMasonryColumns(0, 4)).toBe(4);
+  expect(resolveMasonryColumns(390, 4)).toBe(2);
+  expect(resolveMasonryColumns(1200, 4)).toBe(4);
+  expect(resolveMasonryColumns(400, 6, 170, 12)).toBe(2);
+
+  const layout = computeMasonryPositions(4, 2, 412, 12, (idx) =>
+    idx === 0 ? 300 : 100,
+  );
+  expect(layout.placements[0]).toEqual({ x: 0, y: 0, width: 200, column: 0 });
+  expect(layout.placements[1]).toEqual({ x: 212, y: 0, width: 200, column: 1 });
+  expect(layout.placements[2].column).toBe(1);
+  expect(layout.placements[3].column).toBe(1);
+  expect(layout.totalHeight).toBe(324);
 });

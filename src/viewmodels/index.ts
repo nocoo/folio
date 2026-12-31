@@ -7,3 +7,4 @@ export * from './settingsViewModel';
 export * from './paginationViewModel';
 export * from './favoritesViewModel';
 export * from './routerViewModel';
+export * from './masonryViewModel';

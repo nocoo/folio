@@ -16,27 +16,60 @@ const photoCacheDir = path.resolve(
 );
 const mediaRoot = path.join(fixtureRoot, 'media');
 const dataDir = path.join(fixtureRoot, 'data');
-const markerFile = path.join(fixtureRoot, '.ready-studio-v3');
+const markerFile = path.join(fixtureRoot, '.ready-studio-v4');
 const port = Number(process.env.PORT || 7074);
 const host = process.env.HOST || '127.0.0.1';
 const shouldReset = process.argv.includes('--reset');
 const seedOnly = process.argv.includes('--seed-only');
 
-// Curated free photography IDs from Lorem Picsum (Unsplash open catalog, 600x800 portrait).
-const PHOTO_IDS = [
-  64, 65, 91, 129, 177, 219, 237, 250, 274, 319, 325, 331, 338, 342, 349, 366,
-  375, 399, 433, 447, 453, 473, 513, 531, 550, 582, 602, 628, 659, 669, 684,
-  718, 766, 823, 836, 883,
+// Curated free photography IDs from Lorem Picsum with mixed portrait, landscape, and square ratios.
+const PHOTO_SPECS = [
+  [64, 600, 800],
+  [65, 800, 533],
+  [91, 600, 800],
+  [129, 800, 533],
+  [177, 640, 640],
+  [219, 600, 800],
+  [237, 800, 533],
+  [250, 600, 800],
+  [274, 840, 500],
+  [319, 600, 800],
+  [325, 800, 533],
+  [331, 640, 640],
+  [338, 600, 800],
+  [342, 800, 533],
+  [349, 600, 800],
+  [366, 840, 500],
+  [375, 600, 800],
+  [399, 800, 533],
+  [433, 600, 800],
+  [447, 640, 640],
+  [453, 800, 533],
+  [473, 600, 800],
+  [513, 800, 533],
+  [531, 600, 800],
+  [550, 840, 500],
+  [582, 600, 800],
+  [602, 800, 533],
+  [628, 640, 640],
+  [659, 600, 800],
+  [669, 800, 533],
+  [684, 600, 800],
+  [718, 840, 500],
+  [766, 600, 800],
+  [823, 800, 533],
+  [836, 600, 800],
+  [883, 640, 640],
 ];
 
 async function fetchFreePhotos() {
   await fs.mkdir(photoCacheDir, { recursive: true });
   const results = [];
-  const queue = [...PHOTO_IDS];
+  const queue = [...PHOTO_SPECS];
   const workers = Array.from({ length: 6 }, async () => {
     while (queue.length) {
-      const id = queue.shift();
-      const cached = path.join(photoCacheDir, `picsum-${id}.jpg`);
+      const [id, w, h] = queue.shift();
+      const cached = path.join(photoCacheDir, `picsum-${id}-${w}x${h}.jpg`);
       try {
         const stat = await fs.stat(cached);
         if (stat.size > 4096) {
@@ -47,7 +80,7 @@ async function fetchFreePhotos() {
         // Not cached yet.
       }
       try {
-        const res = await fetch(`https://picsum.photos/id/${id}/600/800`, {
+        const res = await fetch(`https://picsum.photos/id/${id}/${w}/${h}`, {
           redirect: 'follow',
           signal: AbortSignal.timeout(10000),
         });

@@ -653,6 +653,32 @@ textarea {
   }
 }
 
+.masonry-grid {
+  width: 100%;
+  min-width: 0;
+}
+
+.masonry-cell {
+  min-width: 0;
+}
+
+.masonry-tile {
+  position: relative;
+  width: 100%;
+  border-radius: var(--basalt-radius-md);
+  overflow: hidden;
+  background: hsl(var(--basalt-muted));
+  contain: layout paint style;
+}
+
+.natural-photo {
+  object-position: center;
+}
+
+.masonry-tile:hover .gallery-image.loaded {
+  transform: scale(1.03);
+}
+
 .photo-tile {
   position: relative;
   aspect-ratio: 3 / 4;
