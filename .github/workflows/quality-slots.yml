@@ -1,0 +1,305 @@
+name: Quality Slots
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: '1.5.0'
+  NODE_VERSION: '26.15.1'
+
+jobs:
+  s1-types:
+    name: 'S1: Types'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/bun-check@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          install-policy: blocked
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  s2-lint:
+    name: 'S2: Lint'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/bun-lint-fmt@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          install-deps: 'false'
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  s3-workflow:
+    name: 'S3: Workflow'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/lint-workflows@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  g1-secrets:
+    name: 'G1: Secrets'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: nocoo/base-ci/.github/actions/scan-secrets@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  g2-dependencies:
+    name: 'G2: Dependencies'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/scan-dependencies@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          lockfiles: 'bun.lock'
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  b1-build:
+    name: 'B1: Build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/setup-js@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          package-manager: bun
+          runtime-version: ${{ env.BUN_VERSION }}
+          node-version: ${{ env.NODE_VERSION }}
+          install-policy: project
+      - name: Ensure ffmpeg is available for icon derivation
+        run: command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+      - name: Build frontend and icons
+        run: bun run build
+      - name: Upload built dist
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: folio-dist
+          path: |
+            dist
+            public
+            ui/images
+          if-no-files-found: error
+          retention-days: 1
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  l1-unit:
+    name: 'L1: Unit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/bun-test@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          install-policy: blocked
+          command: bun run test:unit:coverage
+          coverage-dir: coverage
+          min-lines: '90'
+          min-functions: '90'
+          source-globs: |
+            server/domain/**/*.mjs
+            src/api/client.ts
+            src/viewmodels/**/*.ts
+          exclude-globs: |
+            **/*.test.ts
+            **/*.test.tsx
+            **/*.test.mjs
+            **/*.d.ts
+            src/api/types.ts
+            src/viewmodels/index.ts
+            src/main.tsx
+            src/views/**
+            src/components/**
+            scripts/**
+            server/http/**
+            server/index.mjs
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  l2-runtime:
+    name: 'L2: Runtime'
+    runs-on: ubuntu-latest
+    if: ${{ vars.ENABLE_L2 == 'true' }}
+    steps:
+      - run: echo "N/A - standalone Node.js NAS runtime, not a Cloudflare Worker"
+
+  l3-integration:
+    name: 'L3: Integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/setup-js@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          package-manager: bun
+          runtime-version: ${{ env.BUN_VERSION }}
+          node-version: ${{ env.NODE_VERSION }}
+          install-policy: blocked
+      - name: Run HTTP and runtime integration tests
+        run: bun run test:integration
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  l4-e2e:
+    name: 'L4: E2E'
+    runs-on: ubuntu-latest
+    needs: [b1-build]
+    timeout-minutes: 15
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/setup-js@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          package-manager: bun
+          runtime-version: ${{ env.BUN_VERSION }}
+          node-version: ${{ env.NODE_VERSION }}
+          install-policy: project
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: folio-dist
+      - uses: nocoo/base-ci/.github/actions/setup-playwright@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          package-manager: bun
+          browsers: chromium
+          install-deps: 'auto'
+      - name: Run Playwright E2E checks
+        run: bun run test:e2e
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  p1-package:
+    name: 'P1: Package'
+    runs-on: ubuntu-latest
+    needs: [b1-build]
+    timeout-minutes: 10
+    outputs:
+      tested-sha: ${{ steps.record-sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nocoo/base-ci/.github/actions/setup-js@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          package-manager: bun
+          runtime-version: ${{ env.BUN_VERSION }}
+          node-version: ${{ env.NODE_VERSION }}
+          install-policy: project
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: folio-dist
+      - name: Ensure ffmpeg is available for SPK icon check
+        run: command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+      - name: Verify SPK shell and user-space runtime bundle
+        run: bun run test:package
+      - name: Record tested SHA
+        id: record-sha
+        if: always()
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  z1-gate:
+    name: 'Z1: Gate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs:
+      - s1-types
+      - s2-lint
+      - s3-workflow
+      - g1-secrets
+      - g2-dependencies
+      - b1-build
+      - l1-unit
+      - l2-runtime
+      - l3-integration
+      - l4-e2e
+      - p1-package
+    outputs:
+      tested-sha: ${{ steps.gate.outputs.tested-sha }}
+    steps:
+      - id: gate
+        uses: nocoo/base-ci/.github/actions/z1-gate@38ddab065c72a86abb85ebf9d88404fc95e257aa # v2026.29
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          expected-sha: ${{ github.sha }}
+          required-jobs: |
+            s1-types=S1: Types
+            s2-lint=S2: Lint
+            s3-workflow=S3: Workflow
+            g1-secrets=G1: Secrets
+            g2-dependencies=G2: Dependencies
+            b1-build=B1: Build
+            l1-unit=L1: Unit
+            l3-integration=L3: Integration
+            l4-e2e=L4: E2E
+            p1-package=P1: Package
+          skipped-jobs: 'l2-runtime=L2: Runtime'

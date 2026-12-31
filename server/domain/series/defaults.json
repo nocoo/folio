@@ -1,0 +1,57 @@
+{
+  "series": [
+    {
+      "id": "studio",
+      "name": "Studio Archive",
+      "enabled": true,
+      "adapter": "studio",
+      "sources": [
+        { "dir": "Studio-Editorial", "kind": "photo", "group": "Editorial" },
+        { "dir": "Studio-Portrait", "kind": "photo", "group": "Portrait" },
+        { "dir": "Studio-Outdoor", "kind": "photo", "group": "Outdoor" },
+        { "dir": "Studio-Lookbook", "kind": "free", "group": "Lookbook" },
+        { "dir": "Studio-Film", "kind": "video", "group": "Film" }
+      ]
+    },
+    {
+      "id": "travel",
+      "name": "Field & Travel",
+      "enabled": false,
+      "adapter": "generic",
+      "sources": [
+        { "dir": "Travel-Coast", "kind": "photo", "group": "Coast" },
+        { "dir": "Travel-City", "kind": "photo", "group": "City" }
+      ],
+      "photoPattern": "^No\\.?(?<number>\\d+)\\s*[_ -]?\\s*(?<model>.+)$",
+      "videoPattern": "^(?<model>.+?)(?:[ _-](?<number>\\d+))?$"
+    },
+    {
+      "id": "monochrome",
+      "name": "Monochrome Studies",
+      "enabled": false,
+      "adapter": "generic",
+      "sources": [
+        { "dir": "Monochrome-Archive", "kind": "photo", "group": "Monochrome" }
+      ],
+      "photoPattern": "^No\\.?(?<number>\\d+)\\s*[_ -]?\\s*(?<model>.+)$"
+    },
+    {
+      "id": "analog",
+      "name": "Medium Format Film",
+      "enabled": false,
+      "adapter": "generic",
+      "sources": [{ "dir": "Analog-120", "kind": "photo", "group": "Analog" }],
+      "photoPattern": "^No\\.?(?<number>\\d+)\\s*[_ -]?\\s*(?<model>.+)$"
+    },
+    {
+      "id": "commissions",
+      "name": "Client Commissions",
+      "enabled": false,
+      "adapter": "generic",
+      "sources": [
+        { "dir": "Commissions", "kind": "photo", "group": "Commission" }
+      ],
+      "photoPattern": "^No\\.?(?<number>\\d+)\\s*[_ -]?\\s*(?<model>.+)$"
+    }
+  ]
+}

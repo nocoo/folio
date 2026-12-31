@@ -1,0 +1,34 @@
+#!/usr/bin/env sh
+# pre-commit: staged index checks (S1, S2, S3, G1, L1).
+set -eu
+
+STAGED_ALL="$(git diff --cached --name-only --diff-filter=ACMRD)"
+if [ -z "$STAGED_ALL" ]; then
+  exit 0
+fi
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks not found in PATH" >&2
+  exit 127
+fi
+gitleaks git --staged --no-banner --redact
+
+STAGED_WF="$(printf '%s\n' "$STAGED_ALL" | grep -E '^\.github/workflows/.*\.ya?ml$' || true)"
+if [ -n "$STAGED_WF" ]; then
+  if ! command -v actionlint >/dev/null 2>&1; then
+    echo "pre-commit: actionlint not found in PATH" >&2
+    exit 127
+  fi
+  actionlint
+fi
+
+STAGED_CODE="$(printf '%s\n' "$STAGED_ALL" | grep -E '\.(ts|tsx|js|jsx|mjs|cjs|json)$' || true)"
+if [ -n "$STAGED_CODE" ]; then
+  bun fmt --check --staged --no-script
+  bun lint --staged --no-script --max-warnings=0
+  bun run typecheck
+  bun run test:unit:coverage
+  bun run check:coverage
+fi
+
+echo "✓ pre-commit passed"

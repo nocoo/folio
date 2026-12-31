@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-spk/
+coverage/
+.local/
+*.local
+!package.json

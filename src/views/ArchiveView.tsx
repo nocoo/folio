@@ -1,0 +1,251 @@
+import { Button, Input, Spinner } from '@nocoo/basalt';
+import { Empty } from '@nocoo/basalt/components/empty';
+import { PageHeader } from '@nocoo/basalt/components/page-header';
+import { SectionRule } from '@nocoo/basalt/components/section-rule';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@nocoo/basalt/components/select';
+import { StatCard, StatGrid } from '@nocoo/basalt/components/stat-card';
+import { Image as ImageIcon, RefreshCw, Search } from '@nocoo/basalt/icons';
+import type { Index, Model } from '../api/types';
+import {
+  archiveState,
+  letters,
+  paginationKey,
+  seriesGroups,
+  usePagination,
+} from '../viewmodels';
+import { GalleryCard, Loading, PageBar, format, issue } from '../components/ui';
+
+export function ArchiveView({
+  data,
+  series,
+  search,
+  setSearch,
+  dimension,
+  setDimension,
+  letter,
+  setLetter,
+  sort,
+  setSort,
+  favoritesOnly = false,
+  favoriteIds,
+  open,
+  scan,
+}: {
+  data: Index;
+  series: string;
+  search: string;
+  setSearch: (v: string) => void;
+  dimension: string;
+  setDimension: (v: string) => void;
+  letter: string;
+  setLetter: (v: string) => void;
+  sort: string;
+  setSort: (v: string) => void;
+  favoritesOnly?: boolean;
+  favoriteIds?: readonly string[];
+  open: (v: Model) => void;
+  scan: () => void;
+}) {
+  const { active, filtered } = archiveState(
+    data,
+    series,
+    search,
+    dimension,
+    letter,
+    sort,
+    favoritesOnly ? favoriteIds : undefined,
+  );
+  const groups = seriesGroups(active);
+  const pagination = usePagination(
+    filtered,
+    paginationKey(
+      series,
+      favoritesOnly ? 'fav' : 'all',
+      search,
+      dimension,
+      letter,
+      sort,
+    ),
+  );
+
+  return (
+    <div className="page-stack">
+      <PageHeader
+        title={favoritesOnly ? 'Favorites' : active?.name || 'Studio Archive'}
+        description={
+          data.scannedAt
+            ? `Personal photography studio archive · Indexed ${new Date(data.scannedAt).toLocaleString()}`
+            : 'Personal photography studio archive · Ready to scan'
+        }
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            loading={data.scanning}
+            icon={<RefreshCw size={15} strokeWidth={1.5} aria-hidden="true" />}
+            onClick={scan}
+          >
+            {data.scanning ? 'Scanning…' : 'Refresh index'}
+          </Button>
+        }
+        filters={
+          <div className="filters-row">
+            <div className="search-field">
+              <Search
+                size={15}
+                strokeWidth={1.5}
+                className="search-icon"
+                aria-hidden="true"
+              />
+              <Input
+                aria-label="Search subjects or issue"
+                placeholder="Search subjects or issue…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <Select value={dimension} onValueChange={setDimension}>
+              <SelectTrigger aria-label="Filter category">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All categories</SelectItem>
+                <SelectItem value="photo">Photo sets</SelectItem>
+                <SelectItem value="video">Films</SelectItem>
+                {groups.map((g) => (
+                  <SelectItem key={g} value={g}>
+                    {g} ({format(active?.groups[g] || 0)})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={sort} onValueChange={setSort}>
+              <SelectTrigger aria-label="Sort">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="albums">Most photo sets</SelectItem>
+                <SelectItem value="latest">Latest issue</SelectItem>
+                <SelectItem value="name">Name A–Z</SelectItem>
+                <SelectItem value="images">Most frames</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        }
+      />
+
+      {!favoritesOnly && (
+        <StatGrid columns={4}>
+          {[
+            ['Subjects', active?.models],
+            ['Photo sets', active?.albums],
+            ['Frames', active?.images],
+            ['Films', active?.videos],
+          ].map(([label, value]) => (
+            <StatCard
+              key={String(label)}
+              title={String(label)}
+              value={Number(value || 0)}
+              loading={data.scanning && !data.ready}
+            />
+          ))}
+        </StatGrid>
+      )}
+
+      <div className="alphabet" role="group" aria-label="Filter by letter">
+        <Button
+          variant={!letter ? 'secondary' : 'ghost'}
+          size="sm"
+          onClick={() => setLetter('')}
+        >
+          ALL
+        </Button>
+        {letters.map((l) => (
+          <Button
+            key={l}
+            size="sm"
+            variant={letter === l ? 'secondary' : 'ghost'}
+            onClick={() => setLetter(letter === l ? '' : l)}
+          >
+            {l}
+          </Button>
+        ))}
+      </div>
+
+      <SectionRule
+        title={`${filtered.length} ${filtered.length === 1 ? 'Subject' : 'Subjects'}`}
+        actions={
+          data.scanning && data.ready ? (
+            <span className="scan-status" role="status">
+              <Spinner size="sm" /> Updating archive…
+            </span>
+          ) : null
+        }
+      />
+
+      {(data.scanning && !data.ready) || !Object.keys(data.series).length ? (
+        <>
+          <p role="status" className="muted-caption">
+            Indexing your studio archive…
+          </p>
+          <Loading />
+        </>
+      ) : (
+        <div className="model-grid">
+          {pagination.items.map((m) => (
+            <GalleryCard
+              key={m.id}
+              id={m.id}
+              kind="model"
+              title={m.name}
+              album={m.cover}
+              index={m.coverIndex || 0}
+              badge={
+                m.first !== null && m.latest !== null && m.first !== m.latest
+                  ? `${issue(m.first)} – ${issue(m.latest)}`
+                  : m.latest !== null
+                    ? issue(m.latest)
+                    : 'STUDIO'
+              }
+              chips={[
+                `${m.albums.length} sets`,
+                ...(m.videos.length ? [`${m.videos.length} films`] : []),
+                `${format(m.images)} frames`,
+              ]}
+              open={() => open(m)}
+            />
+          ))}
+        </div>
+      )}
+
+      {!filtered.length &&
+        !data.scanning &&
+        !!Object.keys(data.series).length && (
+          <Empty
+            className="empty"
+            icon={<ImageIcon size={36} strokeWidth={1.5} aria-hidden="true" />}
+            title={
+              favoritesOnly ? 'No favorites yet.' : 'No matching subjects.'
+            }
+            description={
+              favoritesOnly
+                ? 'Mark subjects with the heart icon to collect them here.'
+                : data.scannedAt
+                  ? 'Try another filter or search query.'
+                  : 'Refresh the index to discover your studio collection.'
+            }
+          />
+        )}
+
+      {filtered.length > 0 && (
+        <PageBar value={pagination} change={pagination.change} />
+      )}
+    </div>
+  );
+}

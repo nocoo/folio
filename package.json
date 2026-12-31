@@ -1,0 +1,42 @@
+{
+  "name": "folio",
+  "version": "0.3.0",
+  "private": true,
+  "trustedDependencies": [
+    "esbuild"
+  ],
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "dev:local": "node scripts/dev-local.mjs",
+    "start": "node server/index.mjs",
+    "test": "bun test",
+    "test:unit": "bun test test/domain test/viewmodels test/views",
+    "test:unit:coverage": "bun test test/domain test/viewmodels test/views --coverage --coverage-reporter=text --coverage-reporter=lcov --coverage-dir=coverage",
+    "test:integration": "bun test test/server",
+    "test:package": "bun test test/spk",
+    "test:e2e": "node scripts/browser-check.mjs",
+    "test:browser": "bun run build && node scripts/browser-check.mjs",
+    "typecheck": "bun check --no-script",
+    "check": "bun fmt --check --no-script && bun lint --no-script --max-warnings=0 && bun run typecheck",
+    "check:coverage": "node scripts/check-lcov.mjs",
+    "build": "bun run icons && vite build",
+    "icons": "node scripts/icons.mjs",
+    "build:spk": "node scripts/build-spk.mjs",
+    "build:runtime": "node scripts/build-runtime.mjs"
+  },
+  "dependencies": {
+    "@nocoo/basalt": "3.10.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.6",
+    "@types/react": "19.1.12",
+    "@types/react-dom": "19.1.9",
+    "playwright": "1.66.1",
+    "typescript": "5.9.2",
+    "vite": "7.1.7"
+  }
+}

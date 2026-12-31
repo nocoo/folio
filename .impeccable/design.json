@@ -1,0 +1,214 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-31T02:57:33Z",
+  "title": "Design System: Folio",
+  "extensions": {
+    "colorMeta": {
+      "warm-black": {
+        "role": "neutral",
+        "displayName": "Warm black",
+        "canonical": "#131110",
+        "tonalRamp": [
+          "#100e0d",
+          "#131110",
+          "#191715",
+          "#211c18",
+          "#332c27",
+          "#75685c",
+          "#b5a697",
+          "#eee8df"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel",
+        "canonical": "#1b1816",
+        "tonalRamp": [
+          "#100e0d",
+          "#1b1816",
+          "#251f1b",
+          "#332a24",
+          "#493b30",
+          "#806d5b",
+          "#c0ac96",
+          "#eee8df"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Line",
+        "canonical": "#332c27",
+        "tonalRamp": [
+          "#100e0d",
+          "#211b17",
+          "#332c27",
+          "#493b30",
+          "#6b5745",
+          "#9c8166",
+          "#ceb49a",
+          "#eee8df"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "#a99b8d",
+        "tonalRamp": [
+          "#1b1715",
+          "#332a24",
+          "#54483c",
+          "#766456",
+          "#a99b8d",
+          "#c4b5a6",
+          "#e2d6ca",
+          "#f4eee8"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Copper",
+        "canonical": "#e8c29b",
+        "tonalRamp": [
+          "#251a12",
+          "#493324",
+          "#74503a",
+          "#a87551",
+          "#d49a6f",
+          "#e8c29b",
+          "#f0d1b0",
+          "#fff3e4"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#eee8df",
+        "tonalRamp": [
+          "#191715",
+          "#332c27",
+          "#675a4f",
+          "#998979",
+          "#c3b4a4",
+          "#eee8df",
+          "#f5eee6",
+          "#fffaf3"
+        ]
+      },
+      "status": {
+        "role": "secondary",
+        "displayName": "Status",
+        "canonical": "#9ca88e",
+        "tonalRamp": [
+          "#151b13",
+          "#263020",
+          "#414e34",
+          "#6d8058",
+          "#9ca88e",
+          "#a6b391",
+          "#ccd6be",
+          "#eff4e9"
+        ]
+      },
+      "overlay": {
+        "role": "neutral",
+        "displayName": "Overlay",
+        "canonical": "#000b",
+        "tonalRamp": [
+          "#000",
+          "#080706",
+          "#000b",
+          "#131110",
+          "#191715",
+          "#332c27",
+          "#75685c",
+          "#eee8df"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Archive and profile headings."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "cover-hover",
+        "value": "transform .35s ease",
+        "purpose": "Slight cover lift without obscuring imagery."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "wide",
+        "value": "1100px"
+      },
+      {
+        "name": "medium",
+        "value": "760px"
+      },
+      {
+        "name": "small",
+        "value": "480px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The primary action, such as starting a slideshow.",
+      "html": "<button class=\"ds-btn-primary\">Slideshow</button>",
+      "css": ".ds-btn-primary{background:#e8c29b;color:#211914;border:1px solid #e8c29b;border-radius:6px;padding:11px 15px}.ds-btn-primary:hover{background:#f0d1b0}.ds-btn-primary:focus-visible{outline:2px solid #e8c29b;outline-offset:3px}.ds-btn-primary:active{background:#d49a6f}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "description": "Non-destructive secondary controls.",
+      "html": "<button class=\"ds-btn-secondary\">Refresh index</button>",
+      "css": ".ds-btn-secondary{background:transparent;color:#eee8df;border:1px solid #4b3d32;border-radius:6px;padding:11px 15px}.ds-btn-secondary:hover{color:#e8c29b;border-color:#e8c29b}.ds-btn-secondary:focus-visible{outline:2px solid #e8c29b}.ds-btn-secondary:active{background:#33271e}"
+    },
+    {
+      "name": "Filter",
+      "kind": "chip",
+      "description": "A selectable archive dimension.",
+      "html": "<button class=\"ds-chip\">Photos</button>",
+      "css": ".ds-chip{background:#33271e;color:#e8c29b;border:0;border-radius:4px;padding:8px 9px}.ds-chip:hover,.ds-chip:focus-visible{color:#f0d1b0}.ds-chip:active{background:#493b30}"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "description": "The search field.",
+      "html": "<input class=\"ds-input\" placeholder=\"Search models or issue…\">",
+      "css": ".ds-input{color:#eee8df;background:#1b1715;border:1px solid #332c27;border-radius:6px;padding:11px 12px}.ds-input:focus-visible{outline:2px solid #e8c29b}.ds-input::placeholder{color:#a99b8d}"
+    },
+    {
+      "name": "Portrait Card",
+      "kind": "card",
+      "description": "Top-aligned portrait and readable model metadata.",
+      "html": "<article class=\"ds-card\"><div></div><strong>Clara Lin</strong></article>",
+      "css": ".ds-card{color:#eee8df;width:160px}.ds-card div{aspect-ratio:3/4;background:#211c18;border-radius:6px}.ds-card strong{display:block;margin-top:10px}.ds-card:hover{color:#e8c29b}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The private photographic archive",
+    "overview": "Warm black surrounds imagery without competing with it. The archive is deliberately restrained and editorial: a broad title, a compact statistics strip, and portrait covers are the primary reading order. The supplied brief pins the dark gallery/editorial world and its archive-first experience.",
+    "keyCharacteristics": [],
+    "rules": [],
+    "dos": [
+      "Do preserve warm black, copper accents and top-aligned portrait imagery.",
+      "Do retain keyboard focus and readable metadata."
+    ],
+    "donts": [
+      "Don't use sensitive branding or replace actual portraits with fabricated imagery.",
+      "Don't obscure imagery with decorative overlays."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "9e5079e72421b1927216c20e378519eb076e141a155c221d701546ab8133684f"
+  }
+}

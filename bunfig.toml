@@ -1,0 +1,22 @@
+[fmt]
+singleQuote = true
+ignorePatterns = ["dist/**", "dist-spk/**", "coverage/**", ".local/**"]
+
+[lint]
+ignorePatterns = ["dist/**", "dist-spk/**", "coverage/**", ".local/**"]
+
+[lint.rules]
+"bun:test/no-focused-tests" = "error"
+"bun:test/no-disabled-tests" = "error"
+
+[test]
+coverageSkipTestFiles = true
+coveragePathIgnorePatterns = [
+  "test/**",
+  "scripts/**",
+  "src/views/**",
+  "src/components/**",
+  "src/main.tsx",
+  "src/api/types.ts",
+  "src/viewmodels/index.ts",
+]

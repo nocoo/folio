@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "SYNO.SDS.Folio": {
+      "title": "Folio",
+      "desc": "Visual Archive",
+      "icon": "images/folio_{0}.png",
+      "type": "url",
+      "url": "https://folio.lizheng.me/",
+      "allUsers": true,
+      "allowMultiInstance": true
+    }
+  }
+}

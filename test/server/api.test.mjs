@@ -1,0 +1,272 @@
+import { test, expect } from 'bun:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../../server/http/app.mjs';
+import { fixturePng } from '../../scripts/icons.mjs';
+import { safePath } from '../../server/domain/scanner.mjs';
+
+async function fixture() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-api-'));
+  const media = path.join(root, 'media');
+  const data = path.join(root, 'data');
+  await fs.mkdir(path.join(media, 'Studio-Editorial', 'No.1300 Clara'), {
+    recursive: true,
+  });
+  await fs.mkdir(path.join(media, 'Studio-Film'), { recursive: true });
+  await fs.writeFile(
+    path.join(media, 'Studio-Editorial', 'No.1300 Clara', '1.png'),
+    fixturePng(48),
+  );
+  await fs.writeFile(
+    path.join(media, 'Studio-Editorial', 'No.1300 Clara', 'cover.png'),
+    fixturePng(64),
+  );
+  await fs.writeFile(
+    path.join(media, 'Studio-Film', 'HD001 Iris0909.mp4'),
+    Buffer.from('0123456789abcdef'),
+  );
+  return { root, media, data };
+}
+async function start(options = {}) {
+  const f = await fixture();
+  const server = await createApp({
+    dataDir: f.data,
+    mediaRoot: f.media,
+    ...options,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  if (!options.scanDelay) await server.folio.refresh();
+  return {
+    ...f,
+    server,
+    url: `http://127.0.0.1:${server.address().port}`,
+    async close() {
+      await new Promise((resolve) => server.close(resolve));
+      await fs.rm(f.root, { recursive: true, force: true });
+    },
+  };
+}
+async function unlock(url, pin = '0000') {
+  return fetch(`${url}/api/auth/unlock`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin }),
+  });
+}
+function headers(token) {
+  return { Authorization: `Bearer ${token}` };
+}
+
+test('PIN protects data and media, supports sessions and persists settings', async () => {
+  const f = await start();
+  try {
+    expect((await fetch(`${f.url}/api/health`)).status).toBe(200);
+    expect((await fetch(`${f.url}/api/index`)).status).toBe(401);
+    expect((await fetch(`${f.url}/api/thumb/nope/0`)).status).toBe(401);
+    expect((await unlock(f.url, '1111')).status).toBe(401);
+    const response = await unlock(f.url);
+    expect(response.status).toBe(200);
+    const token = (await response.json()).token;
+    const other = (await (await unlock(f.url)).json()).token;
+    const index = await (
+      await fetch(`${f.url}/api/index`, { headers: headers(token) })
+    ).json();
+    expect(index.series.studio.albums).toBe(1);
+    const settings = await fetch(`${f.url}/api/settings`, {
+      method: 'PATCH',
+      headers: { ...headers(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '123456', slideInterval: 5, gridColumns: 6 }),
+    });
+    expect(settings.status).toBe(200);
+    expect(
+      (await fetch(`${f.url}/api/index`, { headers: headers(token) })).status,
+    ).toBe(200);
+    expect(
+      (await fetch(`${f.url}/api/index`, { headers: headers(other) })).status,
+    ).toBe(401);
+    expect((await unlock(f.url, '0000')).status).toBe(401);
+    expect(
+      JSON.parse(await fs.readFile(path.join(f.data, 'settings.json'))).pin,
+    ).toBe('123456');
+    const again = await unlock(f.url, '123456');
+    const cookie = again.headers.get('set-cookie').split(';')[0];
+    expect(
+      (await fetch(`${f.url}/api/index`, { headers: { Cookie: cookie } }))
+        .status,
+    ).toBe(200);
+    await fetch(`${f.url}/api/auth/lock`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    });
+    expect(
+      (await fetch(`${f.url}/api/index`, { headers: { Cookie: cookie } }))
+        .status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(`${f.url}/api/settings`, {
+          method: 'PATCH',
+          headers: {
+            ...headers((await (await unlock(f.url, '123456')).json()).token),
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ pin: '12' }),
+        })
+      ).status,
+    ).toBe(400);
+  } finally {
+    await f.close();
+  }
+});
+
+test('disabling and enabling PIN preserves the current session and establishes one when needed', async () => {
+  const f = await start();
+  try {
+    const unlocked = await unlock(f.url);
+    const cookie = unlocked.headers.get('set-cookie').split(';')[0];
+    const patch = (body, requestCookie) =>
+      fetch(`${f.url}/api/settings`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(requestCookie ? { Cookie: requestCookie } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    expect((await patch({ pinEnabled: false }, cookie)).status).toBe(200);
+    expect(
+      await (
+        await fetch(`${f.url}/api/auth/status`, { headers: { Cookie: cookie } })
+      ).json(),
+    ).toEqual({ enabled: false, unlocked: true });
+    expect((await patch({ pinEnabled: true }, cookie)).status).toBe(200);
+    expect(
+      (await fetch(`${f.url}/api/index`, { headers: { Cookie: cookie } }))
+        .status,
+    ).toBe(200);
+    expect((await patch({ pin: '4567' }, cookie)).status).toBe(200);
+    expect(
+      (await fetch(`${f.url}/api/settings`, { headers: { Cookie: cookie } }))
+        .status,
+    ).toBe(200);
+    await patch({ pinEnabled: false }, cookie);
+    const enabled = await patch({ pinEnabled: true });
+    const newCookie = enabled.headers.get('set-cookie').split(';')[0];
+    expect(newCookie).toBeTruthy();
+    expect(
+      (await fetch(`${f.url}/api/index`, { headers: { Cookie: newCookie } }))
+        .status,
+    ).toBe(200);
+  } finally {
+    await f.close();
+  }
+});
+
+test('hot load, IDs, covers, thumbnails, conditional and range media', async () => {
+  const f = await start({ settings: { pinEnabled: false } });
+  try {
+    const index = await (await fetch(`${f.url}/api/index`)).json();
+    const model = index.models.find((m) => m.key === 'clara');
+    const detail = await (
+      await fetch(`${f.url}/api/models/${model.id}`)
+    ).json();
+    const album = detail.albums[0];
+    expect(album.cover).toBe('cover.png');
+    expect(album.images).toEqual(['1.png', 'cover.png']);
+    expect(album.coverIndex).toBe(1);
+    const thumb = await fetch(`${f.url}/api/thumb/${album.id}/0?w=32`);
+    expect(thumb.status).toBe(200);
+    expect(thumb.headers.get('content-type')).toMatch(/image\//);
+    const original = await fetch(`${f.url}/api/image/${album.id}/0`);
+    const etag = original.headers.get('etag');
+    expect(etag).toBeTruthy();
+    expect(
+      (
+        await fetch(`${f.url}/api/image/${album.id}/0`, {
+          headers: { 'If-None-Match': etag },
+        })
+      ).status,
+    ).toBe(304);
+    const video = Object.keys(f.server.folio.data.videos)[0];
+    const range = await fetch(`${f.url}/api/video/${video}`, {
+      headers: { Range: 'bytes=2-5' },
+    });
+    expect(range.status).toBe(206);
+    expect(range.headers.get('content-range')).toBe('bytes 2-5/16');
+    expect(await range.text()).toBe('2345');
+    const suffix = await fetch(`${f.url}/api/video/${video}`, {
+      headers: { Range: 'bytes=-4' },
+    });
+    expect(await suffix.text()).toBe('cdef');
+    expect(
+      (
+        await fetch(`${f.url}/api/video/${video}`, {
+          headers: { Range: 'bytes=99-' },
+        })
+      ).status,
+    ).toBe(416);
+    expect(
+      (await fetch(`${f.url}/api/image/..%2f..%2fetc%2fpasswd/0`)).status,
+    ).toBe(404);
+    expect((await fetch(`${f.url}/api/image/${album.id}/99`)).status).toBe(404);
+    await f.server.folio.refresh();
+    expect(
+      (await (await fetch(`${f.url}/api/index`)).json()).scannedAt,
+    ).toBeTruthy();
+  } finally {
+    await f.close();
+  }
+});
+
+test('realpath blocks symlink traversal and ffmpeg absence falls back', async () => {
+  const f = await start({ settings: { pinEnabled: false } });
+  try {
+    const outside = path.join(f.root, 'outside.png');
+    await fs.writeFile(outside, fixturePng(32));
+    const link = path.join(
+      f.media,
+      'Studio-Editorial',
+      'No.1300 Clara',
+      '2.png',
+    );
+    await fs.symlink(outside, link);
+    await f.server.folio.refresh();
+    const model = Object.values(f.server.folio.data.models).find(
+      (m) => m.key === 'clara',
+    );
+    const album = f.server.folio.data.albums[model.albums[0]];
+    const index = album.images.indexOf('2.png');
+    expect(index).toBe(1);
+    expect(
+      (await fetch(`${f.url}/api/image/${album.id}/${index}`)).status,
+    ).toBe(403);
+    expect(
+      (await fetch(`${f.url}/api/thumb/${album.id}/${index}`)).status,
+    ).toBe(403);
+    try {
+      await safePath(f.media, 'Studio-Editorial/../inside.png');
+      throw new Error('expected failure');
+    } catch (e) {
+      expect(e.status).toBe(403);
+    }
+    try {
+      await safePath(f.media, '../outside.png');
+      throw new Error('expected failure');
+    } catch (e) {
+      expect(e.status).toBe(403);
+    }
+    const previous = process.env.FFMPEG_BIN;
+    process.env.FFMPEG_BIN = '/nonexistent/ffmpeg';
+    try {
+      const response = await fetch(`${f.url}/api/thumb/${album.id}/0?w=32`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('image/png');
+    } finally {
+      if (previous === undefined) delete process.env.FFMPEG_BIN;
+      else process.env.FFMPEG_BIN = previous;
+    }
+  } finally {
+    await f.close();
+  }
+});
