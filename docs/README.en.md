@@ -1,26 +1,26 @@
 <p align="center"><img src="../public/logo-mark.png" width="128" alt="Folio logo" /></p>
 <h1 align="center">Folio</h1>
-<p align="center">Read-only, multi-series visual archive for a personal photography studio on Synology DSM 7 and Node.js v26.</p>
+<p align="center">Read-only, multi-series SQLite visual archive for a personal photography studio on Synology DSM 7 and Node.js v26.</p>
 <p align="center"><a href="../README.md">简体中文</a></p>
 
 ## What it does
 
-Folio is a read-only photography and film archive web application built for Synology DSM 7 running Node.js v26 in user space. It organizes local studio media in a three-tier hierarchy (Subject -> Photo Set / Film -> Frame) while keeping series adapters decoupled from the UI. No real media is bundled in this repository; local development and automated tests run against isolated synthetic fixtures.
+Folio is a read-only photography and film archive web application and CLI built for Synology DSM 7 running Node.js v26 in user space. Backed by built-in `node:sqlite`, it models a four-tier hierarchy (`Series -> Global Cross-Series Model -> Album / Film -> Image`) with 5-layer curation, global search, and bot-friendly CLI automation. No real media is bundled in this repository; local development and automated tests run against isolated synthetic fixtures.
 
 ## Features
 
-- **Read-only media isolation**: Treats `MEDIA_ROOT` as strictly read-only and enforces `realpath` prefix checks on every media route to block symlink and path traversal escapes.
-- **Session & Cloudflare Access support**: Provides local PIN protection (default `0000`, HttpOnly cookie and Bearer token) and reads Cloudflare Access identity headers (`Cf-Access-Jwt-Assertion` / `Cf-Access-Authenticated-User-Email`) to display the operator avatar and profile in the sidebar.
-- **Extensible multi-series registry**: Ships with `StudioSeriesAdapter` and regex-driven `GenericSeriesAdapter`; override or enable additional collections via `DATA_DIR/series.json` without changing scanner or UI code.
-- **Persisted index & thumbnail cache**: Hot-loads `DATA_DIR/index.json` on startup, scans asynchronously only when missing or outdated, and caches JPEG thumbnails on demand (concurrency cap 2, falling back from `ffmpeg` to `convert` to the original image).
-- **Range video streaming & darkroom viewer**: Streams MP4 natively with HTTP range support, transcodes WMV/AVI on demand when `libx264` and `aac` are present (returning 415 with original download fallback otherwise), and includes a full-screen lightbox with zoom, pan, touch swipe, slideshow, filmstrip, and download.
-- **Basalt responsive interface**: Built on `@nocoo/basalt` L0–L3 matte surfaces with a responsive sidebar drawer, viewport-driven progressive image loading, and dark/light themes.
+- **Zero-dependency SQLite core**: Uses Node.js v26 built-in `node:sqlite` (WAL mode) in `DATA_DIR/folio.db` for series/source mappings, global cross-series models, model aliases, albums, videos, images (with cached header dimensions), 5-layer curations, settings, and 30-day persisted PIN sessions.
+- **Switchable series views & cross-series Models**: Toggle any series between **`By Model`** and **`By Album`** layouts with full sorting and 50-item SQL pagination, or browse the dedicated **`Models`** view to inspect cross-series works with one-click series filtering.
+- **5-layer Like & Mark curation**: Like (red heart) and Mark (bookmark) across Series, Models, Albums, Films, and individual Photos—persisted in SQLite, synced across devices, accessible via Lightbox `L`/`M` shortcuts and 5-tab `Likes`/`Marks` views.
+- **Global Search (`⌘K` / `/`)**: Standard sidebar search trigger and keyboard shortcut opening a command palette matching all 5 entity layers (including model aliases, issues, and filenames), plus a dedicated paginated search results page.
+- **Read-only media & access isolation**: Strictly read-only `MEDIA_ROOT` with `realpath` prefix enforcement, local PIN sessions, Cloudflare Access identity headers, and HTTP range video streaming / on-demand transcoding.
+- **NAS Bot CLI & Companion Skill**: Ships `bin/folio.mjs` (`--json` machine output, incremental scan, doctor, series management, model merge/alias, 5-layer curations, and read-only path export) paired with [skills/folio/SKILL.md](../skills/folio/SKILL.md).
 
 ## Usage
 
 Folio ships as a pure DSM 7 desktop-entry shell plus a standalone user-space runtime bundle:
 
-- **Build the user-space runtime tarball** (for regular updates):
+- **Build the user-space runtime tarball** (includes server, frontend, and `bin/folio.mjs`):
 
 ```sh
 bun run build:runtime
@@ -30,6 +30,15 @@ Extract `dist-spk/folio-runtime-0.3.2.tar.gz` and start directly with Node.js v2
 
 ```sh
 PORT=8868 HOST=0.0.0.0 MEDIA_ROOT=/volume1/archive DATA_DIR=/absolute/user/data node server/index.mjs
+```
+
+- **Run the `folio` CLI (for SSH ops or NAS bots)**:
+
+```sh
+node bin/folio.mjs status --data-dir /absolute/user/data --json
+node bin/folio.mjs scan --data-dir /absolute/user/data --json
+node bin/folio.mjs models merge "clara" "clara lin" --dry-run --data-dir /absolute/user/data --json
+node bin/folio.mjs search "Clara" --data-dir /absolute/user/data --json
 ```
 
 - **Build the DSM 7 desktop-entry SPK shell** (only needed when the app name or entry URL changes):
@@ -49,7 +58,7 @@ bun run build
 bun run dev:local
 ```
 
-`bun run dev:local` seeds an isolated personal photography studio fixture under `.local/dev-fixture` (caching free stock photography locally) and listens on `127.0.0.1:7074` (proxied locally via Caddy at `https://folio.dev.hexly.ai`, default PIN `0000`). Never point local development or tests at a real NAS.
+`bun run dev:local` seeds an isolated multi-series studio fixture under `.local/dev-fixture` (with overlapping cross-series models and 50+/page pagination) and listens on `127.0.0.1:7074` (proxied locally via Caddy at `https://folio.dev.hexly.ai`, default PIN `0000`). Never point local development or tests at a real NAS.
 
 ## Tests
 
@@ -61,20 +70,21 @@ bun run test:browser
 bun run test:package
 ```
 
-- `test:unit:coverage`: Runs domain, ViewModel, and component unit tests (L1).
-- `test:integration`: Runs live HTTP, PIN, hot/cold scan, thumbnail, and range streaming integration tests (L3).
+- `test:unit:coverage`: Runs SQLite domain, ViewModel, and component unit tests (L1).
+- `test:integration`: Runs HTTP API, CLI, PIN session, hot/cold scan, thumbnail, and range streaming integration tests (L3).
 - `test:browser`: Builds and runs Playwright responsive E2E verification (L4, requires Chromium).
-- `test:package`: Verifies deterministic SPK packaging and standalone user-space runtime startup (P1).
+- `test:package`: Verifies deterministic SPK packaging and standalone runtime + CLI smoke tests (P1).
 
 ## Stack
 
-- **Frontend**: React 19, TypeScript 5.9, Vite 7, and `@nocoo/basalt` `3.10.0` with an MVVM architecture.
-- **Backend**: Zero-dependency native Node.js v26 ESM HTTP server and domain scanner.
+- **Frontend**: React 19, TypeScript 5.9, Vite 8, and `@nocoo/basalt` `3.10.0` with an MVVM architecture.
+- **Backend & CLI**: Zero-dependency native Node.js v26 ESM + `node:sqlite` (WAL).
 - **Tooling & CI**: Bun 1.5+ (dependencies, formatting, linting, typecheck, tests, LCOV), Playwright, and GitHub Actions (`nocoo/base-ci`).
 
 ## Documentation
 
 - [简体中文 README](../README.md)
+- [NAS Bot CLI Skill](../skills/folio/SKILL.md) · [CLI Reference](../skills/folio/references/cli-reference.md)
 - [Product overview](../PRODUCT.md)
 - [Design system](../DESIGN.md)
 - [Agent handbook (AGENTS.md)](../AGENTS.md)

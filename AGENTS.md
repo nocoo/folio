@@ -1,21 +1,22 @@
 # Folio
 
-Read-only, multi-series visual archive (models -> albums/videos -> images) running on Node.js v26 with a DSM 7 desktop-entry SPK shell.
-Docs: [README](README.md) · [Product](PRODUCT.md) · [Design](DESIGN.md) · [Retrospective](Retrospective.md)
+Read-only, multi-series SQLite visual archive (`series -> models -> albums/videos -> images`) running on Node.js v26 (`node:sqlite`) with a DSM 7 desktop-entry SPK shell and a zero-dependency NAS CLI.
+Docs: [README](README.md) · [Product](PRODUCT.md) · [Design](DESIGN.md) · [CLI Skill](skills/folio/SKILL.md) · [Retrospective](Retrospective.md)
 
 ## Commands & Pitfalls
 
-- Local dev runs at `https://folio.dev.hexly.ai` (`127.0.0.1:7074`) via `bun run dev:local` with synthetic fixtures under `.local/`.
+- Local dev runs at `https://folio.dev.hexly.ai` (`127.0.0.1:7074`) via `bun run dev:local` with multi-series synthetic SQLite fixtures under `.local/`.
 - Run `bun run check`, `bun run test:unit:coverage && bun run check:coverage`, `bun run test:integration`, `bun run test:browser`, and `bun run test:package`.
 - `bun run build` runs `scripts/icons.mjs` before `vite build`; `vite dev` alone does not proxy the API.
+- Use `node bin/folio.mjs --data-dir <dir> --json ...` for local or NAS CLI automation (shares WAL-mode `folio.db` live with the HTTP server).
 - Activate repo hooks once per clone via `git config core.hooksPath .githooks`.
 
 ## Invariants
 
 - Never point local dev or tests at a real NAS; keep `MEDIA_ROOT` strictly read-only and enforce realpath prefix checks against escapes.
-- Preserve the three-tier domain mapping (`server/domain/`: series -> model -> album/video -> image) when refactoring views or viewmodels.
-- All data and media routes require an unlocked PIN session when `pinEnabled` is true (default PIN `0000`).
-- Ship runtime updates via `bun run build:runtime`; only rebuild the pure DSM SPK shell (`bun run build:spk`) if app name or URL changes.
+- Keep `DATA_DIR/folio.db` (`server/domain/db.mjs`) as the single source of truth for series, global cross-series models, aliases, albums, videos, images (with cached dimensions), 5-layer curations, settings, and sessions.
+- All data and media routes require an unlocked PIN session when `pinEnabled` is true (default PIN `0000`, 30-day persisted session).
+- Ship runtime updates (server, `bin/folio.mjs`, `dist/`) via `bun run build:runtime`; only rebuild the pure DSM SPK shell (`bun run build:spk`) if app name or URL changes.
 
 ## Quality Exceptions
 
@@ -27,6 +28,7 @@ For quality gate changes, use `system1-quality` and check [the CI workflow](.git
 ## Skills
 
 - For Basalt UI changes, use `system1-design-basalt`.
+- For NAS bot / CLI operations, see [skills/folio/SKILL.md](skills/folio/SKILL.md).
 
 ## Resources & Isolation
 

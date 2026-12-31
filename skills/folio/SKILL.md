@@ -1,0 +1,92 @@
+---
+name: folio
+description: 'Operate a Folio SQLite visual archive on Synology DSM 7 / Node.js v26 using the bundled `folio` CLI (`bin/folio.mjs`): incremental scans, diagnostics, multi-series source configuration, cross-series model renaming/merging/aliasing, full-layer search, 5-layer like/mark curation, and read-only path export.'
+---
+
+# Folio CLI Skill
+
+Use this skill when an agent or NAS automation bot needs to inspect, scan, curate, or administer a Folio archive via its SQLite database (`DATA_DIR/folio.db`).
+
+## Runtime & Invocation
+
+Folio uses Node.js v26 built-in `node:sqlite` (WAL mode) with zero external runtime dependencies. Web requests and CLI commands share the same database safely without stopping the HTTP server.
+
+```sh
+# From an extracted folio-runtime directory or repo checkout:
+node bin/folio.mjs <command> [subcommand] [args...] --data-dir "$DATA_DIR" --json
+```
+
+- Always pass `--json` for machine-readable stdout (errors go to stderr).
+- Exit codes: `0` success, `1` runtime error, `2` usage/validation error, `3` entity not found.
+- See [CLI Reference](references/cli-reference.md) for every command, flag, and JSON payload shape.
+
+## Four-Tier Entity Model
+
+```text
+series (L1: slug id, e.g. "studio")
+ └── models (L2: global cross-series identity, id = hash("model:" + canonical_key))
+      ├── albums (L3a: id = hash(series + "/" + rel_path))
+      │    └── images (L4: id = hash(albumId + "/" + filename), cached width/height)
+      └── videos (L3b: id = hash(series + "/" + rel_path))
+```
+
+- **Curations (`like` / `mark`)** apply uniformly to all 5 entity types: `series`, `model`, `album`, `video`, `image`.
+- **Aliases (`model_aliases`)** map normalized alternate names to a target `model.id`. Future scans resolve aliases automatically so merged models never split again.
+
+## Core Bot Workflows
+
+### 1. Incremental Scan & Health Audit
+
+```sh
+node bin/folio.mjs scan --data-dir "$DATA_DIR" --json
+node bin/folio.mjs doctor --data-dir "$DATA_DIR" --json
+```
+
+- Add `--dimensions` to backfill cached image widths/heights into SQLite during off-peak scans.
+- Add `--series <id>` to rescan a single series.
+- Review `unparsed` entries from `scan` output and `missingSources` / `orphanCurations` from `doctor`.
+
+### 2. Configure Series & Physical Directory Mappings
+
+```sh
+node bin/folio.mjs series add portfolio --name "Portfolio Series" --adapter generic \
+  --photo-pattern '^No\.?(?<number>\d+)\s*[_ -]?\s*(?<model>.+)$' \
+  --data-dir "$DATA_DIR" --json
+node bin/folio.mjs series source add portfolio --dir Portfolio-A --kind photo --group "Series A" \
+  --data-dir "$DATA_DIR" --json
+node bin/folio.mjs scan --series portfolio --data-dir "$DATA_DIR" --json
+```
+
+### 3. Cross-Series Model Deduplication & Naming
+
+Always preview a merge with `--dry-run` first:
+
+```sh
+node bin/folio.mjs models list --q "Clara" --data-dir "$DATA_DIR" --json
+node bin/folio.mjs models merge "clara" "clara lin" --dry-run --data-dir "$DATA_DIR" --json
+# Confirm impact (albumsMoved, videosMoved, aliasesAdded, curationsMigrated), then execute:
+node bin/folio.mjs models merge "clara" "clara lin" --data-dir "$DATA_DIR" --json
+```
+
+- `models rename <id|key> "<Display Name>"` updates the display name and sets `name_locked = 1` so future scans preserve it.
+
+### 4. Global Search, Curation & Read-Only Path Export
+
+```sh
+# Search across all 5 layers (including model aliases)
+node bin/folio.mjs search "Clara 1300" --data-dir "$DATA_DIR" --json
+
+# Like / mark any entity layer (optional --note)
+node bin/folio.mjs like add image <imageId> --note "hero frame" --data-dir "$DATA_DIR" --json
+node bin/folio.mjs mark add model "clara lin" --data-dir "$DATA_DIR" --json
+
+# Export read-only absolute file paths of liked photos
+node bin/folio.mjs images list --liked --abs-path --limit 200 --data-dir "$DATA_DIR" --json
+```
+
+## Safety Invariants
+
+1. **Strict Read-Only `MEDIA_ROOT`**: Never delete, rename, move, or write files inside `MEDIA_ROOT`. Folio only indexes metadata into `DATA_DIR/folio.db`.
+2. **Preview Destructive DB Mutations**: Always run `models merge --dry-run` before executing a merge; confirm before running `series rm`, `doctor --prune-orphans`, or `session clear`.
+3. **Never Guess Entity IDs**: Look up IDs via `search`, `models list`, `albums list`, or `images list --json` first.
+4. **Config Security**: Only modify `pin`, `pinEnabled`, or `mediaRoot` via `config set` when explicitly requested by the operator.
