@@ -1,96 +1,102 @@
-export const schemaVersion = 3;
+export const schemaVersion = 4;
+
+export const ENTITY_TYPES = Object.freeze([
+  'series',
+  'model',
+  'album',
+  'video',
+  'image',
+]);
+
+export const CURATION_ACTIONS = Object.freeze(['like', 'mark']);
+
 const integer = (value) => Number.isInteger(value) && value >= 0;
 const text = (value) => typeof value === 'string';
 const list = (value) => Array.isArray(value);
 const object = (value) =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+
 function requireValue(condition, field) {
   if (!condition) throw new TypeError(`Invalid archive ${field}`);
 }
+
 export function SeriesConfig(value) {
   requireValue(
     object(value) && text(value.id) && text(value.name) && list(value.sources),
     'series',
   );
-  for (const source of value.sources)
+  for (const source of value.sources) {
     requireValue(
       object(source) &&
         text(source.dir) &&
-        text(source.kind) &&
+        ['photo', 'free', 'video'].includes(source.kind) &&
         text(source.group),
       'source',
     );
+  }
   return value;
 }
+
 export function ModelRecord(value) {
   requireValue(
     object(value) &&
       text(value.id) &&
-      text(value.series) &&
+      text(value.key) &&
       text(value.name) &&
-      list(value.albums) &&
-      list(value.videos) &&
-      integer(value.images),
+      integer(value.albumCount) &&
+      integer(value.videoCount) &&
+      integer(value.imageCount),
     'model',
   );
   return value;
 }
+
 export function AlbumRecord(value) {
   requireValue(
     object(value) &&
       text(value.id) &&
+      text(value.series) &&
       text(value.model) &&
       text(value.path) &&
-      list(value.images) &&
       integer(value.count) &&
-      integer(value.coverIndex) &&
-      value.coverIndex <= value.images.length,
+      integer(value.coverIndex),
     'album',
-  );
-  requireValue(
-    value.count === value.images.length &&
-      (value.cover === null || value.images[value.coverIndex] === value.cover),
-    'album cover',
   );
   return value;
 }
+
 export function VideoRecord(value) {
   requireValue(
     object(value) &&
       text(value.id) &&
+      text(value.series) &&
       text(value.model) &&
-      text(value.path) &&
-      value.kind === 'video',
+      text(value.path),
     'video',
   );
   return value;
 }
-export function ScanStats(value) {
+
+export function ImageRecord(value) {
   requireValue(
     object(value) &&
-      integer(value.models) &&
-      integer(value.albums) &&
-      integer(value.images) &&
-      integer(value.videos) &&
-      object(value.groups),
-    'statistics',
+      text(value.id) &&
+      text(value.albumId) &&
+      integer(value.idx) &&
+      text(value.filename),
+    'image',
   );
   return value;
 }
-export function ArchiveIndex(value) {
+
+export function CurationRecord(value) {
   requireValue(
     object(value) &&
-      value.schemaVersion === schemaVersion &&
-      object(value.series) &&
-      object(value.models) &&
-      object(value.albums) &&
-      object(value.videos),
-    'index',
+      ENTITY_TYPES.includes(value.entityType) &&
+      text(value.entityId) &&
+      value.entityId.length > 0 &&
+      CURATION_ACTIONS.includes(value.action),
+    'curation',
   );
-  for (const series of Object.values(value.series)) ScanStats(series);
-  for (const model of Object.values(value.models)) ModelRecord(model);
-  for (const album of Object.values(value.albums)) AlbumRecord(album);
-  for (const video of Object.values(value.videos)) VideoRecord(video);
   return value;
 }
-export const validateArchive = ArchiveIndex;

@@ -1,0 +1,2308 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  CURATION_ACTIONS,
+  ENTITY_TYPES,
+  SeriesConfig,
+  schemaVersion,
+} from './schema.mjs';
+import {
+  DEFAULT_SERIES_PATH,
+  SeriesRegistry,
+  normalizeModel,
+} from './series/index.mjs';
+
+export const DEFAULT_PAGE_SIZE = 50;
+export const DEFAULT_SETTINGS = Object.freeze({
+  pinEnabled: true,
+  pin: '0000',
+  mediaRoot: '/volume1/archive',
+  slideInterval: 3,
+  gridColumns: 4,
+});
+
+export const hashId = (value) =>
+  createHash('sha256').update(value).digest('hex').slice(0, 20);
+export const modelIdFor = (canonicalKey) => hashId(`model:${canonicalKey}`);
+export const albumIdFor = (seriesId, relPath) =>
+  hashId(`${seriesId}/${relPath}`);
+export const videoIdFor = (seriesId, relPath) =>
+  hashId(`${seriesId}/${relPath}`);
+export const imageIdFor = (albumId, filename) =>
+  hashId(`${albumId}/${filename}`);
+
+const DDL = `
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token      TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS series (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  adapter       TEXT NOT NULL DEFAULT 'generic',
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  photo_pattern TEXT,
+  video_pattern TEXT,
+  sort_order    INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS series_sources (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  series_id  TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  dir        TEXT NOT NULL,
+  kind       TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video')),
+  group_name TEXT NOT NULL,
+  found      INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(series_id, dir)
+);
+
+CREATE TABLE IF NOT EXISTS models (
+  id             TEXT PRIMARY KEY,
+  canonical_key  TEXT NOT NULL UNIQUE,
+  name           TEXT NOT NULL,
+  name_locked    INTEGER NOT NULL DEFAULT 0,
+  is_free        INTEGER NOT NULL DEFAULT 0,
+  cover_album_id TEXT,
+  cover_index    INTEGER NOT NULL DEFAULT 0,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS model_aliases (
+  alias_key  TEXT PRIMARY KEY,
+  model_id   TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+  source     TEXT NOT NULL DEFAULT 'auto',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS albums (
+  id             TEXT PRIMARY KEY,
+  series_id      TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  model_id       TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+  group_name     TEXT NOT NULL,
+  kind           TEXT NOT NULL,
+  name           TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  issue_number   INTEGER,
+  release_date   TEXT,
+  is_free        INTEGER NOT NULL DEFAULT 0,
+  rel_path       TEXT NOT NULL UNIQUE,
+  cover_image_id TEXT,
+  cover_index    INTEGER NOT NULL DEFAULT 0,
+  image_count    INTEGER NOT NULL DEFAULT 0,
+  present        INTEGER NOT NULL DEFAULT 1,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS videos (
+  id           TEXT PRIMARY KEY,
+  series_id    TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  model_id     TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+  group_name   TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  issue_number INTEGER,
+  release_date TEXT,
+  rel_path     TEXT NOT NULL UNIQUE,
+  size_bytes   INTEGER,
+  mtime_ms     INTEGER,
+  present      INTEGER NOT NULL DEFAULT 1,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS images (
+  id         TEXT PRIMARY KEY,
+  album_id   TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+  idx        INTEGER NOT NULL,
+  filename   TEXT NOT NULL,
+  width      INTEGER,
+  height     INTEGER,
+  size_bytes INTEGER,
+  mtime_ms   INTEGER,
+  UNIQUE(album_id, filename)
+);
+
+CREATE TABLE IF NOT EXISTS curations (
+  entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image')),
+  entity_id   TEXT NOT NULL,
+  action      TEXT NOT NULL CHECK (action IN ('like', 'mark')),
+  note        TEXT,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (entity_type, entity_id, action)
+);
+
+CREATE TABLE IF NOT EXISTS scan_runs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_at   INTEGER NOT NULL,
+  finished_at  INTEGER,
+  duration_ms  INTEGER,
+  status       TEXT NOT NULL,
+  summary_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_sources_series ON series_sources(series_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_aliases_model ON model_aliases(model_id);
+CREATE INDEX IF NOT EXISTS idx_albums_series_model ON albums(series_id, model_id);
+CREATE INDEX IF NOT EXISTS idx_albums_series_group ON albums(series_id, group_name);
+CREATE INDEX IF NOT EXISTS idx_albums_series_issue ON albums(series_id, issue_number DESC);
+CREATE INDEX IF NOT EXISTS idx_albums_series_title ON albums(series_id, title COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_albums_model ON albums(model_id);
+CREATE INDEX IF NOT EXISTS idx_videos_series_model ON videos(series_id, model_id);
+CREATE INDEX IF NOT EXISTS idx_videos_model ON videos(model_id);
+CREATE INDEX IF NOT EXISTS idx_images_album_idx ON images(album_id, idx);
+CREATE INDEX IF NOT EXISTS idx_images_filename ON images(filename COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_curations_action_type ON curations(action, entity_type, created_at DESC);
+`;
+
+function escapeLike(value) {
+  return String(value).replace(/[\\%_]/g, '\\$&');
+}
+
+function queryTokens(raw) {
+  return String(raw || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function clampPage(page, pageSize) {
+  const limit = Math.min(
+    200,
+    Math.max(1, Math.trunc(Number(pageSize) || DEFAULT_PAGE_SIZE)),
+  );
+  const current = Math.max(1, Math.trunc(Number(page) || 1));
+  return { page: current, pageSize: limit };
+}
+
+function pageMeta(total, page, pageSize) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(pages, Math.max(1, page));
+  const offset = (safePage - 1) * pageSize;
+  return {
+    total,
+    page: safePage,
+    pageSize,
+    pages,
+    offset,
+    start: total ? offset + 1 : 0,
+    end: Math.min(offset + pageSize, total),
+  };
+}
+
+function tokenWhere(columns, tokens, params) {
+  if (!tokens.length) return '';
+  const parts = [];
+  for (const token of tokens) {
+    const cleanIssue = token.replace(/^no\.?\s*/i, '').replace(/^#/, '');
+    const pattern = `%${escapeLike(token)}%`;
+    const issuePattern = `%${escapeLike(cleanIssue)}%`;
+    const group = [];
+    for (const col of columns) {
+      if (col.startsWith('ISSUE:')) {
+        group.push(`CAST(${col.slice(6)} AS TEXT) LIKE ? ESCAPE '\\'`);
+        params.push(issuePattern);
+      } else if (col.startsWith('EXISTS:')) {
+        group.push(col.slice(7));
+        params.push(pattern);
+      } else {
+        group.push(`${col} LIKE ? ESCAPE '\\'`);
+        params.push(pattern);
+      }
+    }
+    parts.push(`(${group.join(' OR ')})`);
+  }
+  return parts.join(' AND ');
+}
+
+function curationExistsSql(entityType, idExpr, action) {
+  return `EXISTS (SELECT 1 FROM curations c WHERE c.entity_type = '${entityType}' AND c.entity_id = ${idExpr} AND c.action = '${action}')`;
+}
+
+function validateCurationArgs(action, entityType) {
+  if (!CURATION_ACTIONS.includes(action))
+    throw Object.assign(new Error(`Invalid curation action: ${action}`), {
+      status: 400,
+    });
+  if (!ENTITY_TYPES.includes(entityType))
+    throw Object.assign(new Error(`Invalid entity type: ${entityType}`), {
+      status: 400,
+    });
+}
+
+export class FolioRepository {
+  constructor(dbPath, options = {}) {
+    this.dbPath = dbPath;
+    this.closed = false;
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    if (dbPath !== ':memory:') {
+      this.db.exec('PRAGMA journal_mode = WAL;');
+    }
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
+    this.db.exec(DDL);
+    this.db.exec(`PRAGMA user_version = ${schemaVersion};`);
+
+    this.#seedSettings(options.settings);
+    if (options.seedDefaults !== false) {
+      this.#seedSeries(options.defaultsFile || DEFAULT_SERIES_PATH);
+    }
+  }
+
+  #seedSettings(overrides = {}) {
+    const stmt = this.db.prepare(
+      'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
+    );
+    const merged = { ...DEFAULT_SETTINGS, ...(overrides || {}) };
+    for (const [key, value] of Object.entries(merged)) {
+      stmt.run(key, JSON.stringify(value));
+    }
+  }
+
+  #seedSeries(defaultsFile) {
+    const count = this.db.prepare('SELECT COUNT(*) AS c FROM series').get().c;
+    if (count > 0) return;
+    const raw = JSON.parse(fs.readFileSync(defaultsFile, 'utf8'));
+    const items = raw.series || [];
+    this.transaction(() => {
+      items.forEach((item, idx) => {
+        this.upsertSeries({ ...item, sortOrder: idx });
+      });
+    });
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
+  }
+
+  transaction(fn) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  // ── Settings ─────────────────────────────────────────────────────────────
+
+  getSettings() {
+    const rows = this.db.prepare('SELECT key, value FROM settings').all();
+    const out = { ...DEFAULT_SETTINGS };
+    for (const row of rows) {
+      try {
+        out[row.key] = JSON.parse(row.value);
+      } catch {
+        out[row.key] = row.value;
+      }
+    }
+    return out;
+  }
+
+  getSetting(key) {
+    return this.getSettings()[key];
+  }
+
+  updateSettings(patch) {
+    const stmt = this.db.prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    );
+    this.transaction(() => {
+      for (const [key, value] of Object.entries(patch)) {
+        if (value !== undefined) stmt.run(key, JSON.stringify(value));
+      }
+    });
+    return this.getSettings();
+  }
+
+  // ── Sessions ─────────────────────────────────────────────────────────────
+
+  createSession(token, ttlMs) {
+    const now = Date.now();
+    this.pruneExpiredSessions(now);
+    this.db
+      .prepare(
+        'INSERT INTO sessions (token, expires_at, created_at) VALUES (?, ?, ?) ON CONFLICT(token) DO UPDATE SET expires_at = excluded.expires_at',
+      )
+      .run(token, now + ttlMs, now);
+    return token;
+  }
+
+  hasSession(token) {
+    if (!token) return false;
+    const row = this.db
+      .prepare('SELECT expires_at FROM sessions WHERE token = ?')
+      .get(token);
+    if (!row) return false;
+    if (row.expires_at <= Date.now()) {
+      this.db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+      return false;
+    }
+    return true;
+  }
+
+  deleteSession(token) {
+    if (!token) return;
+    this.db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  }
+
+  clearOtherSessions(keepTokens = []) {
+    const valid = keepTokens.filter(Boolean);
+    if (!valid.length) {
+      this.db.exec('DELETE FROM sessions');
+      return;
+    }
+    const placeholders = valid.map(() => '?').join(', ');
+    this.db
+      .prepare(`DELETE FROM sessions WHERE token NOT IN (${placeholders})`)
+      .run(...valid);
+  }
+
+  clearAllSessions() {
+    this.db.exec('DELETE FROM sessions');
+  }
+
+  pruneExpiredSessions(now = Date.now()) {
+    this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
+  }
+
+  // ── Scan Runs ────────────────────────────────────────────────────────────
+
+  recordScanStart() {
+    const info = this.db
+      .prepare('INSERT INTO scan_runs (started_at, status) VALUES (?, ?)')
+      .run(Date.now(), 'running');
+    return Number(info.lastInsertRowid);
+  }
+
+  recordScanFinish(id, status, summary) {
+    const now = Date.now();
+    const row = this.db
+      .prepare('SELECT started_at FROM scan_runs WHERE id = ?')
+      .get(id);
+    const duration = row ? Math.max(0, now - row.started_at) : 0;
+    this.db
+      .prepare(
+        'UPDATE scan_runs SET finished_at = ?, duration_ms = ?, status = ?, summary_json = ? WHERE id = ?',
+      )
+      .run(now, duration, status, JSON.stringify(summary ?? {}), id);
+    return { id, status, duration, summary };
+  }
+
+  lastScanRun() {
+    const row = this.db
+      .prepare(
+        'SELECT id, started_at, finished_at, duration_ms, status, summary_json FROM scan_runs ORDER BY id DESC LIMIT 1',
+      )
+      .get();
+    if (!row) return null;
+    return {
+      id: row.id,
+      startedAt: new Date(row.started_at).toISOString(),
+      finishedAt: row.finished_at
+        ? new Date(row.finished_at).toISOString()
+        : null,
+      duration: row.duration_ms ?? 0,
+      status: row.status,
+      summary: row.summary_json ? JSON.parse(row.summary_json) : null,
+    };
+  }
+
+  // ── Series & Sources ─────────────────────────────────────────────────────
+
+  upsertSeries(config) {
+    const valid = SeriesConfig({
+      ...config,
+      sources: config.sources || [],
+    });
+    const now = Date.now();
+    const existing = this.db
+      .prepare('SELECT sort_order FROM series WHERE id = ?')
+      .get(valid.id);
+    const sortOrder =
+      valid.sortOrder ??
+      existing?.sort_order ??
+      this.db.prepare('SELECT COUNT(*) AS c FROM series').get().c;
+    this.db
+      .prepare(
+        `INSERT INTO series (id, name, adapter, enabled, photo_pattern, video_pattern, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           adapter = excluded.adapter,
+           enabled = excluded.enabled,
+           photo_pattern = excluded.photo_pattern,
+           video_pattern = excluded.video_pattern,
+           sort_order = excluded.sort_order,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        valid.id,
+        valid.name,
+        valid.adapter || 'generic',
+        valid.enabled === false ? 0 : 1,
+        valid.photoPattern || null,
+        valid.videoPattern || null,
+        sortOrder,
+        now,
+        now,
+      );
+    if (Array.isArray(config.sources)) {
+      this.db
+        .prepare('DELETE FROM series_sources WHERE series_id = ?')
+        .run(valid.id);
+      const insertSrc = this.db.prepare(
+        'INSERT INTO series_sources (series_id, dir, kind, group_name, found, sort_order) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      config.sources.forEach((src, idx) => {
+        insertSrc.run(
+          valid.id,
+          src.dir,
+          src.kind,
+          src.group,
+          src.found ? 1 : 0,
+          idx,
+        );
+      });
+    }
+    return this.getSeries(valid.id);
+  }
+
+  setSeriesEnabled(id, enabled) {
+    const info = this.db
+      .prepare('UPDATE series SET enabled = ?, updated_at = ? WHERE id = ?')
+      .run(enabled ? 1 : 0, Date.now(), id);
+    if (!info.changes)
+      throw Object.assign(new Error(`Series not found: ${id}`), {
+        status: 404,
+      });
+    return this.getSeries(id);
+  }
+
+  deleteSeries(id) {
+    const info = this.db.prepare('DELETE FROM series WHERE id = ?').run(id);
+    if (!info.changes)
+      throw Object.assign(new Error(`Series not found: ${id}`), {
+        status: 404,
+      });
+    this.db
+      .prepare(
+        "DELETE FROM curations WHERE entity_type = 'series' AND entity_id = ?",
+      )
+      .run(id);
+    this.#pruneEmptyModels();
+    return { deleted: id };
+  }
+
+  addSeriesSource(seriesId, { dir, kind, group }) {
+    if (!this.db.prepare('SELECT 1 FROM series WHERE id = ?').get(seriesId)) {
+      throw Object.assign(new Error(`Series not found: ${seriesId}`), {
+        status: 404,
+      });
+    }
+    if (!['photo', 'free', 'video'].includes(kind)) {
+      throw Object.assign(new Error(`Invalid source kind: ${kind}`), {
+        status: 400,
+      });
+    }
+    const order = this.db
+      .prepare('SELECT COUNT(*) AS c FROM series_sources WHERE series_id = ?')
+      .get(seriesId).c;
+    this.db
+      .prepare(
+        `INSERT INTO series_sources (series_id, dir, kind, group_name, found, sort_order)
+         VALUES (?, ?, ?, ?, 0, ?)
+         ON CONFLICT(series_id, dir) DO UPDATE SET kind = excluded.kind, group_name = excluded.group_name`,
+      )
+      .run(seriesId, dir, kind, group, order);
+    return this.getSeries(seriesId);
+  }
+
+  removeSeriesSource(seriesId, dir) {
+    const info = this.db
+      .prepare('DELETE FROM series_sources WHERE series_id = ? AND dir = ?')
+      .run(seriesId, dir);
+    if (!info.changes)
+      throw Object.assign(new Error(`Source not found: ${seriesId}/${dir}`), {
+        status: 404,
+      });
+    return this.getSeries(seriesId);
+  }
+
+  setSourceFound(seriesId, dir, found) {
+    this.db
+      .prepare(
+        'UPDATE series_sources SET found = ? WHERE series_id = ? AND dir = ?',
+      )
+      .run(found ? 1 : 0, seriesId, dir);
+  }
+
+  #hydrateSeries(row) {
+    const sources = this.db
+      .prepare(
+        'SELECT dir, kind, group_name, found FROM series_sources WHERE series_id = ? ORDER BY sort_order, id',
+      )
+      .all(row.id)
+      .map((s) => ({
+        dir: s.dir,
+        kind: s.kind,
+        group: s.group_name,
+        found: !!s.found,
+      }));
+    const albumStats = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS albums,
+           COALESCE(SUM(image_count), 0) AS images,
+           COUNT(DISTINCT CASE WHEN is_free = 0 THEN model_id END) AS models
+         FROM albums WHERE series_id = ? AND present = 1`,
+      )
+      .get(row.id);
+    const videoStats = this.db
+      .prepare(
+        'SELECT COUNT(*) AS videos FROM videos WHERE series_id = ? AND present = 1',
+      )
+      .get(row.id);
+    const videoOnlyModels = this.db
+      .prepare(
+        `SELECT COUNT(DISTINCT v.model_id) AS c
+         FROM videos v
+         JOIN models m ON m.id = v.model_id
+         WHERE v.series_id = ? AND v.present = 1 AND m.is_free = 0
+           AND NOT EXISTS (SELECT 1 FROM albums a WHERE a.series_id = v.series_id AND a.model_id = v.model_id AND a.present = 1)`,
+      )
+      .get(row.id).c;
+    const groups = {};
+    for (const s of sources) groups[s.group] = 0;
+    for (const g of this.db
+      .prepare(
+        'SELECT group_name, COUNT(*) AS c FROM albums WHERE series_id = ? AND present = 1 GROUP BY group_name',
+      )
+      .all(row.id)) {
+      groups[g.group_name] = (groups[g.group_name] || 0) + g.c;
+    }
+    for (const g of this.db
+      .prepare(
+        'SELECT group_name, COUNT(*) AS c FROM videos WHERE series_id = ? AND present = 1 GROUP BY group_name',
+      )
+      .all(row.id)) {
+      groups[g.group_name] = (groups[g.group_name] || 0) + g.c;
+    }
+    const coverRow = this.db
+      .prepare(
+        `SELECT id, cover_index FROM albums
+         WHERE series_id = ? AND present = 1 AND cover_image_id IS NOT NULL
+         ORDER BY (issue_number IS NULL) ASC, issue_number DESC, name COLLATE NOCASE ASC
+         LIMIT 1`,
+      )
+      .get(row.id);
+    const liked = !!this.db
+      .prepare(
+        "SELECT 1 FROM curations WHERE entity_type = 'series' AND entity_id = ? AND action = 'like'",
+      )
+      .get(row.id);
+    const marked = !!this.db
+      .prepare(
+        "SELECT 1 FROM curations WHERE entity_type = 'series' AND entity_id = ? AND action = 'mark'",
+      )
+      .get(row.id);
+    return {
+      id: row.id,
+      name: row.name,
+      adapter: row.adapter,
+      enabled: !!row.enabled,
+      ...(row.photo_pattern ? { photoPattern: row.photo_pattern } : {}),
+      ...(row.video_pattern ? { videoPattern: row.video_pattern } : {}),
+      sources,
+      groups,
+      models: Number(albumStats.models) + Number(videoOnlyModels),
+      albums: Number(albumStats.albums),
+      images: Number(albumStats.images),
+      videos: Number(videoStats.videos),
+      cover: coverRow ? coverRow.id : null,
+      coverIndex: coverRow ? coverRow.cover_index : 0,
+      liked,
+      marked,
+    };
+  }
+
+  getSeries(id) {
+    const row = this.db.prepare('SELECT * FROM series WHERE id = ?').get(id);
+    return row ? this.#hydrateSeries(row) : null;
+  }
+
+  listSeries({ includeDisabled = true } = {}) {
+    const sql = includeDisabled
+      ? 'SELECT * FROM series ORDER BY sort_order, name COLLATE NOCASE'
+      : 'SELECT * FROM series WHERE enabled = 1 ORDER BY sort_order, name COLLATE NOCASE';
+    return this.db
+      .prepare(sql)
+      .all()
+      .map((row) => this.#hydrateSeries(row));
+  }
+
+  buildRegistry(adapters = {}) {
+    const configs = this.listSeries({ includeDisabled: true });
+    return SeriesRegistry.fromConfigs(configs, adapters);
+  }
+
+  // ── Models (Global Cross-Series + Per-Series) ────────────────────────────
+
+  resolveModelRow(idOrKey) {
+    if (!idOrKey) return null;
+    const direct = this.db
+      .prepare('SELECT * FROM models WHERE id = ?')
+      .get(idOrKey);
+    if (direct) return direct;
+    const norm = normalizeModel(idOrKey);
+    const key = norm ? norm.key : String(idOrKey).trim().toLowerCase();
+    const byKey = this.db
+      .prepare('SELECT * FROM models WHERE canonical_key = ?')
+      .get(key);
+    if (byKey) return byKey;
+    const alias = this.db
+      .prepare(
+        'SELECT m.* FROM model_aliases a JOIN models m ON m.id = a.model_id WHERE a.alias_key = ?',
+      )
+      .get(key);
+    return alias || null;
+  }
+
+  ensureModel(parsed) {
+    const norm = parsed.key
+      ? { key: parsed.key, name: parsed.model }
+      : normalizeModel(parsed.model);
+    if (!norm) throw new Error('Invalid model');
+    const existingAlias = this.db
+      .prepare(
+        'SELECT m.* FROM model_aliases a JOIN models m ON m.id = a.model_id WHERE a.alias_key = ?',
+      )
+      .get(norm.key);
+    if (existingAlias) return { ...existingAlias };
+    const id = modelIdFor(norm.key);
+    const existing = this.db
+      .prepare('SELECT * FROM models WHERE id = ?')
+      .get(id);
+    if (existing) return { ...existing };
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO models (id, canonical_key, name, name_locked, is_free, created_at, updated_at)
+         VALUES (?, ?, ?, 0, ?, ?, ?)`,
+      )
+      .run(id, norm.key, norm.name, parsed.free ? 1 : 0, now, now);
+    this.db
+      .prepare(
+        'INSERT OR IGNORE INTO model_aliases (alias_key, model_id, source, created_at) VALUES (?, ?, ?, ?)',
+      )
+      .run(norm.key, id, 'auto', now);
+    return { ...this.db.prepare('SELECT * FROM models WHERE id = ?').get(id) };
+  }
+
+  refreshModelCover(modelId) {
+    const coverRow = this.db
+      .prepare(
+        `SELECT a.id, a.cover_index
+         FROM albums a
+         JOIN series s ON s.id = a.series_id
+         WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 AND a.cover_image_id IS NOT NULL
+         ORDER BY (a.issue_number IS NULL) ASC, a.issue_number DESC, a.name COLLATE NOCASE ASC
+         LIMIT 1`,
+      )
+      .get(modelId);
+    this.db
+      .prepare(
+        'UPDATE models SET cover_album_id = ?, cover_index = ?, updated_at = ? WHERE id = ?',
+      )
+      .run(
+        coverRow ? coverRow.id : null,
+        coverRow ? coverRow.cover_index : 0,
+        Date.now(),
+        modelId,
+      );
+  }
+
+  #pruneEmptyModels() {
+    this.db.exec(`
+      DELETE FROM models
+      WHERE NOT EXISTS (SELECT 1 FROM albums a WHERE a.model_id = models.id AND a.present = 1)
+        AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.model_id = models.id AND v.present = 1)
+    `);
+  }
+
+  #hydrateModelCards(rows, { seriesId = null } = {}) {
+    if (!rows.length) return [];
+    const modelIds = rows.map((r) => r.id);
+    const ph = modelIds.map(() => '?').join(', ');
+
+    const seriesBreakdown = new Map();
+    const albumCounts = this.db
+      .prepare(
+        `SELECT a.model_id, a.series_id, s.name AS series_name,
+                COUNT(*) AS albums, COALESCE(SUM(a.image_count), 0) AS images
+         FROM albums a
+         JOIN series s ON s.id = a.series_id
+         WHERE a.model_id IN (${ph}) AND a.present = 1 AND s.enabled = 1
+         GROUP BY a.model_id, a.series_id
+         ORDER BY s.sort_order, s.name COLLATE NOCASE`,
+      )
+      .all(...modelIds);
+    for (const r of albumCounts) {
+      let map = seriesBreakdown.get(r.model_id);
+      if (!map) {
+        map = new Map();
+        seriesBreakdown.set(r.model_id, map);
+      }
+      map.set(r.series_id, {
+        id: r.series_id,
+        name: r.series_name,
+        albums: Number(r.albums),
+        videos: 0,
+        images: Number(r.images),
+      });
+    }
+    const videoCounts = this.db
+      .prepare(
+        `SELECT v.model_id, v.series_id, s.name AS series_name, COUNT(*) AS videos
+         FROM videos v
+         JOIN series s ON s.id = v.series_id
+         WHERE v.model_id IN (${ph}) AND v.present = 1 AND s.enabled = 1
+         GROUP BY v.model_id, v.series_id`,
+      )
+      .all(...modelIds);
+    for (const r of videoCounts) {
+      let map = seriesBreakdown.get(r.model_id);
+      if (!map) {
+        map = new Map();
+        seriesBreakdown.set(r.model_id, map);
+      }
+      const prev = map.get(r.series_id) || {
+        id: r.series_id,
+        name: r.series_name,
+        albums: 0,
+        videos: 0,
+        images: 0,
+      };
+      prev.videos = Number(r.videos);
+      map.set(r.series_id, prev);
+    }
+
+    const groupsByModel = new Map();
+    const groupSql = seriesId
+      ? `SELECT model_id, group_name FROM albums WHERE model_id IN (${ph}) AND series_id = ? AND present = 1
+         UNION
+         SELECT model_id, group_name FROM videos WHERE model_id IN (${ph}) AND series_id = ? AND present = 1`
+      : `SELECT a.model_id, a.group_name FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id IN (${ph}) AND a.present = 1 AND s.enabled = 1
+         UNION
+         SELECT v.model_id, v.group_name FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id IN (${ph}) AND v.present = 1 AND s.enabled = 1`;
+    const groupParams = seriesId
+      ? [...modelIds, seriesId, ...modelIds, seriesId]
+      : [...modelIds, ...modelIds];
+    for (const r of this.db.prepare(groupSql).all(...groupParams)) {
+      let list = groupsByModel.get(r.model_id);
+      if (!list) {
+        list = [];
+        groupsByModel.set(r.model_id, list);
+      }
+      list.push(r.group_name);
+    }
+
+    const seriesCovers = new Map();
+    if (seriesId) {
+      const coverStmt = this.db.prepare(
+        `SELECT id, cover_index FROM albums
+         WHERE model_id = ? AND series_id = ? AND present = 1 AND cover_image_id IS NOT NULL
+         ORDER BY (issue_number IS NULL) ASC, issue_number DESC, name COLLATE NOCASE ASC
+         LIMIT 1`,
+      );
+      for (const id of modelIds) {
+        const c = coverStmt.get(id, seriesId);
+        if (c) seriesCovers.set(id, { id: c.id, index: c.cover_index });
+      }
+    }
+
+    return rows.map((r) => {
+      const seriesList = [...(seriesBreakdown.get(r.id)?.values() || [])];
+      const seriesCover = seriesId ? seriesCovers.get(r.id) : null;
+      return {
+        id: r.id,
+        key: r.canonical_key,
+        name: r.name,
+        nameLocked: !!r.name_locked,
+        free: !!r.is_free,
+        albumCount: Number(r.album_count),
+        videoCount: Number(r.video_count),
+        imageCount: Number(r.image_count),
+        seriesCount: seriesList.length,
+        seriesList,
+        first: r.first_issue ?? null,
+        latest: r.latest_issue ?? null,
+        cover: seriesId
+          ? (seriesCover?.id ?? r.cover_album_id ?? null)
+          : (r.cover_album_id ?? null),
+        coverIndex: seriesId
+          ? (seriesCover?.index ?? r.cover_index ?? 0)
+          : (r.cover_index ?? 0),
+        groups: groupsByModel.get(r.id) || [],
+        liked: !!r.liked,
+        marked: !!r.marked,
+      };
+    });
+  }
+
+  listModels({
+    seriesId = null,
+    crossSeries = false,
+    q = '',
+    group = 'all',
+    kind = 'all',
+    letter = '',
+    liked = false,
+    marked = false,
+    includeFree = false,
+    sort = 'albums',
+    order = null,
+    page = 1,
+    pageSize = DEFAULT_PAGE_SIZE,
+  } = {}) {
+    const paging = clampPage(page, pageSize);
+    const params = [];
+    const scopeJoin = seriesId ? 'AND a.series_id = ?' : '';
+    const vScopeJoin = seriesId ? 'AND v.series_id = ?' : '';
+    const aScopeParams = seriesId ? [seriesId] : [];
+    const vScopeParams = seriesId ? [seriesId] : [];
+
+    const cte = `
+      WITH model_stats AS (
+        SELECT
+          m.id,
+          m.canonical_key,
+          m.name,
+          m.name_locked,
+          m.is_free,
+          m.cover_album_id,
+          m.cover_index,
+          COALESCE(a_agg.album_count, 0) AS album_count,
+          COALESCE(a_agg.image_count, 0) AS image_count,
+          COALESCE(v_agg.video_count, 0) AS video_count,
+          a_agg.first_issue,
+          a_agg.latest_issue,
+          (
+            SELECT COUNT(DISTINCT sid) FROM (
+              SELECT a2.series_id AS sid FROM albums a2 JOIN series s2 ON s2.id = a2.series_id
+              WHERE a2.model_id = m.id AND a2.present = 1 AND s2.enabled = 1
+              UNION
+              SELECT v2.series_id AS sid FROM videos v2 JOIN series s2 ON s2.id = v2.series_id
+              WHERE v2.model_id = m.id AND v2.present = 1 AND s2.enabled = 1
+            )
+          ) AS series_count,
+          ${curationExistsSql('model', 'm.id', 'like')} AS liked,
+          ${curationExistsSql('model', 'm.id', 'mark')} AS marked
+        FROM models m
+        LEFT JOIN (
+          SELECT a.model_id,
+                 COUNT(*) AS album_count,
+                 COALESCE(SUM(a.image_count), 0) AS image_count,
+                 MIN(a.issue_number) AS first_issue,
+                 MAX(a.issue_number) AS latest_issue
+          FROM albums a
+          JOIN series s ON s.id = a.series_id
+          WHERE a.present = 1 AND s.enabled = 1 ${scopeJoin}
+          GROUP BY a.model_id
+        ) a_agg ON a_agg.model_id = m.id
+        LEFT JOIN (
+          SELECT v.model_id, COUNT(*) AS video_count
+          FROM videos v
+          JOIN series s ON s.id = v.series_id
+          WHERE v.present = 1 AND s.enabled = 1 ${vScopeJoin}
+          GROUP BY v.model_id
+        ) v_agg ON v_agg.model_id = m.id
+      )
+    `;
+    params.push(...aScopeParams, ...vScopeParams);
+
+    const where = ['(album_count > 0 OR video_count > 0)'];
+    const wantsFree =
+      includeFree ||
+      liked ||
+      marked ||
+      kind === 'free' ||
+      (group !== 'all' &&
+        !!this.db
+          .prepare(
+            "SELECT 1 FROM series_sources WHERE kind = 'free' AND group_name = ?",
+          )
+          .get(group));
+    if (!wantsFree) where.push('is_free = 0');
+    if (crossSeries) where.push('series_count >= 2');
+    if (liked) where.push('liked = 1');
+    if (marked) where.push('marked = 1');
+    if (kind === 'photo') where.push('album_count > 0');
+    else if (kind === 'video') where.push('video_count > 0');
+    else if (kind === 'free') where.push('is_free = 1');
+
+    if (group && group !== 'all') {
+      const seriesFilterA = seriesId ? 'AND a.series_id = ?' : '';
+      const seriesFilterV = seriesId ? 'AND v.series_id = ?' : '';
+      where.push(
+        `(EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = model_stats.id AND a.present = 1 AND s.enabled = 1 AND a.group_name = ? ${seriesFilterA})
+          OR EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = model_stats.id AND v.present = 1 AND s.enabled = 1 AND v.group_name = ? ${seriesFilterV}))`,
+      );
+      params.push(group, ...aScopeParams, group, ...vScopeParams);
+    }
+
+    if (letter) {
+      where.push('UPPER(SUBSTR(name, 1, 1)) = ?');
+      params.push(letter.toUpperCase());
+    }
+
+    const tokens = queryTokens(q);
+    if (tokens.length) {
+      const searchCond = tokenWhere(
+        [
+          'name',
+          'canonical_key',
+          'ISSUE:latest_issue',
+          'ISSUE:first_issue',
+          "EXISTS:EXISTS (SELECT 1 FROM model_aliases ma WHERE ma.model_id = model_stats.id AND ma.alias_key LIKE ? ESCAPE '\\')",
+          "EXISTS:EXISTS (SELECT 1 FROM albums al WHERE al.model_id = model_stats.id AND al.present = 1 AND (al.title LIKE ? ESCAPE '\\'))",
+        ],
+        tokens,
+        params,
+      );
+      where.push(searchCond);
+    }
+
+    const whereClause = `WHERE ${where.join(' AND ')}`;
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+    const orderBy =
+      sort === 'name'
+        ? `name COLLATE NOCASE ${dir('ASC')}`
+        : sort === 'series'
+          ? `series_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC`
+          : sort === 'images'
+            ? `image_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC`
+            : sort === 'videos'
+              ? `video_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC`
+              : sort === 'latest'
+                ? `(latest_issue IS NULL) ASC, latest_issue ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC`
+                : sort === 'first'
+                  ? `(first_issue IS NULL) ASC, first_issue ${dir('ASC')}, name COLLATE NOCASE ASC`
+                  : `album_count ${dir('DESC')}, (latest_issue IS NULL) ASC, latest_issue DESC, name COLLATE NOCASE ASC`;
+
+    const total = this.db
+      .prepare(`${cte} SELECT COUNT(*) AS c FROM model_stats ${whereClause}`)
+      .get(...params).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const rows = this.db
+      .prepare(
+        `${cte} SELECT * FROM model_stats ${whereClause} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+      )
+      .all(...params, meta.pageSize, meta.offset);
+
+    return {
+      items: this.#hydrateModelCards(rows, { seriesId }),
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+    };
+  }
+
+  getModel(idOrKey, { seriesId = null } = {}) {
+    const row = this.resolveModelRow(idOrKey);
+    if (!row) return null;
+    const agg = this.db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}) AS album_count,
+           (SELECT COALESCE(SUM(a.image_count), 0) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}) AS image_count,
+           (SELECT COUNT(*) FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = ? AND v.present = 1 AND s.enabled = 1 ${seriesId ? 'AND v.series_id = ?' : ''}) AS video_count,
+           (SELECT MIN(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}) AS first_issue,
+           (SELECT MAX(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}) AS latest_issue,
+           ${curationExistsSql('model', '?', 'like')} AS liked,
+           ${curationExistsSql('model', '?', 'mark')} AS marked`,
+      )
+      .get(
+        ...(seriesId
+          ? [
+              row.id,
+              seriesId,
+              row.id,
+              seriesId,
+              row.id,
+              seriesId,
+              row.id,
+              seriesId,
+              row.id,
+              seriesId,
+              row.id,
+              row.id,
+            ]
+          : [row.id, row.id, row.id, row.id, row.id, row.id, row.id]),
+      );
+    const [card] = this.#hydrateModelCards([{ ...row, ...agg }], { seriesId });
+    const aliases = this.db
+      .prepare(
+        'SELECT alias_key, source FROM model_aliases WHERE model_id = ? ORDER BY alias_key',
+      )
+      .all(row.id)
+      .map((a) => ({ alias: a.alias_key, source: a.source }));
+    return { ...card, aliases };
+  }
+
+  renameModel(idOrKey, newName) {
+    const row = this.resolveModelRow(idOrKey);
+    if (!row)
+      throw Object.assign(new Error(`Model not found: ${idOrKey}`), {
+        status: 404,
+      });
+    const clean = String(newName || '').trim();
+    if (!clean)
+      throw Object.assign(new Error('Model name is required'), { status: 400 });
+    const norm = normalizeModel(clean);
+    const now = Date.now();
+    this.transaction(() => {
+      this.db
+        .prepare(
+          'UPDATE models SET name = ?, name_locked = 1, updated_at = ? WHERE id = ?',
+        )
+        .run(clean, now, row.id);
+      if (norm) {
+        const conflict = this.db
+          .prepare('SELECT model_id FROM model_aliases WHERE alias_key = ?')
+          .get(norm.key);
+        if (!conflict) {
+          this.db
+            .prepare(
+              'INSERT INTO model_aliases (alias_key, model_id, source, created_at) VALUES (?, ?, ?, ?)',
+            )
+            .run(norm.key, row.id, 'manual', now);
+        }
+      }
+    });
+    return this.getModel(row.id);
+  }
+
+  mergeModels(fromIdOrKey, intoIdOrKey, { dryRun = false } = {}) {
+    const from = this.resolveModelRow(fromIdOrKey);
+    const into = this.resolveModelRow(intoIdOrKey);
+    if (!from)
+      throw Object.assign(new Error(`Source model not found: ${fromIdOrKey}`), {
+        status: 404,
+      });
+    if (!into)
+      throw Object.assign(new Error(`Target model not found: ${intoIdOrKey}`), {
+        status: 404,
+      });
+    if (from.id === into.id)
+      throw Object.assign(new Error('Cannot merge a model into itself'), {
+        status: 400,
+      });
+    const albumsToMove = this.db
+      .prepare('SELECT COUNT(*) AS c FROM albums WHERE model_id = ?')
+      .get(from.id).c;
+    const videosToMove = this.db
+      .prepare('SELECT COUNT(*) AS c FROM videos WHERE model_id = ?')
+      .get(from.id).c;
+    const aliasesToMove = this.db
+      .prepare('SELECT alias_key FROM model_aliases WHERE model_id = ?')
+      .all(from.id)
+      .map((a) => a.alias_key);
+    const curationsToMove = this.db
+      .prepare(
+        "SELECT action, note, created_at FROM curations WHERE entity_type = 'model' AND entity_id = ?",
+      )
+      .all(from.id);
+    const plan = {
+      dryRun: !!dryRun,
+      from: { id: from.id, key: from.canonical_key, name: from.name },
+      into: { id: into.id, key: into.canonical_key, name: into.name },
+      albumsMoved: Number(albumsToMove),
+      videosMoved: Number(videosToMove),
+      aliasesAdded: [...new Set([from.canonical_key, ...aliasesToMove])].sort(),
+      curationsMigrated: curationsToMove.map((c) => c.action),
+    };
+    if (dryRun) return plan;
+
+    const now = Date.now();
+    this.transaction(() => {
+      this.db
+        .prepare(
+          'UPDATE albums SET model_id = ?, updated_at = ? WHERE model_id = ?',
+        )
+        .run(into.id, now, from.id);
+      this.db
+        .prepare(
+          'UPDATE videos SET model_id = ?, updated_at = ? WHERE model_id = ?',
+        )
+        .run(into.id, now, from.id);
+      this.db
+        .prepare(
+          "UPDATE model_aliases SET model_id = ?, source = 'manual' WHERE model_id = ?",
+        )
+        .run(into.id, from.id);
+      this.db
+        .prepare(
+          `INSERT INTO model_aliases (alias_key, model_id, source, created_at)
+           VALUES (?, ?, 'manual', ?)
+           ON CONFLICT(alias_key) DO UPDATE SET model_id = excluded.model_id, source = 'manual'`,
+        )
+        .run(from.canonical_key, into.id, now);
+      for (const cur of curationsToMove) {
+        this.db
+          .prepare(
+            "INSERT OR IGNORE INTO curations (entity_type, entity_id, action, note, created_at) VALUES ('model', ?, ?, ?, ?)",
+          )
+          .run(into.id, cur.action, cur.note, cur.created_at);
+      }
+      this.db
+        .prepare(
+          "DELETE FROM curations WHERE entity_type = 'model' AND entity_id = ?",
+        )
+        .run(from.id);
+      this.db.prepare('DELETE FROM models WHERE id = ?').run(from.id);
+      this.refreshModelCover(into.id);
+    });
+    return { ...plan, model: this.getModel(into.id) };
+  }
+
+  listAliases(modelIdOrKey) {
+    if (!modelIdOrKey) {
+      return this.db
+        .prepare(
+          `SELECT a.alias_key, a.model_id, m.name AS model_name, a.source
+           FROM model_aliases a JOIN models m ON m.id = a.model_id
+           ORDER BY m.name COLLATE NOCASE, a.alias_key`,
+        )
+        .all()
+        .map((r) => ({
+          alias: r.alias_key,
+          modelId: r.model_id,
+          modelName: r.model_name,
+          source: r.source,
+        }));
+    }
+    const model = this.resolveModelRow(modelIdOrKey);
+    if (!model)
+      throw Object.assign(new Error(`Model not found: ${modelIdOrKey}`), {
+        status: 404,
+      });
+    return this.db
+      .prepare(
+        'SELECT alias_key, source FROM model_aliases WHERE model_id = ? ORDER BY alias_key',
+      )
+      .all(model.id)
+      .map((r) => ({
+        alias: r.alias_key,
+        modelId: model.id,
+        modelName: model.name,
+        source: r.source,
+      }));
+  }
+
+  addAlias(modelIdOrKey, alias) {
+    const model = this.resolveModelRow(modelIdOrKey);
+    if (!model)
+      throw Object.assign(new Error(`Model not found: ${modelIdOrKey}`), {
+        status: 404,
+      });
+    const norm = normalizeModel(alias);
+    if (!norm) throw Object.assign(new Error('Invalid alias'), { status: 400 });
+    this.db
+      .prepare(
+        `INSERT INTO model_aliases (alias_key, model_id, source, created_at)
+         VALUES (?, ?, 'manual', ?)
+         ON CONFLICT(alias_key) DO UPDATE SET model_id = excluded.model_id, source = 'manual'`,
+      )
+      .run(norm.key, model.id, Date.now());
+    return { alias: norm.key, modelId: model.id, modelName: model.name };
+  }
+
+  removeAlias(alias) {
+    const norm = normalizeModel(alias);
+    const key = norm
+      ? norm.key
+      : String(alias || '')
+          .trim()
+          .toLowerCase();
+    const info = this.db
+      .prepare('DELETE FROM model_aliases WHERE alias_key = ?')
+      .run(key);
+    if (!info.changes)
+      throw Object.assign(new Error(`Alias not found: ${alias}`), {
+        status: 404,
+      });
+    return { removed: key };
+  }
+
+  // ── Albums ───────────────────────────────────────────────────────────────
+
+  #formatAlbumRow(r) {
+    return {
+      id: r.id,
+      series: r.series_id,
+      seriesName: r.series_name,
+      model: r.model_id,
+      modelName: r.model_name,
+      modelKey: r.model_key,
+      group: r.group_name,
+      kind: r.kind,
+      name: r.name,
+      title: r.title,
+      number: r.issue_number ?? null,
+      date: r.release_date ?? null,
+      free: !!r.is_free,
+      path: r.rel_path,
+      cover: r.cover_image_id ? r.id : null,
+      coverImageId: r.cover_image_id ?? null,
+      coverIndex: r.cover_index ?? 0,
+      count: Number(r.image_count),
+      liked: !!r.liked,
+      marked: !!r.marked,
+    };
+  }
+
+  listAlbums({
+    seriesId = null,
+    modelId = null,
+    group = 'all',
+    kind = 'all',
+    q = '',
+    letter = '',
+    liked = false,
+    marked = false,
+    includeFree = true,
+    sort = 'latest',
+    order = null,
+    page = 1,
+    pageSize = DEFAULT_PAGE_SIZE,
+  } = {}) {
+    const paging = clampPage(page, pageSize);
+    const params = [];
+    const where = ['a.present = 1', 's.enabled = 1'];
+
+    if (seriesId) {
+      where.push('a.series_id = ?');
+      params.push(seriesId);
+    }
+    if (modelId) {
+      const resolved = this.resolveModelRow(modelId);
+      where.push('a.model_id = ?');
+      params.push(resolved ? resolved.id : modelId);
+    }
+    if (!includeFree && !liked && !marked && kind !== 'free') {
+      where.push('a.is_free = 0');
+    }
+    if (group && group !== 'all') {
+      where.push('a.group_name = ?');
+      params.push(group);
+    }
+    if (kind && kind !== 'all' && kind !== 'video') {
+      where.push('a.kind = ?');
+      params.push(kind);
+    }
+    if (kind === 'video') {
+      where.push('1 = 0');
+    }
+    if (letter) {
+      where.push(
+        '(UPPER(SUBSTR(m.name, 1, 1)) = ? OR UPPER(SUBSTR(a.title, 1, 1)) = ?)',
+      );
+      params.push(letter.toUpperCase(), letter.toUpperCase());
+    }
+    if (liked) where.push(`${curationExistsSql('album', 'a.id', 'like')}`);
+    if (marked) where.push(`${curationExistsSql('album', 'a.id', 'mark')}`);
+
+    const tokens = queryTokens(q);
+    if (tokens.length) {
+      where.push(
+        tokenWhere(
+          [
+            'a.title',
+            'a.name',
+            'a.group_name',
+            'ISSUE:a.issue_number',
+            'm.name',
+            'm.canonical_key',
+          ],
+          tokens,
+          params,
+        ),
+      );
+    }
+
+    const from = `
+      FROM albums a
+      JOIN series s ON s.id = a.series_id
+      JOIN models m ON m.id = a.model_id
+      WHERE ${where.join(' AND ')}
+    `;
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+    const orderBy =
+      sort === 'oldest'
+        ? `(a.issue_number IS NULL) ASC, a.issue_number ${dir('ASC')}, a.name COLLATE NOCASE ASC`
+        : sort === 'name'
+          ? `a.title COLLATE NOCASE ${dir('ASC')}, a.name COLLATE NOCASE ASC`
+          : sort === 'model'
+            ? `m.name COLLATE NOCASE ${dir('ASC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC`
+            : sort === 'count'
+              ? `a.image_count ${dir('DESC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC`
+              : sort === 'date'
+                ? `(a.release_date IS NULL) ASC, a.release_date ${dir('DESC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC`
+                : sort === 'added'
+                  ? `a.created_at ${dir('DESC')}, a.id ASC`
+                  : `(a.issue_number IS NULL) ASC, a.issue_number ${dir('DESC')}, a.name COLLATE NOCASE ASC`;
+
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS c ${from}`)
+      .get(...params).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const rows = this.db
+      .prepare(
+        `SELECT a.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
+                ${curationExistsSql('album', 'a.id', 'like')} AS liked,
+                ${curationExistsSql('album', 'a.id', 'mark')} AS marked
+         ${from}
+         ORDER BY ${orderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, meta.pageSize, meta.offset);
+
+    return {
+      items: rows.map((r) => this.#formatAlbumRow(r)),
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+    };
+  }
+
+  getAlbum(id) {
+    const row = this.db
+      .prepare(
+        `SELECT a.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
+                ${curationExistsSql('album', 'a.id', 'like')} AS liked,
+                ${curationExistsSql('album', 'a.id', 'mark')} AS marked
+         FROM albums a
+         JOIN series s ON s.id = a.series_id
+         JOIN models m ON m.id = a.model_id
+         WHERE a.id = ? AND a.present = 1`,
+      )
+      .get(id);
+    if (!row) return null;
+    const images = this.db
+      .prepare(
+        `SELECT i.id, i.idx, i.filename, i.width, i.height, i.size_bytes, i.mtime_ms,
+                ${curationExistsSql('image', 'i.id', 'like')} AS liked,
+                ${curationExistsSql('image', 'i.id', 'mark')} AS marked
+         FROM images i
+         WHERE i.album_id = ?
+         ORDER BY i.idx ASC`,
+      )
+      .all(id)
+      .map((img) => ({
+        id: img.id,
+        albumId: id,
+        idx: img.idx,
+        filename: img.filename,
+        width: img.width ?? null,
+        height: img.height ?? null,
+        sizeBytes: img.size_bytes ?? null,
+        mtimeMs: img.mtime_ms ?? null,
+        liked: !!img.liked,
+        marked: !!img.marked,
+      }));
+    return {
+      ...this.#formatAlbumRow(row),
+      images,
+      dimensions: images.map((img) =>
+        img.width && img.height ? [img.width, img.height] : null,
+      ),
+    };
+  }
+
+  getAlbumImageByIndex(albumId, idx) {
+    const row = this.db
+      .prepare(
+        `SELECT i.id, i.idx, i.filename, a.rel_path
+         FROM images i
+         JOIN albums a ON a.id = i.album_id
+         WHERE i.album_id = ? AND i.idx = ? AND a.present = 1`,
+      )
+      .get(albumId, idx);
+    return row ? { ...row } : null;
+  }
+
+  updateImageDimensions(updates) {
+    if (!updates.length) return;
+    const stmt = this.db.prepare(
+      'UPDATE images SET width = ?, height = ? WHERE id = ?',
+    );
+    this.transaction(() => {
+      for (const item of updates) {
+        if (item.width > 0 && item.height > 0) {
+          stmt.run(item.width, item.height, item.id);
+        }
+      }
+    });
+  }
+
+  // ── Videos ───────────────────────────────────────────────────────────────
+
+  #formatVideoRow(r) {
+    return {
+      id: r.id,
+      series: r.series_id,
+      seriesName: r.series_name,
+      model: r.model_id,
+      modelName: r.model_name,
+      modelKey: r.model_key,
+      group: r.group_name,
+      name: r.name,
+      title: r.title,
+      number: r.issue_number ?? null,
+      date: r.release_date ?? null,
+      path: r.rel_path,
+      liked: !!r.liked,
+      marked: !!r.marked,
+    };
+  }
+
+  listVideos({
+    seriesId = null,
+    modelId = null,
+    group = 'all',
+    q = '',
+    liked = false,
+    marked = false,
+    sort = 'latest',
+    order = null,
+    page = 1,
+    pageSize = DEFAULT_PAGE_SIZE,
+  } = {}) {
+    const paging = clampPage(page, pageSize);
+    const params = [];
+    const where = ['v.present = 1', 's.enabled = 1'];
+    if (seriesId) {
+      where.push('v.series_id = ?');
+      params.push(seriesId);
+    }
+    if (modelId) {
+      const resolved = this.resolveModelRow(modelId);
+      where.push('v.model_id = ?');
+      params.push(resolved ? resolved.id : modelId);
+    }
+    if (group && group !== 'all') {
+      where.push('v.group_name = ?');
+      params.push(group);
+    }
+    if (liked) where.push(`${curationExistsSql('video', 'v.id', 'like')}`);
+    if (marked) where.push(`${curationExistsSql('video', 'v.id', 'mark')}`);
+    const tokens = queryTokens(q);
+    if (tokens.length) {
+      where.push(
+        tokenWhere(
+          [
+            'v.title',
+            'v.name',
+            'v.group_name',
+            'ISSUE:v.issue_number',
+            'm.name',
+            'm.canonical_key',
+          ],
+          tokens,
+          params,
+        ),
+      );
+    }
+    const from = `
+      FROM videos v
+      JOIN series s ON s.id = v.series_id
+      JOIN models m ON m.id = v.model_id
+      WHERE ${where.join(' AND ')}
+    `;
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+    const orderBy =
+      sort === 'oldest'
+        ? `(v.issue_number IS NULL) ASC, v.issue_number ${dir('ASC')}, v.name COLLATE NOCASE ASC`
+        : sort === 'name'
+          ? `v.title COLLATE NOCASE ${dir('ASC')}`
+          : sort === 'model'
+            ? `m.name COLLATE NOCASE ${dir('ASC')}, (v.issue_number IS NULL) ASC, v.issue_number DESC`
+            : `(v.issue_number IS NULL) ASC, v.issue_number ${dir('DESC')}, v.name COLLATE NOCASE ASC`;
+
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS c ${from}`)
+      .get(...params).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const rows = this.db
+      .prepare(
+        `SELECT v.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
+                ${curationExistsSql('video', 'v.id', 'like')} AS liked,
+                ${curationExistsSql('video', 'v.id', 'mark')} AS marked
+         ${from}
+         ORDER BY ${orderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, meta.pageSize, meta.offset);
+    return {
+      items: rows.map((r) => this.#formatVideoRow(r)),
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+    };
+  }
+
+  getVideo(id) {
+    const row = this.db
+      .prepare(
+        `SELECT v.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
+                ${curationExistsSql('video', 'v.id', 'like')} AS liked,
+                ${curationExistsSql('video', 'v.id', 'mark')} AS marked
+         FROM videos v
+         JOIN series s ON s.id = v.series_id
+         JOIN models m ON m.id = v.model_id
+         WHERE v.id = ? AND v.present = 1`,
+      )
+      .get(id);
+    return row ? this.#formatVideoRow(row) : null;
+  }
+
+  // ── Images ───────────────────────────────────────────────────────────────
+
+  #formatImageRow(r) {
+    return {
+      id: r.id,
+      albumId: r.album_id,
+      idx: r.idx,
+      filename: r.filename,
+      width: r.width ?? null,
+      height: r.height ?? null,
+      relPath: `${r.album_path}/${r.filename}`,
+      albumTitle: r.album_title,
+      albumNumber: r.album_number ?? null,
+      albumGroup: r.album_group,
+      modelId: r.model_id,
+      modelName: r.model_name,
+      seriesId: r.series_id,
+      seriesName: r.series_name,
+      liked: !!r.liked,
+      marked: !!r.marked,
+    };
+  }
+
+  listImages({
+    albumId = null,
+    seriesId = null,
+    modelId = null,
+    q = '',
+    liked = false,
+    marked = false,
+    sort = 'idx',
+    order = null,
+    page = 1,
+    pageSize = DEFAULT_PAGE_SIZE,
+  } = {}) {
+    const paging = clampPage(page, pageSize);
+    const params = [];
+    const where = ['a.present = 1', 's.enabled = 1'];
+    if (albumId) {
+      where.push('i.album_id = ?');
+      params.push(albumId);
+    }
+    if (seriesId) {
+      where.push('a.series_id = ?');
+      params.push(seriesId);
+    }
+    if (modelId) {
+      const resolved = this.resolveModelRow(modelId);
+      where.push('a.model_id = ?');
+      params.push(resolved ? resolved.id : modelId);
+    }
+    if (liked) where.push(`${curationExistsSql('image', 'i.id', 'like')}`);
+    if (marked) where.push(`${curationExistsSql('image', 'i.id', 'mark')}`);
+    const tokens = queryTokens(q);
+    if (tokens.length) {
+      where.push(
+        tokenWhere(
+          ['i.filename', 'a.title', 'a.name', 'ISSUE:a.issue_number', 'm.name'],
+          tokens,
+          params,
+        ),
+      );
+    }
+    const from = `
+      FROM images i
+      JOIN albums a ON a.id = i.album_id
+      JOIN series s ON s.id = a.series_id
+      JOIN models m ON m.id = a.model_id
+      WHERE ${where.join(' AND ')}
+    `;
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+    const orderBy =
+      sort === 'name'
+        ? `i.filename COLLATE NOCASE ${dir('ASC')}, a.id ASC`
+        : sort === 'latest'
+          ? `(a.issue_number IS NULL) ASC, a.issue_number ${dir('DESC')}, i.idx ASC`
+          : `a.id ASC, i.idx ${dir('ASC')}`;
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS c ${from}`)
+      .get(...params).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const rows = this.db
+      .prepare(
+        `SELECT i.id, i.album_id, i.idx, i.filename, i.width, i.height,
+                a.rel_path AS album_path, a.title AS album_title, a.issue_number AS album_number, a.group_name AS album_group,
+                a.model_id, m.name AS model_name, a.series_id, s.name AS series_name,
+                ${curationExistsSql('image', 'i.id', 'like')} AS liked,
+                ${curationExistsSql('image', 'i.id', 'mark')} AS marked
+         ${from}
+         ORDER BY ${orderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, meta.pageSize, meta.offset);
+    return {
+      items: rows.map((r) => this.#formatImageRow(r)),
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+    };
+  }
+
+  getImage(id) {
+    const row = this.db
+      .prepare(
+        `SELECT i.id, i.album_id, i.idx, i.filename, i.width, i.height,
+                a.rel_path AS album_path, a.title AS album_title, a.issue_number AS album_number, a.group_name AS album_group,
+                a.model_id, m.name AS model_name, a.series_id, s.name AS series_name,
+                ${curationExistsSql('image', 'i.id', 'like')} AS liked,
+                ${curationExistsSql('image', 'i.id', 'mark')} AS marked
+         FROM images i
+         JOIN albums a ON a.id = i.album_id
+         JOIN series s ON s.id = a.series_id
+         JOIN models m ON m.id = a.model_id
+         WHERE i.id = ? AND a.present = 1`,
+      )
+      .get(id);
+    return row ? this.#formatImageRow(row) : null;
+  }
+
+  // ── Curations (All 5 Layers) ─────────────────────────────────────────────
+
+  entityExists(entityType, entityId) {
+    if (entityType === 'series')
+      return !!this.db
+        .prepare('SELECT 1 FROM series WHERE id = ?')
+        .get(entityId);
+    if (entityType === 'model')
+      return !!this.db
+        .prepare('SELECT 1 FROM models WHERE id = ?')
+        .get(entityId);
+    if (entityType === 'album')
+      return !!this.db
+        .prepare('SELECT 1 FROM albums WHERE id = ? AND present = 1')
+        .get(entityId);
+    if (entityType === 'video')
+      return !!this.db
+        .prepare('SELECT 1 FROM videos WHERE id = ? AND present = 1')
+        .get(entityId);
+    if (entityType === 'image')
+      return !!this.db
+        .prepare('SELECT 1 FROM images WHERE id = ?')
+        .get(entityId);
+    return false;
+  }
+
+  setCuration(action, entityType, entityId, note = null) {
+    validateCurationArgs(action, entityType);
+    const resolvedId =
+      entityType === 'model'
+        ? (this.resolveModelRow(entityId)?.id ?? entityId)
+        : entityId;
+    if (!this.entityExists(entityType, resolvedId)) {
+      throw Object.assign(new Error(`${entityType} not found: ${entityId}`), {
+        status: 404,
+      });
+    }
+    this.db
+      .prepare(
+        `INSERT INTO curations (entity_type, entity_id, action, note, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(entity_type, entity_id, action) DO UPDATE SET note = COALESCE(excluded.note, curations.note)`,
+      )
+      .run(entityType, resolvedId, action, note, Date.now());
+    return {
+      action,
+      entityType,
+      entityId: resolvedId,
+      active: true,
+      summary: this.getCurationSummary(),
+    };
+  }
+
+  removeCuration(action, entityType, entityId) {
+    validateCurationArgs(action, entityType);
+    const resolvedId =
+      entityType === 'model'
+        ? (this.resolveModelRow(entityId)?.id ?? entityId)
+        : entityId;
+    this.db
+      .prepare(
+        'DELETE FROM curations WHERE entity_type = ? AND entity_id = ? AND action = ?',
+      )
+      .run(entityType, resolvedId, action);
+    return {
+      action,
+      entityType,
+      entityId: resolvedId,
+      active: false,
+      summary: this.getCurationSummary(),
+    };
+  }
+
+  getCurationSummary() {
+    const empty = () => ({
+      series: 0,
+      model: 0,
+      album: 0,
+      video: 0,
+      image: 0,
+      total: 0,
+    });
+    const out = { likes: empty(), marks: empty() };
+    const rows = this.db
+      .prepare(
+        `SELECT c.action, c.entity_type, COUNT(*) AS c
+         FROM curations c
+         WHERE (c.entity_type = 'series' AND EXISTS (SELECT 1 FROM series s WHERE s.id = c.entity_id))
+            OR (c.entity_type = 'model' AND EXISTS (SELECT 1 FROM models m WHERE m.id = c.entity_id))
+            OR (c.entity_type = 'album' AND EXISTS (SELECT 1 FROM albums a WHERE a.id = c.entity_id AND a.present = 1))
+            OR (c.entity_type = 'video' AND EXISTS (SELECT 1 FROM videos v WHERE v.id = c.entity_id AND v.present = 1))
+            OR (c.entity_type = 'image' AND EXISTS (SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id WHERE i.id = c.entity_id AND a.present = 1))
+         GROUP BY c.action, c.entity_type`,
+      )
+      .all();
+    for (const row of rows) {
+      const bucket = row.action === 'like' ? out.likes : out.marks;
+      bucket[row.entity_type] = Number(row.c);
+      bucket.total += Number(row.c);
+    }
+    return out;
+  }
+
+  listCurations(
+    action,
+    entityType,
+    {
+      sort = 'recent',
+      order = null,
+      page = 1,
+      pageSize = DEFAULT_PAGE_SIZE,
+    } = {},
+  ) {
+    validateCurationArgs(action, entityType);
+    const paging = clampPage(page, pageSize);
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+
+    if (entityType === 'series') {
+      const total = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM curations c JOIN series s ON s.id = c.entity_id WHERE c.action = ? AND c.entity_type = 'series'`,
+        )
+        .get(action).c;
+      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const orderBy =
+        sort === 'name'
+          ? `s.name COLLATE NOCASE ${dir('ASC')}`
+          : `c.created_at ${dir('DESC')}, s.sort_order ASC`;
+      const rows = this.db
+        .prepare(
+          `SELECT s.*, c.created_at AS curated_at, c.note
+           FROM curations c JOIN series s ON s.id = c.entity_id
+           WHERE c.action = ? AND c.entity_type = 'series'
+           ORDER BY ${orderBy}
+           LIMIT ? OFFSET ?`,
+        )
+        .all(action, meta.pageSize, meta.offset);
+      return {
+        items: rows.map((r) => ({
+          ...this.#hydrateSeries(r),
+          curatedAt: r.curated_at,
+          note: r.note ?? null,
+        })),
+        total: meta.total,
+        page: meta.page,
+        pageSize: meta.pageSize,
+        pages: meta.pages,
+        start: meta.start,
+        end: meta.end,
+      };
+    }
+
+    if (entityType === 'model') {
+      const flag = action === 'like' ? { liked: true } : { marked: true };
+      if (sort !== 'recent') {
+        return this.listModels({
+          ...flag,
+          includeFree: true,
+          sort,
+          order,
+          page: paging.page,
+          pageSize: paging.pageSize,
+        });
+      }
+      const total = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM curations c JOIN models m ON m.id = c.entity_id WHERE c.action = ? AND c.entity_type = 'model'`,
+        )
+        .get(action).c;
+      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const rows = this.db
+        .prepare(
+          `SELECT m.*, c.created_at AS curated_at, c.note,
+                  (SELECT COUNT(*) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS album_count,
+                  (SELECT COALESCE(SUM(a.image_count), 0) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS image_count,
+                  (SELECT COUNT(*) FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1) AS video_count,
+                  (SELECT MIN(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS first_issue,
+                  (SELECT MAX(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS latest_issue,
+                  ${curationExistsSql('model', 'm.id', 'like')} AS liked,
+                  ${curationExistsSql('model', 'm.id', 'mark')} AS marked
+           FROM curations c JOIN models m ON m.id = c.entity_id
+           WHERE c.action = ? AND c.entity_type = 'model'
+           ORDER BY c.created_at ${dir('DESC')}, m.name COLLATE NOCASE ASC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(action, meta.pageSize, meta.offset);
+      const hydrated = this.#hydrateModelCards(rows);
+      return {
+        items: hydrated.map((item, i) => ({
+          ...item,
+          curatedAt: rows[i].curated_at,
+          note: rows[i].note ?? null,
+        })),
+        total: meta.total,
+        page: meta.page,
+        pageSize: meta.pageSize,
+        pages: meta.pages,
+        start: meta.start,
+        end: meta.end,
+      };
+    }
+
+    if (entityType === 'album') {
+      if (sort !== 'recent') {
+        const flag = action === 'like' ? { liked: true } : { marked: true };
+        return this.listAlbums({
+          ...flag,
+          includeFree: true,
+          sort,
+          order,
+          page: paging.page,
+          pageSize: paging.pageSize,
+        });
+      }
+      const total = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM curations c JOIN albums a ON a.id = c.entity_id WHERE c.action = ? AND c.entity_type = 'album' AND a.present = 1`,
+        )
+        .get(action).c;
+      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const rows = this.db
+        .prepare(
+          `SELECT a.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
+                  c.created_at AS curated_at, c.note,
+                  ${curationExistsSql('album', 'a.id', 'like')} AS liked,
+                  ${curationExistsSql('album', 'a.id', 'mark')} AS marked
+           FROM curations c
+           JOIN albums a ON a.id = c.entity_id
+           JOIN series s ON s.id = a.series_id
+           JOIN models m ON m.id = a.model_id
+           WHERE c.action = ? AND c.entity_type = 'album' AND a.present = 1
+           ORDER BY c.created_at ${dir('DESC')}, a.id ASC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(action, meta.pageSize, meta.offset);
+      return {
+        items: rows.map((r) => ({
+          ...this.#formatAlbumRow(r),
+          curatedAt: r.curated_at,
+          note: r.note ?? null,
+        })),
+        total: meta.total,
+        page: meta.page,
+        pageSize: meta.pageSize,
+        pages: meta.pages,
+        start: meta.start,
+        end: meta.end,
+      };
+    }
+
+    if (entityType === 'video') {
+      if (sort !== 'recent') {
+        const flag = action === 'like' ? { liked: true } : { marked: true };
+        return this.listVideos({
+          ...flag,
+          sort,
+          order,
+          page: paging.page,
+          pageSize: paging.pageSize,
+        });
+      }
+      const total = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM curations c JOIN videos v ON v.id = c.entity_id WHERE c.action = ? AND c.entity_type = 'video' AND v.present = 1`,
+        )
+        .get(action).c;
+      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const rows = this.db
+        .prepare(
+          `SELECT v.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
+                  c.created_at AS curated_at, c.note,
+                  ${curationExistsSql('video', 'v.id', 'like')} AS liked,
+                  ${curationExistsSql('video', 'v.id', 'mark')} AS marked
+           FROM curations c
+           JOIN videos v ON v.id = c.entity_id
+           JOIN series s ON s.id = v.series_id
+           JOIN models m ON m.id = v.model_id
+           WHERE c.action = ? AND c.entity_type = 'video' AND v.present = 1
+           ORDER BY c.created_at ${dir('DESC')}, v.id ASC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(action, meta.pageSize, meta.offset);
+      return {
+        items: rows.map((r) => ({
+          ...this.#formatVideoRow(r),
+          curatedAt: r.curated_at,
+          note: r.note ?? null,
+        })),
+        total: meta.total,
+        page: meta.page,
+        pageSize: meta.pageSize,
+        pages: meta.pages,
+        start: meta.start,
+        end: meta.end,
+      };
+    }
+
+    // image
+    const total = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c
+         FROM curations c
+         JOIN images i ON i.id = c.entity_id
+         JOIN albums a ON a.id = i.album_id
+         WHERE c.action = ? AND c.entity_type = 'image' AND a.present = 1`,
+      )
+      .get(action).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const orderBy =
+      sort === 'name'
+        ? `i.filename COLLATE NOCASE ${dir('ASC')}`
+        : `c.created_at ${dir('DESC')}, i.id ASC`;
+    const rows = this.db
+      .prepare(
+        `SELECT i.id, i.album_id, i.idx, i.filename, i.width, i.height,
+                a.rel_path AS album_path, a.title AS album_title, a.issue_number AS album_number, a.group_name AS album_group,
+                a.model_id, m.name AS model_name, a.series_id, s.name AS series_name,
+                c.created_at AS curated_at, c.note,
+                ${curationExistsSql('image', 'i.id', 'like')} AS liked,
+                ${curationExistsSql('image', 'i.id', 'mark')} AS marked
+         FROM curations c
+         JOIN images i ON i.id = c.entity_id
+         JOIN albums a ON a.id = i.album_id
+         JOIN series s ON s.id = a.series_id
+         JOIN models m ON m.id = a.model_id
+         WHERE c.action = ? AND c.entity_type = 'image' AND a.present = 1
+         ORDER BY ${orderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(action, meta.pageSize, meta.offset);
+    return {
+      items: rows.map((r) => ({
+        ...this.#formatImageRow(r),
+        curatedAt: r.curated_at,
+        note: r.note ?? null,
+      })),
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+    };
+  }
+
+  // ── Global Search (All 5 Layers) ─────────────────────────────────────────
+
+  search(
+    q,
+    {
+      types = ENTITY_TYPES,
+      limit = 6,
+      page = 1,
+      pageSize = DEFAULT_PAGE_SIZE,
+      mode = 'palette',
+    } = {},
+  ) {
+    const clean = String(q || '').trim();
+    const wanted = new Set(
+      (Array.isArray(types) ? types : [types]).filter((t) =>
+        ENTITY_TYPES.includes(t),
+      ),
+    );
+    const activeTypes = wanted.size ? [...wanted] : [...ENTITY_TYPES];
+    const emptyCounts = {
+      series: 0,
+      model: 0,
+      album: 0,
+      video: 0,
+      image: 0,
+      total: 0,
+    };
+    if (!clean) {
+      return {
+        query: '',
+        counts: emptyCounts,
+        series: [],
+        models: [],
+        albums: [],
+        videos: [],
+        images: [],
+      };
+    }
+
+    const tokens = queryTokens(clean);
+    const seriesMatches = (() => {
+      const p = [];
+      const cond = tokenWhere(['id', 'name'], tokens, p);
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM series WHERE enabled = 1 AND ${cond} ORDER BY sort_order, name COLLATE NOCASE`,
+        )
+        .all(...p);
+      return rows.map((r) => this.#hydrateSeries(r));
+    })();
+
+    const maxPerGroup =
+      mode === 'palette'
+        ? Math.min(20, Math.max(1, Math.trunc(Number(limit) || 6)))
+        : pageSize;
+    const targetPage = mode === 'palette' ? 1 : page;
+
+    const modelRes = this.listModels({
+      q: clean,
+      includeFree: true,
+      page: activeTypes.includes('model') ? targetPage : 1,
+      pageSize: activeTypes.includes('model') ? maxPerGroup : 1,
+    });
+    const albumRes = this.listAlbums({
+      q: clean,
+      includeFree: true,
+      page: activeTypes.includes('album') ? targetPage : 1,
+      pageSize: activeTypes.includes('album') ? maxPerGroup : 1,
+    });
+    const videoRes = this.listVideos({
+      q: clean,
+      page: activeTypes.includes('video') ? targetPage : 1,
+      pageSize: activeTypes.includes('video') ? maxPerGroup : 1,
+    });
+    const imageRes = this.listImages({
+      q: clean,
+      page: activeTypes.includes('image') ? targetPage : 1,
+      pageSize: activeTypes.includes('image') ? maxPerGroup : 1,
+    });
+
+    const counts = {
+      series: seriesMatches.length,
+      model: modelRes.total,
+      album: albumRes.total,
+      video: videoRes.total,
+      image: imageRes.total,
+      total:
+        seriesMatches.length +
+        modelRes.total +
+        albumRes.total +
+        videoRes.total +
+        imageRes.total,
+    };
+
+    const pagedSeries =
+      mode === 'palette'
+        ? seriesMatches.slice(0, maxPerGroup)
+        : seriesMatches.slice(
+            (targetPage - 1) * maxPerGroup,
+            targetPage * maxPerGroup,
+          );
+
+    return {
+      query: clean,
+      counts,
+      series: activeTypes.includes('series') ? pagedSeries : [],
+      models: activeTypes.includes('model') ? modelRes.items : [],
+      albums: activeTypes.includes('album') ? albumRes.items : [],
+      videos: activeTypes.includes('video') ? videoRes.items : [],
+      images: activeTypes.includes('image') ? imageRes.items : [],
+      ...(mode === 'page' && activeTypes.length === 1
+        ? {
+            pagination:
+              activeTypes[0] === 'series'
+                ? pageMeta(seriesMatches.length, targetPage, maxPerGroup)
+                : activeTypes[0] === 'model'
+                  ? pageMeta(modelRes.total, modelRes.page, modelRes.pageSize)
+                  : activeTypes[0] === 'album'
+                    ? pageMeta(albumRes.total, albumRes.page, albumRes.pageSize)
+                    : activeTypes[0] === 'video'
+                      ? pageMeta(
+                          videoRes.total,
+                          videoRes.page,
+                          videoRes.pageSize,
+                        )
+                      : pageMeta(
+                          imageRes.total,
+                          imageRes.page,
+                          imageRes.pageSize,
+                        ),
+          }
+        : {}),
+    };
+  }
+
+  // ── Global Stats & Doctor ────────────────────────────────────────────────
+
+  stats() {
+    const seriesCount = this.db
+      .prepare('SELECT COUNT(*) AS c FROM series WHERE enabled = 1')
+      .get().c;
+    const modelCount = this.db
+      .prepare(
+        `SELECT COUNT(DISTINCT m.id) AS c
+         FROM models m
+         WHERE m.is_free = 0
+           AND (EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1)
+             OR EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1))`,
+      )
+      .get().c;
+    const albumStats = this.db
+      .prepare(
+        `SELECT COUNT(*) AS albums, COALESCE(SUM(a.image_count), 0) AS images
+         FROM albums a JOIN series s ON s.id = a.series_id
+         WHERE a.present = 1 AND s.enabled = 1`,
+      )
+      .get();
+    const videoCount = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c
+         FROM videos v JOIN series s ON s.id = v.series_id
+         WHERE v.present = 1 AND s.enabled = 1`,
+      )
+      .get().c;
+    return {
+      series: Number(seriesCount),
+      models: Number(modelCount),
+      albums: Number(albumStats.albums),
+      videos: Number(videoCount),
+      images: Number(albumStats.images),
+      curations: this.getCurationSummary(),
+      lastScan: this.lastScanRun(),
+    };
+  }
+
+  doctor({ pruneOrphans = false } = {}) {
+    const missingSources = this.db
+      .prepare(
+        `SELECT s.id AS series_id, s.name AS series_name, ss.dir, ss.kind, ss.group_name
+         FROM series_sources ss
+         JOIN series s ON s.id = ss.series_id
+         WHERE s.enabled = 1 AND ss.found = 0`,
+      )
+      .all()
+      .map((r) => ({ ...r }));
+
+    const orphanCurations = this.db
+      .prepare(
+        `SELECT c.entity_type, c.entity_id, c.action
+         FROM curations c
+         WHERE (c.entity_type = 'series' AND NOT EXISTS (SELECT 1 FROM series s WHERE s.id = c.entity_id))
+            OR (c.entity_type = 'model' AND NOT EXISTS (SELECT 1 FROM models m WHERE m.id = c.entity_id))
+            OR (c.entity_type = 'album' AND NOT EXISTS (SELECT 1 FROM albums a WHERE a.id = c.entity_id AND a.present = 1))
+            OR (c.entity_type = 'video' AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.id = c.entity_id AND v.present = 1))
+            OR (c.entity_type = 'image' AND NOT EXISTS (SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id WHERE i.id = c.entity_id AND a.present = 1))`,
+      )
+      .all()
+      .map((r) => ({
+        entityType: r.entity_type,
+        entityId: r.entity_id,
+        action: r.action,
+      }));
+
+    const uncachedDimensions = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c
+         FROM images i JOIN albums a ON a.id = i.album_id
+         WHERE a.present = 1 AND (i.width IS NULL OR i.height IS NULL)`,
+      )
+      .get().c;
+
+    let pruned = 0;
+    if (pruneOrphans && orphanCurations.length) {
+      const del = this.db.prepare(
+        'DELETE FROM curations WHERE entity_type = ? AND entity_id = ? AND action = ?',
+      );
+      this.transaction(() => {
+        for (const o of orphanCurations) {
+          pruned += Number(del.run(o.entityType, o.entityId, o.action).changes);
+        }
+      });
+    }
+
+    return {
+      ok: missingSources.length === 0 && orphanCurations.length === 0,
+      missingSources,
+      orphanCurations,
+      prunedOrphans: pruned,
+      uncachedDimensions: Number(uncachedDimensions),
+      lastScan: this.lastScanRun(),
+    };
+  }
+}
+
+export function openRepository(dbPath, options = {}) {
+  return new FolioRepository(dbPath, options);
+}

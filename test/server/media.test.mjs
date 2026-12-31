@@ -151,12 +151,12 @@ test('unsupported WMV/AVI return 415 JSON; download and MP4 ranges remain availa
     );
     const app = await serve(f, ffmpeg.binary);
     try {
-      const index = await (await fetch(`${app.url}/api/index`)).json();
-      expect(index.capabilities).toEqual({ videoTranscode: false });
+      const series = await (await fetch(`${app.url}/api/series`)).json();
+      expect(series.capabilities).toEqual({ videoTranscode: false });
       expect(
         (await (await fetch(`${app.url}/api/settings`)).json()).capabilities,
       ).toEqual({ videoTranscode: false });
-      for (const item of Object.values(app.server.folio.data.videos)) {
+      for (const item of app.server.folio.repo.listVideos().items) {
         const response = await fetch(`${app.url}/api/video/${item.id}`);
         if (item.name.endsWith('.mp4')) {
           expect(response.status).toBe(200);
@@ -208,9 +208,9 @@ test('a capable encoder that emits no video returns 415 instead of a black strea
     );
     const app = await serve(f, ffmpeg.binary);
     try {
-      const item = Object.values(app.server.folio.data.videos).find((video) =>
-        video.name.endsWith('.wmv'),
-      );
+      const item = app.server.folio.repo
+        .listVideos()
+        .items.find((video) => video.name.endsWith('.wmv'));
       const response = await fetch(`${app.url}/api/video/${item.id}`);
       expect(response.status).toBe(415);
       expect((await response.json()).code).toBe('VIDEO_TRANSCODE_UNAVAILABLE');

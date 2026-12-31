@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StudioSeriesAdapter } from './studio.mjs';
 import { GenericSeriesAdapter } from './generic.mjs';
@@ -20,6 +19,10 @@ export {
   normalizeModel,
   displayName,
 } from './adapter.mjs';
+
+export const DEFAULT_SERIES_PATH = fileURLToPath(
+  new URL('./defaults.json', import.meta.url),
+);
 
 export class SeriesRegistry {
   constructor(adapters = {}) {
@@ -45,27 +48,13 @@ export class SeriesRegistry {
   list() {
     return [...this.series.values()];
   }
-  static async load(
-    dataDir,
-    defaults = fileURLToPath(new URL('./defaults.json', import.meta.url)),
-  ) {
-    const base = JSON.parse(await fs.readFile(defaults, 'utf8'));
-    let override = {};
-    if (dataDir) {
-      try {
-        override = JSON.parse(
-          await fs.readFile(path.join(dataDir, 'series.json'), 'utf8'),
-        );
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-    }
-    const registry = new SeriesRegistry();
-    const items = override.series || base.series || [];
-    const byId = new Map(items.map((item) => [item.id, item]));
-    for (const item of base.series || [])
-      if (!byId.has(item.id)) byId.set(item.id, item);
-    for (const item of byId.values()) registry.register(item);
+  static fromConfigs(items = [], adapters = {}) {
+    const registry = new SeriesRegistry(adapters);
+    for (const item of items) registry.register(item);
     return registry;
+  }
+  static async loadDefaults(defaults = DEFAULT_SERIES_PATH) {
+    const base = JSON.parse(await fs.readFile(defaults, 'utf8'));
+    return SeriesRegistry.fromConfigs(base.series || []);
   }
 }

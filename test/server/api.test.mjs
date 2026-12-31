@@ -13,6 +13,9 @@ async function fixture() {
   await fs.mkdir(path.join(media, 'Studio-Editorial', 'No.1300 Clara'), {
     recursive: true,
   });
+  await fs.mkdir(path.join(media, 'Portfolio-A', 'No.010 Clara'), {
+    recursive: true,
+  });
   await fs.mkdir(path.join(media, 'Studio-Film'), { recursive: true });
   await fs.writeFile(
     path.join(media, 'Studio-Editorial', 'No.1300 Clara', '1.png'),
@@ -23,11 +26,16 @@ async function fixture() {
     fixturePng(64),
   );
   await fs.writeFile(
+    path.join(media, 'Portfolio-A', 'No.010 Clara', '1.png'),
+    fixturePng(64),
+  );
+  await fs.writeFile(
     path.join(media, 'Studio-Film', 'HD001 Iris0909.mp4'),
     Buffer.from('0123456789abcdef'),
   );
   return { root, media, data };
 }
+
 async function start(options = {}) {
   const f = await fixture();
   const server = await createApp({
@@ -35,6 +43,9 @@ async function start(options = {}) {
     mediaRoot: f.media,
     ...options,
   });
+  if (options.enablePortfolio) {
+    server.folio.repo.setSeriesEnabled('portfolio', true);
+  }
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   if (!options.scanDelay) await server.folio.refresh();
   return {
@@ -47,6 +58,7 @@ async function start(options = {}) {
     },
   };
 }
+
 async function unlock(url, pin = '0000') {
   return fetch(`${url}/api/auth/unlock`, {
     method: 'POST',
@@ -54,25 +66,28 @@ async function unlock(url, pin = '0000') {
     body: JSON.stringify({ pin }),
   });
 }
+
 function headers(token) {
   return { Authorization: `Bearer ${token}` };
 }
 
-test('PIN protects data and media, supports sessions and persists settings', async () => {
+test('PIN protects data and media, supports sessions and persists settings in SQLite', async () => {
   const f = await start();
   try {
     expect((await fetch(`${f.url}/api/health`)).status).toBe(200);
-    expect((await fetch(`${f.url}/api/index`)).status).toBe(401);
+    expect((await fetch(`${f.url}/api/series`)).status).toBe(401);
     expect((await fetch(`${f.url}/api/thumb/nope/0`)).status).toBe(401);
     expect((await unlock(f.url, '1111')).status).toBe(401);
+
     const response = await unlock(f.url);
     expect(response.status).toBe(200);
     const token = (await response.json()).token;
     const other = (await (await unlock(f.url)).json()).token;
-    const index = await (
-      await fetch(`${f.url}/api/index`, { headers: headers(token) })
+    const seriesPayload = await (
+      await fetch(`${f.url}/api/series`, { headers: headers(token) })
     ).json();
-    expect(index.series.studio.albums).toBe(1);
+    expect(seriesPayload.series.find((s) => s.id === 'studio').albums).toBe(1);
+
     const settings = await fetch(`${f.url}/api/settings`, {
       method: 'PATCH',
       headers: { ...headers(token), 'Content-Type': 'application/json' },
@@ -80,19 +95,18 @@ test('PIN protects data and media, supports sessions and persists settings', asy
     });
     expect(settings.status).toBe(200);
     expect(
-      (await fetch(`${f.url}/api/index`, { headers: headers(token) })).status,
+      (await fetch(`${f.url}/api/series`, { headers: headers(token) })).status,
     ).toBe(200);
     expect(
-      (await fetch(`${f.url}/api/index`, { headers: headers(other) })).status,
+      (await fetch(`${f.url}/api/series`, { headers: headers(other) })).status,
     ).toBe(401);
     expect((await unlock(f.url, '0000')).status).toBe(401);
-    expect(
-      JSON.parse(await fs.readFile(path.join(f.data, 'settings.json'))).pin,
-    ).toBe('123456');
+    expect(f.server.folio.settings.pin).toBe('123456');
+
     const again = await unlock(f.url, '123456');
     const cookie = again.headers.get('set-cookie').split(';')[0];
     expect(
-      (await fetch(`${f.url}/api/index`, { headers: { Cookie: cookie } }))
+      (await fetch(`${f.url}/api/series`, { headers: { Cookie: cookie } }))
         .status,
     ).toBe(200);
     await fetch(`${f.url}/api/auth/lock`, {
@@ -100,7 +114,7 @@ test('PIN protects data and media, supports sessions and persists settings', asy
       headers: { Cookie: cookie },
     });
     expect(
-      (await fetch(`${f.url}/api/index`, { headers: { Cookie: cookie } }))
+      (await fetch(`${f.url}/api/series`, { headers: { Cookie: cookie } }))
         .status,
     ).toBe(401);
     expect(
@@ -142,7 +156,7 @@ test('disabling and enabling PIN preserves the current session and establishes o
     ).toEqual({ enabled: false, unlocked: true, user: null });
     expect((await patch({ pinEnabled: true }, cookie)).status).toBe(200);
     expect(
-      (await fetch(`${f.url}/api/index`, { headers: { Cookie: cookie } }))
+      (await fetch(`${f.url}/api/series`, { headers: { Cookie: cookie } }))
         .status,
     ).toBe(200);
     expect((await patch({ pin: '4567' }, cookie)).status).toBe(200);
@@ -155,7 +169,7 @@ test('disabling and enabling PIN preserves the current session and establishes o
     const newCookie = enabled.headers.get('set-cookie').split(';')[0];
     expect(newCookie).toBeTruthy();
     expect(
-      (await fetch(`${f.url}/api/index`, { headers: { Cookie: newCookie } }))
+      (await fetch(`${f.url}/api/series`, { headers: { Cookie: newCookie } }))
         .status,
     ).toBe(200);
   } finally {
@@ -163,18 +177,93 @@ test('disabling and enabling PIN preserves the current session and establishes o
   }
 });
 
-test('hot load, IDs, covers, thumbnails, conditional and range media', async () => {
-  const f = await start({ settings: { pinEnabled: false } });
+test('series models/albums, cross-series models, curations, search and media routes work end-to-end', async () => {
+  const f = await start({
+    settings: { pinEnabled: false },
+    enablePortfolio: true,
+  });
   try {
-    const index = await (await fetch(`${f.url}/api/index`)).json();
-    const model = index.models.find((m) => m.key === 'clara');
-    const detail = await (
-      await fetch(`${f.url}/api/models/${model.id}`)
+    // Global cross-series models
+    const modelsRes = await (
+      await fetch(`${f.url}/api/models?crossSeries=1`)
     ).json();
-    const album = detail.albums[0];
-    expect(album.cover).toBe('cover.png');
-    expect(album.images).toEqual(['1.png', 'cover.png']);
-    expect(album.coverIndex).toBe(1);
+    expect(modelsRes.total).toBe(1);
+    const clara = modelsRes.items[0];
+    expect(clara.name).toBe('Clara');
+    expect(clara.seriesCount).toBe(2);
+
+    // Series models & flat albums modes
+    const seriesModels = await (
+      await fetch(`${f.url}/api/series/studio/models`)
+    ).json();
+    expect(seriesModels.series.id).toBe('studio');
+    expect(seriesModels.total).toBe(2);
+
+    const seriesAlbums = await (
+      await fetch(`${f.url}/api/series/studio/albums?sort=name`)
+    ).json();
+    expect(seriesAlbums.total).toBe(1);
+    const albumSummary = seriesAlbums.items[0];
+    expect(albumSummary.coverIndex).toBe(1);
+
+    // Model detail with optional series scope
+    const detailAll = await (
+      await fetch(`${f.url}/api/models/${clara.id}`)
+    ).json();
+    expect(detailAll.albums.total).toBe(2);
+    const detailStudio = await (
+      await fetch(`${f.url}/api/models/${clara.id}?series=studio`)
+    ).json();
+    expect(detailStudio.albums.total).toBe(1);
+
+    // Album detail lazily reads and caches image dimensions into SQLite
+    const album = await (
+      await fetch(`${f.url}/api/albums/${albumSummary.id}`)
+    ).json();
+    expect(album.images.map((i) => i.filename)).toEqual(['1.png', 'cover.png']);
+    expect(album.dimensions).toEqual([
+      [48, 48],
+      [64, 64],
+    ]);
+    // Verify persisted back into SQLite
+    expect(f.server.folio.repo.getImage(album.images[0].id).width).toBe(48);
+
+    // Curations across all 5 layers
+    const video = f.server.folio.repo.listVideos().items[0];
+    for (const [type, id] of [
+      ['series', 'studio'],
+      ['model', clara.id],
+      ['album', album.id],
+      ['video', video.id],
+      ['image', album.images[0].id],
+    ]) {
+      const put = await fetch(`${f.url}/api/curations/like/${type}/${id}`, {
+        method: 'PUT',
+      });
+      expect(put.status).toBe(200);
+    }
+    const summary = await (await fetch(`${f.url}/api/curations`)).json();
+    expect(summary.likes.total).toBe(5);
+    const likedImages = await (
+      await fetch(`${f.url}/api/curations/like/image`)
+    ).json();
+    expect(likedImages.items[0].id).toBe(album.images[0].id);
+    const del = await fetch(
+      `${f.url}/api/curations/like/image/${album.images[0].id}`,
+      { method: 'DELETE' },
+    );
+    expect(del.status).toBe(200);
+    expect((await del.json()).summary.likes.image).toBe(0);
+
+    // Global search across layers
+    const search = await (
+      await fetch(`${f.url}/api/search?q=Clara&limit=5`)
+    ).json();
+    expect(search.counts.model).toBe(1);
+    expect(search.counts.album).toBe(2);
+    expect(search.counts.image).toBe(3);
+
+    // Thumb, image ETag, and video Range streaming
     const thumb = await fetch(`${f.url}/api/thumb/${album.id}/0?w=32`);
     expect(thumb.status).toBe(200);
     expect(thumb.headers.get('content-type')).toMatch(/image\//);
@@ -188,20 +277,20 @@ test('hot load, IDs, covers, thumbnails, conditional and range media', async () 
         })
       ).status,
     ).toBe(304);
-    const video = Object.keys(f.server.folio.data.videos)[0];
-    const range = await fetch(`${f.url}/api/video/${video}`, {
+
+    const range = await fetch(`${f.url}/api/video/${video.id}`, {
       headers: { Range: 'bytes=2-5' },
     });
     expect(range.status).toBe(206);
     expect(range.headers.get('content-range')).toBe('bytes 2-5/16');
     expect(await range.text()).toBe('2345');
-    const suffix = await fetch(`${f.url}/api/video/${video}`, {
+    const suffix = await fetch(`${f.url}/api/video/${video.id}`, {
       headers: { Range: 'bytes=-4' },
     });
     expect(await suffix.text()).toBe('cdef');
     expect(
       (
-        await fetch(`${f.url}/api/video/${video}`, {
+        await fetch(`${f.url}/api/video/${video.id}`, {
           headers: { Range: 'bytes=99-' },
         })
       ).status,
@@ -210,10 +299,6 @@ test('hot load, IDs, covers, thumbnails, conditional and range media', async () 
       (await fetch(`${f.url}/api/image/..%2f..%2fetc%2fpasswd/0`)).status,
     ).toBe(404);
     expect((await fetch(`${f.url}/api/image/${album.id}/99`)).status).toBe(404);
-    await f.server.folio.refresh();
-    expect(
-      (await (await fetch(`${f.url}/api/index`)).json()).scannedAt,
-    ).toBeTruthy();
   } finally {
     await f.close();
   }
@@ -232,11 +317,11 @@ test('realpath blocks symlink traversal and ffmpeg absence falls back', async ()
     );
     await fs.symlink(outside, link);
     await f.server.folio.refresh();
-    const model = Object.values(f.server.folio.data.models).find(
-      (m) => m.key === 'clara',
-    );
-    const album = f.server.folio.data.albums[model.albums[0]];
-    const index = album.images.indexOf('2.png');
+    const albumSummary = f.server.folio.repo.listAlbums({
+      seriesId: 'studio',
+    }).items[0];
+    const album = f.server.folio.repo.getAlbum(albumSummary.id);
+    const index = album.images.findIndex((i) => i.filename === '2.png');
     expect(index).toBe(1);
     expect(
       (await fetch(`${f.url}/api/image/${album.id}/${index}`)).status,
@@ -317,26 +402,7 @@ test('auth status resolves Cloudflare Access identity headers and devUser fallba
   }
 });
 
-test('album endpoint returns header-parsed image dimensions for deterministic masonry', async () => {
-  const f = await start({ settings: { pinEnabled: false } });
-  try {
-    const index = await (await fetch(`${f.url}/api/index`)).json();
-    const model = await (
-      await fetch(`${f.url}/api/models/${index.models[0].id}`)
-    ).json();
-    const album = await (
-      await fetch(`${f.url}/api/albums/${model.albums[0].id}`)
-    ).json();
-    expect(album.dimensions).toEqual([
-      [48, 48],
-      [64, 64],
-    ]);
-  } finally {
-    await f.close();
-  }
-});
-
-test('PIN sessions persist across server restarts and expire after TTL', async () => {
+test('PIN sessions persist across server restarts in SQLite and expire after TTL', async () => {
   const f = await fixture();
   const boot = async (extra = {}) => {
     const server = await createApp({
@@ -363,7 +429,7 @@ test('PIN sessions persist across server restarts and expire after TTL', async (
     const second = await boot();
     expect(
       (
-        await fetch(`${second.url}/api/index`, {
+        await fetch(`${second.url}/api/series`, {
           headers: { Cookie: cookieHeader },
         })
       ).status,
@@ -376,7 +442,7 @@ test('PIN sessions persist across server restarts and expire after TTL', async (
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(
       (
-        await fetch(`${expiring.url}/api/index`, {
+        await fetch(`${expiring.url}/api/series`, {
           headers: { Cookie: shortCookie },
         })
       ).status,

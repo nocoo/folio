@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../../server/http/app.mjs';
 import { fixturePng } from '../../scripts/icons.mjs';
+
 test('listen and health respond while cold scan is still in progress', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-cold-'));
   const media = path.join(root, 'media');
@@ -24,14 +25,15 @@ test('listen and health respond while cold scan is still in progress', async () 
     expect(health.version).toBe('0.3.2');
     expect(health.scanning).toBe(true);
     expect(health.ready).toBe(false);
-    const index = await (await fetch(`${url}/api/index`)).json();
-    expect(index.scanning).toBe(true);
-    expect(index.ready).toBe(false);
+    const series = await (await fetch(`${url}/api/series`)).json();
+    expect(series.scanning).toBe(true);
+    expect(series.ready).toBe(false);
     await server.folio.refresh();
-    const ready = await (await fetch(`${url}/api/index`)).json();
+    const ready = await (await fetch(`${url}/api/series`)).json();
     expect(ready.scanning).toBe(false);
     expect(ready.ready).toBe(true);
-    expect(ready.models).toHaveLength(1);
+    const models = await (await fetch(`${url}/api/models`)).json();
+    expect(models.items).toHaveLength(1);
     await new Promise((resolve) => server.close(resolve));
   } finally {
     await fs.rm(root, { recursive: true, force: true });

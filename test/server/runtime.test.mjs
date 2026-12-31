@@ -12,7 +12,7 @@ const executable = available
   ? spawnSync('which', ['ffmpeg'], { encoding: 'utf8' }).stdout.trim()
   : null;
 
-test('persisted index is hot-loaded without rescanning', async () => {
+test('persisted SQLite database is hot-loaded without rescanning', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-hot-'));
   try {
     const media = path.join(root, 'media');
@@ -23,51 +23,18 @@ test('persisted index is hot-loaded without rescanning', async () => {
     const first = await createApp({ mediaRoot: media, dataDir: data });
     await new Promise((resolve) => first.listen(0, '127.0.0.1', resolve));
     await first.folio.refresh();
-    const timestamp = first.folio.data.scannedAt;
-    expect(timestamp).toBeTruthy();
+    const lastScan = first.folio.repo.lastScanRun().finishedAt;
+    expect(lastScan).toBeTruthy();
     await fs.rm(path.join(media, 'Studio-Editorial'), { recursive: true });
     await new Promise((resolve) => first.close(resolve));
-    const second = await createApp({ mediaRoot: media, dataDir: data });
-    expect(second.folio.data.scannedAt).toBe(timestamp);
-    expect(Object.values(second.folio.data.albums)).toHaveLength(1);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-});
 
-test('legacy indexes are refreshed once to remove obsolete model aliases', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-migrate-'));
-  try {
-    const media = path.join(root, 'media');
-    const data = path.join(root, 'data');
-    const dir = path.join(media, 'Studio-Film');
-    await fs.mkdir(dir, { recursive: true });
-    await fs.mkdir(data, { recursive: true });
-    await fs.writeFile(path.join(dir, 'HD624 Elena 4K.mp4'), 'video');
-    await fs.writeFile(path.join(dir, 'HD625 Elena.mp4'), 'video');
-    await fs.writeFile(
-      path.join(data, 'index.json'),
-      JSON.stringify({
-        version: 1,
-        models: {},
-        albums: {},
-        videos: {},
-        series: {},
-      }),
-    );
-    const server = await createApp({ mediaRoot: media, dataDir: data });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    await server.folio.refresh();
-    await new Promise((resolve) => server.close(resolve));
-    expect(server.folio.data.version).toBe(3);
-    expect(
-      Object.values(server.folio.data.models).map((model) => model.name),
-    ).toEqual(['Elena']);
-    expect(Object.values(server.folio.data.videos)).toHaveLength(2);
-    expect(
-      JSON.parse(await fs.readFile(path.join(data, 'index.json'), 'utf8'))
-        .version,
-    ).toBe(3);
+    const second = await createApp({ mediaRoot: media, dataDir: data });
+    try {
+      expect(second.folio.repo.lastScanRun().finishedAt).toBe(lastScan);
+      expect(second.folio.repo.listAlbums().total).toBe(1);
+    } finally {
+      second.folio.repo.close();
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -142,7 +109,7 @@ test('WMV and AVI transcode to MP4 and retain an original download', async () =>
     await server.folio.refresh();
     try {
       const base = `http://127.0.0.1:${server.address().port}`;
-      const id = Object.keys(server.folio.data.videos)[0];
+      const id = server.folio.repo.listVideos().items[0].id;
       const download = await fetch(`${base}/api/video/${id}?download=1`);
       expect(download.headers.get('content-disposition')).toContain(
         'attachment',

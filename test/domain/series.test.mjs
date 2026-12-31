@@ -10,7 +10,8 @@ import {
   naturalSort,
   orderImages,
 } from '../../server/domain/series/index.mjs';
-import { scan, readJson, safePath } from '../../server/domain/scanner.mjs';
+import { openRepository } from '../../server/domain/db.mjs';
+import { scan, safePath } from '../../server/domain/scanner.mjs';
 
 const adapter = new StudioSeriesAdapter({
   id: 'studio',
@@ -110,46 +111,34 @@ test('natural sorting and cover precedence', () => {
   expect(chooseCover(['bad.txt'])).toBeNull();
 });
 
-test('registry is extensible and can override configuration', async () => {
-  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-series-'));
-  try {
-    await fs.writeFile(
-      path.join(temp, 'series.json'),
-      JSON.stringify({
-        series: [
-          {
-            id: 'custom',
-            name: 'Custom Studio',
-            enabled: true,
-            adapter: 'generic',
-            sources: [{ dir: 'Custom', kind: 'photo', group: 'P' }],
-            photoPattern: '^Set (?<number>\\d+) (?<model>.+)$',
-          },
-        ],
-      }),
-    );
-    const registry = await SeriesRegistry.load(temp);
-    expect(registry.get('custom')).toBeInstanceOf(GenericSeriesAdapter);
-    expect(registry.get('studio')).toBeInstanceOf(StudioSeriesAdapter);
-    expect(
-      registry.get('custom').parsePhotoSet({}, 'Set 42 New Subject'),
-    ).toEqual({
-      model: 'New Subject',
-      number: 42,
-      title: 'Set 42 New Subject',
-    });
-    expect(registry.get('portfolio').enabled).toBe(false);
-  } finally {
-    await fs.rm(temp, { recursive: true, force: true });
-  }
+test('registry loads defaults and supports dynamic series configs', async () => {
+  const defaults = await SeriesRegistry.loadDefaults();
+  expect(defaults.get('studio')).toBeInstanceOf(StudioSeriesAdapter);
+  expect(defaults.get('portfolio').enabled).toBe(false);
+
+  const custom = SeriesRegistry.fromConfigs([
+    {
+      id: 'custom',
+      name: 'Custom Studio',
+      enabled: true,
+      adapter: 'generic',
+      sources: [{ dir: 'Custom', kind: 'photo', group: 'P' }],
+      photoPattern: '^Set (?<number>\\d+) (?<model>.+)$',
+    },
+  ]);
+  expect(custom.get('custom')).toBeInstanceOf(GenericSeriesAdapter);
+  expect(custom.get('custom').parsePhotoSet({}, 'Set 42 New Subject')).toEqual({
+    model: 'New Subject',
+    number: 42,
+    title: 'Set 42 New Subject',
+  });
 });
 
-test('scan merges case, latest cover, lookbook statistics and source casing', async () => {
+test('scan populates SQLite with merged case, latest cover, lookbook statistics and source casing', async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-scan-'));
+  const repo = openRepository(path.join(temp, 'data', 'folio.db'));
   try {
     const media = path.join(temp, 'media');
-    const data = path.join(temp, 'data');
-    await fs.mkdir(path.join(media, 'studio-editorial'), { recursive: true });
     await fs.mkdir(path.join(media, 'Studio-Editorial'), { recursive: true });
     await fs.mkdir(
       path.join(media, 'Studio-Lookbook', '2024-03-11 Lookbook Vol.001 13Pics'),
@@ -161,6 +150,7 @@ test('scan merges case, latest cover, lookbook statistics and source casing', as
       ['No.003 Maya', ['cover_alt.png', '1.jpg', '2.jpg']],
       ['No.004 Maya 第四期', ['3.jpg', 'cover.jpg', '._cover.jpg']],
       ['No.005 Clara', ['1.jpg']],
+      ['Unrecognized Folder', ['1.jpg']],
     ]) {
       const full = path.join(media, 'Studio-Editorial', dir);
       await fs.mkdir(full, { recursive: true });
@@ -180,26 +170,38 @@ test('scan merges case, latest cover, lookbook statistics and source casing', as
       ),
       'free',
     );
-    const index = await scan({ mediaRoot: media, dataDir: data });
-    const model = Object.values(index.models).find((m) => m.key === 'maya');
-    expect(model.name).toBe('Maya');
-    expect(model.albums).toHaveLength(4);
-    expect(model.images).toBe(9);
-    expect(model.latest).toBe(4);
-    expect(model.first).toBe(1);
-    expect(index.albums[model.cover].cover).toBe('cover.jpg');
-    expect(index.albums[model.albums[1]].cover).toBe('cover_alt.png');
-    expect(index.albums[model.albums[3]].cover).toBe('2.jpg');
-    expect(index.series.studio.groups.Lookbook).toBe(1);
-    expect(index.series.studio.models).toBe(2);
-    expect(index.series.studio.albums).toBe(6);
-    expect(Object.values(index.models).find((m) => m.free).name).toBe(
-      'Lookbook Sampler',
+
+    const run = await scan({ repo, mediaRoot: media });
+    expect(run.status).toBe('ok');
+    expect(run.summary.unparsedCount).toBe(1);
+
+    const maya = repo.getModel('maya');
+    expect(maya.name).toBe('Maya');
+    expect(maya.albumCount).toBe(4);
+    expect(maya.videoCount).toBe(1);
+    expect(maya.imageCount).toBe(9);
+    expect(maya.latest).toBe(4);
+    expect(maya.first).toBe(1);
+
+    const mayaAlbums = repo.listAlbums({ modelId: maya.id, sort: 'latest' });
+    expect(mayaAlbums.items).toHaveLength(4);
+    expect(mayaAlbums.items[0].id).toBe(maya.cover);
+    const firstAlbum = repo.getAlbum(mayaAlbums.items[0].id);
+    expect(firstAlbum.images[firstAlbum.coverIndex].filename).toBe('cover.jpg');
+    const thirdAlbum = repo.getAlbum(mayaAlbums.items[1].id);
+    expect(thirdAlbum.images[thirdAlbum.coverIndex].filename).toBe(
+      'cover_alt.png',
     );
-    expect(
-      JSON.parse(await fs.readFile(path.join(data, 'index.json'))).scannedAt,
-    ).toBe(index.scannedAt);
+    const oldestAlbum = repo.getAlbum(mayaAlbums.items[3].id);
+    expect(oldestAlbum.images[oldestAlbum.coverIndex].filename).toBe('2.jpg');
+
+    const studio = repo.getSeries('studio');
+    expect(studio.groups.Lookbook).toBe(1);
+    expect(studio.models).toBe(2);
+    expect(studio.albums).toBe(6);
+    expect(repo.getModel('lookbook-sampler').name).toBe('Lookbook Sampler');
   } finally {
+    repo.close();
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
@@ -227,9 +229,6 @@ test('generic adapter parses videos and scanner helpers enforce path safety', as
 
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-safe-'));
   try {
-    expect(
-      await readJson(path.join(temp, 'missing.json'), { ok: true }),
-    ).toEqual({ ok: true });
     await fs.writeFile(path.join(temp, 'a.jpg'), 'img');
     const resolved = await safePath(temp, 'a.jpg');
     expect(resolved.endsWith('a.jpg')).toBe(true);

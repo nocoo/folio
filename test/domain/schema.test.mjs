@@ -1,12 +1,14 @@
 import { expect, test } from 'bun:test';
 import {
-  ArchiveIndex,
   AlbumRecord,
+  CurationRecord,
+  ImageRecord,
   ModelRecord,
-  ScanStats,
   SeriesConfig,
   VideoRecord,
+  schemaVersion,
 } from '../../server/domain/schema.mjs';
+
 const series = {
   id: 'x',
   name: 'X',
@@ -14,48 +16,50 @@ const series = {
 };
 const model = {
   id: 'm',
-  series: 'x',
+  key: 'm',
   name: 'M',
-  albums: [],
-  videos: [],
-  images: 0,
+  albumCount: 1,
+  videoCount: 0,
+  imageCount: 1,
 };
 const album = {
   id: 'a',
+  series: 'x',
   model: 'm',
   path: 'X/A',
-  images: ['cover.jpg'],
   count: 1,
-  cover: 'cover.jpg',
   coverIndex: 0,
 };
-const video = { id: 'v', model: 'm', path: 'X/v.mp4', kind: 'video' };
-test('schema accepts independent stable factories', () => {
+const video = { id: 'v', series: 'x', model: 'm', path: 'X/v.mp4' };
+const image = { id: 'i', albumId: 'a', idx: 0, filename: 'cover.jpg' };
+const curation = { entityType: 'image', entityId: 'i', action: 'like' };
+
+test('schema accepts valid records across all four tiers and curations', () => {
+  expect(schemaVersion).toBe(4);
   expect(SeriesConfig(series)).toBe(series);
   expect(ModelRecord(model)).toBe(model);
   expect(AlbumRecord(album)).toBe(album);
   expect(VideoRecord(video)).toBe(video);
-  expect(
-    ScanStats({ models: 1, albums: 1, images: 1, videos: 1, groups: { A: 1 } })
-      .images,
-  ).toBe(1);
+  expect(ImageRecord(image)).toBe(image);
+  expect(CurationRecord(curation)).toBe(curation);
 });
-test('schema rejects inconsistent cover and bad statistics', () => {
-  expect(() => AlbumRecord({ ...album, coverIndex: 2 })).toThrow('album');
-  expect(() => AlbumRecord({ ...album, count: 2 })).toThrow('cover');
-  expect(() => ScanStats({ models: -1 })).toThrow('statistics');
-  expect(() => ArchiveIndex({ schemaVersion: 1 })).toThrow('index');
-});
-test('schema validates full index records', () => {
-  expect(
-    ArchiveIndex({
-      schemaVersion: 3,
-      series: {
-        x: { models: 1, albums: 1, images: 1, videos: 1, groups: { A: 1 } },
-      },
-      models: { m: model },
-      albums: { a: album },
-      videos: { v: video },
-    }).schemaVersion,
-  ).toBe(3);
+
+test('schema rejects invalid entities and curation targets', () => {
+  expect(() =>
+    SeriesConfig({
+      id: 'x',
+      name: 'X',
+      sources: [{ dir: 'X', kind: 'bad', group: 'A' }],
+    }),
+  ).toThrow('source');
+  expect(() => ModelRecord({ ...model, albumCount: -1 })).toThrow('model');
+  expect(() => AlbumRecord({ ...album, count: -1 })).toThrow('album');
+  expect(() => VideoRecord({ id: 'v' })).toThrow('video');
+  expect(() => ImageRecord({ ...image, idx: -1 })).toThrow('image');
+  expect(() =>
+    CurationRecord({ entityType: 'unknown', entityId: 'i', action: 'like' }),
+  ).toThrow('curation');
+  expect(() =>
+    CurationRecord({ entityType: 'image', entityId: 'i', action: 'star' }),
+  ).toThrow('curation');
 });
