@@ -440,16 +440,44 @@ textarea {
   min-width: 0;
 }
 
-.favorite {
+.curation-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   flex: none;
-  transition: transform 0.16s ease;
 }
 
-.favorite:active {
+.curation-btn {
+  flex: none;
+  color: hsl(var(--basalt-muted-foreground));
+  transition:
+    color 0.16s ease,
+    transform 0.16s ease;
+}
+
+.curation-btn:active {
   transform: scale(0.88);
 }
 
-.favorite.active {
+.curation-like:hover,
+.curation-like:hover svg {
+  color: #e11d48;
+}
+
+.curation-like.active,
+.curation-like.active svg {
+  color: #f43f5e;
+}
+
+.light .curation-like.active,
+.light .curation-like.active svg {
+  color: #e11d48;
+}
+
+.curation-mark:hover,
+.curation-mark:hover svg,
+.curation-mark.active,
+.curation-mark.active svg {
   color: hsl(var(--basalt-primary));
 }
 

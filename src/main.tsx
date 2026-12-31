@@ -39,6 +39,7 @@ import {
 import { LoadingScreen } from '@nocoo/basalt/components/loading-screen';
 import {
   ArrowUp,
+  Bookmark,
   Camera,
   FolderOpen,
   Heart,
@@ -64,17 +65,19 @@ import {
   albumViewModel,
   archiveViewModel,
   authViewModel,
+  countBucket,
   emptyIndex,
-  favoriteIds,
   formatRoute,
   modelDetailViewModel,
   parseRoute,
   settingsViewModel,
+  useCurationStore,
 } from './viewmodels';
 import { AlbumSkeleton, Loading, ModelSkeleton, issue } from './components/ui';
 import { VideoPlayer } from './components/video-player';
 import { PinView } from './views/PinView';
 import { ArchiveView } from './views/ArchiveView';
+import { CurationView } from './views/CurationView';
 import { ModelView } from './views/ModelView';
 import { AlbumView } from './views/AlbumView';
 import { LightboxView } from './views/LightboxView';
@@ -85,16 +88,6 @@ const auth = authViewModel(client);
 const detail = modelDetailViewModel(client);
 const albums = albumViewModel(client);
 const preferences = settingsViewModel(client);
-
-function readFavorites(): string[] {
-  try {
-    return favoriteIds(
-      typeof window === 'undefined' ? null : window.localStorage,
-    );
-  } catch {
-    return [];
-  }
-}
 
 function userInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -193,7 +186,7 @@ function App() {
   const [group, setGroup] = useState('all');
   const [detailSort, setDetailSort] = useState('latest');
   const [fallback, setFallback] = useState(false);
-  const [favs, setFavs] = useState<string[]>(readFavorites);
+  const curation = useCurationStore();
 
   const [archive] = useState(() =>
     archiveViewModel(client, (value) => {
@@ -222,12 +215,6 @@ function App() {
     const onHash = () => setRoute(parseRoute(window.location.hash));
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, []);
-
-  useEffect(() => {
-    const syncFavs = () => setFavs(readFavorites());
-    window.addEventListener('folio-favorites-change', syncFavs);
-    return () => window.removeEventListener('folio-favorites-change', syncFavs);
   }, []);
 
   useEffect(() => {
@@ -378,8 +365,10 @@ function App() {
       href: formatRoute({ page: 'list' }),
     },
   ];
-  if (route.page === 'favorites') {
-    trail.push({ label: 'Favorites' });
+  if (route.page === 'likes') {
+    trail.push({ label: 'Likes' });
+  } else if (route.page === 'marks') {
+    trail.push({ label: 'Marks' });
   } else if (route.page === 'settings') {
     trail.push({ label: 'Settings' });
   } else if (route.page === 'model' && model) {
@@ -469,10 +458,17 @@ function App() {
           />
           <SidebarItem
             icon={<Heart size={16} strokeWidth={1.5} aria-hidden="true" />}
-            label="Favorites"
-            count={favs.length}
-            active={route.page === 'favorites'}
-            onClick={() => navigate({ page: 'favorites' })}
+            label="Likes"
+            count={countBucket(curation.likes)}
+            active={route.page === 'likes'}
+            onClick={() => navigate({ page: 'likes' })}
+          />
+          <SidebarItem
+            icon={<Bookmark size={16} strokeWidth={1.5} aria-hidden="true" />}
+            label="Marks"
+            count={countBucket(curation.marks)}
+            active={route.page === 'marks'}
+            onClick={() => navigate({ page: 'marks' })}
           />
           <SidebarItem
             icon={
@@ -578,22 +574,19 @@ function App() {
                   open={openModel}
                   scan={scan}
                 />
-              ) : route.page === 'favorites' ? (
-                <ArchiveView
+              ) : route.page === 'likes' || route.page === 'marks' ? (
+                <CurationView
+                  key={route.page}
+                  action={route.page === 'likes' ? 'like' : 'mark'}
                   data={data}
-                  series={series}
-                  search={search}
-                  setSearch={setSearch}
-                  dimension={dimension}
-                  setDimension={setDimension}
-                  letter={letter}
-                  setLetter={setLetter}
-                  sort={sort}
-                  setSort={setSort}
-                  favoritesOnly
-                  favoriteIds={favs}
-                  open={openModel}
-                  scan={scan}
+                  store={curation}
+                  client={client}
+                  openModel={openModel}
+                  openAlbum={openAlbum}
+                  openVideo={(v) => {
+                    setVideo(v);
+                    setFallback(false);
+                  }}
                 />
               ) : route.page === 'settings' ? (
                 <SettingsView

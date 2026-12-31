@@ -10,24 +10,28 @@ import {
   albumColumns,
   computeMasonryAspect,
   computeMasonryPositions,
+  countBucket,
   detailItems,
+  emptyCuration,
   emptyIndex,
+  firstNonEmptyTab,
   formatRoute,
+  hasCuration,
   lightboxState,
   lightboxViewModel,
   modelDetailViewModel,
   modelSummary,
   parseRoute,
   playback,
+  readCuration,
   resolveMasonryColumns,
   seriesGroups,
   settingsViewModel,
+  toggleCuration,
   PAGE_SIZE,
   paginate,
   paginationKey,
   paginationPage,
-  favoriteIds,
-  toggleFavorite,
 } from '../../src/viewmodels';
 
 const album = {
@@ -110,7 +114,9 @@ test('client injects fetch and exposes typed routes and errors', async () => {
 test('router parses and formats hash routes cleanly', () => {
   expect(parseRoute('')).toEqual({ page: 'list' });
   expect(parseRoute('#/')).toEqual({ page: 'list' });
-  expect(parseRoute('#/favorites')).toEqual({ page: 'favorites' });
+  expect(parseRoute('#/likes')).toEqual({ page: 'likes' });
+  expect(parseRoute('#/favorites')).toEqual({ page: 'likes' });
+  expect(parseRoute('#/marks')).toEqual({ page: 'marks' });
   expect(parseRoute('#/settings')).toEqual({ page: 'settings' });
   expect(parseRoute('#/models/abc%201')).toEqual({
     page: 'model',
@@ -119,7 +125,8 @@ test('router parses and formats hash routes cleanly', () => {
   expect(parseRoute('#/albums/xyz')).toEqual({ page: 'album', id: 'xyz' });
   expect(parseRoute('#/unknown/path')).toEqual({ page: 'list' });
   expect(formatRoute({ page: 'list' })).toBe('#/');
-  expect(formatRoute({ page: 'favorites' })).toBe('#/favorites');
+  expect(formatRoute({ page: 'likes' })).toBe('#/likes');
+  expect(formatRoute({ page: 'marks' })).toBe('#/marks');
   expect(formatRoute({ page: 'settings' })).toBe('#/settings');
   expect(formatRoute({ page: 'model', id: 'm1' })).toBe('#/models/m1');
   expect(formatRoute({ page: 'album', id: 'a1' })).toBe('#/albums/a1');
@@ -214,7 +221,7 @@ test('pagination is 100 per page and resets for filter, search, series, tab and 
   );
 });
 
-test('favorite actions are reversible and tolerate unavailable storage', () => {
+test('curation separates likes and marks across model, album and video layers', () => {
   const data = new Map<string, string>();
   const storage = {
     getItem: (key: string) => data.get(key) || null,
@@ -222,10 +229,33 @@ test('favorite actions are reversible and tolerate unavailable storage', () => {
       data.set(key, value);
     },
   };
-  expect(toggleFavorite('album', storage)).toEqual(['album']);
-  expect(favoriteIds(storage)).toEqual(['album']);
-  expect(toggleFavorite('album', storage)).toEqual([]);
-  expect(favoriteIds(null)).toEqual([]);
+  expect(readCuration(null)).toEqual(emptyCuration());
+  expect(firstNonEmptyTab(emptyCuration().likes)).toBe('models');
+
+  let store = toggleCuration('like', 'album', 'a1', storage);
+  expect(hasCuration(store, 'like', 'album', 'a1')).toBe(true);
+  expect(hasCuration(store, 'like', 'model', 'a1')).toBe(false);
+  expect(hasCuration(store, 'mark', 'album', 'a1')).toBe(false);
+  expect(firstNonEmptyTab(store.likes)).toBe('albums');
+  expect(countBucket(store.likes)).toBe(1);
+
+  store = toggleCuration('mark', 'video', 'v1', storage);
+  expect(firstNonEmptyTab(store.marks)).toBe('videos');
+  store = toggleCuration('like', 'model', 'm1', storage);
+  expect(firstNonEmptyTab(store.likes)).toBe('models');
+  expect(countBucket(store.likes)).toBe(2);
+
+  store = toggleCuration('like', 'album', 'a1', storage);
+  expect(hasCuration(store, 'like', 'album', 'a1')).toBe(false);
+
+  // Legacy migration
+  const legacyMap = new Map<string, string>([
+    ['folio-favorites', JSON.stringify(['m9', 'm9'])],
+  ]);
+  const migrated = readCuration({
+    getItem: (k) => legacyMap.get(k) || null,
+  });
+  expect(migrated.likes.models).toEqual(['m9']);
 });
 
 test('archive polling stops when ready and can be stopped', async () => {
@@ -422,8 +452,10 @@ test('client routes, URL helpers, viewmodel loaders and error branches', async (
       throw new Error('quota');
     },
   };
-  expect(favoriteIds(badStorage)).toEqual([]);
-  expect(toggleFavorite('x', badStorage)).toEqual(['x']);
+  expect(readCuration(badStorage)).toEqual(emptyCuration());
+  expect(toggleCuration('like', 'model', 'x', badStorage).likes.models).toEqual(
+    ['x'],
+  );
 
   const lb = lightboxViewModel();
   lb.open(0, false);

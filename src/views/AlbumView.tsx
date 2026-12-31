@@ -6,7 +6,7 @@ import { thumb } from '../api/client';
 import type { Album } from '../api/types';
 import { computeMasonryAspect } from '../viewmodels';
 import { MasonryGrid } from '../components/MasonryGrid';
-import { Choice, issue } from '../components/ui';
+import { Choice, CurationActions, issue } from '../components/ui';
 
 function MasonryPhotoTile({
   albumId,
@@ -136,6 +136,16 @@ export function AlbumView({
         description={`${album.title} · ${album.group} · ${album.count} frames`}
         actions={
           <div className="album-actions">
+            <CurationActions
+              kind="album"
+              id={album.id}
+              title={
+                album.number === null
+                  ? 'Editorial Session'
+                  : issue(album.number)
+              }
+              variant="outline"
+            />
             <Choice
               label="Grid"
               className="grid-select"

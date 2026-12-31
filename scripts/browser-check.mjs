@@ -119,11 +119,22 @@ try {
       await page
         .locator('.model-card')
         .filter({ hasText: 'Clara Lin' })
-        .getByRole('button', { name: 'Add Clara Lin to favorites' })
+        .getByRole('button', { name: 'Like Clara Lin' })
         .click();
       assert.equal(
         await page
-          .getByRole('button', { name: 'Remove Clara Lin from favorites' })
+          .getByRole('button', { name: 'Unlike Clara Lin' })
+          .getAttribute('aria-pressed'),
+        'true',
+      );
+      await page
+        .locator('.model-card')
+        .filter({ hasText: 'Clara Lin' })
+        .getByRole('button', { name: 'Mark Clara Lin' })
+        .click();
+      assert.equal(
+        await page
+          .getByRole('button', { name: 'Unmark Clara Lin' })
           .getAttribute('aria-pressed'),
         'true',
       );

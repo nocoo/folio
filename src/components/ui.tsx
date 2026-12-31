@@ -17,12 +17,16 @@ import {
 } from '@nocoo/basalt/components/select';
 import {
   ArrowRight,
+  Bookmark,
   Film,
   Heart,
   Image as ImageIcon,
   Play,
 } from '@nocoo/basalt/icons';
-import { useFavorite } from '../viewmodels/favoritesViewModel';
+import {
+  type CurationKind,
+  useCurationItem,
+} from '../viewmodels/curationViewModel';
 import type { paginate } from '../viewmodels/paginationViewModel';
 import { thumb } from '../api/client';
 
@@ -201,6 +205,66 @@ export function AlbumSkeleton({ columns = 4 }: { columns?: number }) {
   );
 }
 
+export function CurationActions({
+  kind,
+  id,
+  title,
+  variant = 'ghost',
+}: {
+  kind: CurationKind;
+  id: string;
+  title: string;
+  variant?: 'ghost' | 'outline';
+}) {
+  const { liked, marked, toggleLike, toggleMark } = useCurationItem(kind, id);
+  return (
+    <div className="curation-actions">
+      <Hint label={liked ? 'Unlike' : 'Like'}>
+        <Button
+          size="icon-sm"
+          variant={variant}
+          aria-label={liked ? `Unlike ${title}` : `Like ${title}`}
+          aria-pressed={liked}
+          className={
+            liked
+              ? 'curation-btn curation-like active'
+              : 'curation-btn curation-like'
+          }
+          onClick={toggleLike}
+        >
+          <Heart
+            size={15}
+            strokeWidth={1.6}
+            fill={liked ? 'currentColor' : 'none'}
+            aria-hidden="true"
+          />
+        </Button>
+      </Hint>
+      <Hint label={marked ? 'Remove mark' : 'Mark for later'}>
+        <Button
+          size="icon-sm"
+          variant={variant}
+          aria-label={marked ? `Unmark ${title}` : `Mark ${title}`}
+          aria-pressed={marked}
+          className={
+            marked
+              ? 'curation-btn curation-mark active'
+              : 'curation-btn curation-mark'
+          }
+          onClick={toggleMark}
+        >
+          <Bookmark
+            size={15}
+            strokeWidth={1.6}
+            fill={marked ? 'currentColor' : 'none'}
+            aria-hidden="true"
+          />
+        </Button>
+      </Hint>
+    </div>
+  );
+}
+
 export function GalleryCard({
   id,
   title,
@@ -228,7 +292,6 @@ export function GalleryCard({
   video?: boolean;
   eager?: boolean;
 }) {
-  const favorite = useFavorite(id);
   return (
     <LayerCard padding="none" className={`gallery-card ${kind}-card`}>
       <LayerCard.Body className="gallery-card-body">
@@ -273,27 +336,7 @@ export function GalleryCard({
         <span className="card-meta" title={chips.join(' · ')}>
           {chips.join(' · ')}
         </span>
-        <Hint label={favorite.active ? 'Remove favorite' : 'Add to favorites'}>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={
-              favorite.active
-                ? `Remove ${title} from favorites`
-                : `Add ${title} to favorites`
-            }
-            aria-pressed={favorite.active}
-            className={favorite.active ? 'favorite active' : 'favorite'}
-            onClick={favorite.toggle}
-          >
-            <Heart
-              size={15}
-              strokeWidth={1.5}
-              fill={favorite.active ? 'currentColor' : 'none'}
-              aria-hidden="true"
-            />
-          </Button>
-        </Hint>
+        <CurationActions kind={kind} id={id} title={title} />
       </LayerCard.Footer>
     </LayerCard>
   );

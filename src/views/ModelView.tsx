@@ -18,7 +18,14 @@ import {
 } from '@nocoo/basalt/components/select';
 import type { Album, Model, Video } from '../api/types';
 import { detailItems, paginationKey, usePagination } from '../viewmodels';
-import { Cover, GalleryCard, PageBar, format, issue } from '../components/ui';
+import {
+  Cover,
+  CurationActions,
+  GalleryCard,
+  PageBar,
+  format,
+  issue,
+} from '../components/ui';
 
 const dateOf = (item: { date?: string | null; title: string }) =>
   item.date || item.title.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0] || null;
@@ -60,6 +67,14 @@ export function ModelView({
       <PageHeader
         title={model.name}
         description={`${model.series} · ${model.groups.join(' · ')}`}
+        actions={
+          <CurationActions
+            kind="model"
+            id={model.id}
+            title={model.name}
+            variant="outline"
+          />
+        }
       />
 
       <LayerCard className="profile-card">

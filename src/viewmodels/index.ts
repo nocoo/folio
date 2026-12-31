@@ -5,6 +5,6 @@ export * from './albumViewModel';
 export * from './lightboxViewModel';
 export * from './settingsViewModel';
 export * from './paginationViewModel';
-export * from './favoritesViewModel';
+export * from './curationViewModel';
 export * from './routerViewModel';
 export * from './masonryViewModel';
