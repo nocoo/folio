@@ -46,9 +46,12 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
     const bundle = await buildRuntime(root);
     const members = tar(['-tzf', bundle]);
     const top = new Set(members.map((name) => name.split('/')[0]));
-    expect([...top].sort()).toEqual(['dist', 'package.json', 'server']);
+    expect([...top].sort()).toEqual(['bin', 'dist', 'package.json', 'server']);
     for (const name of [
+      'bin/folio.mjs',
       'server/index.mjs',
+      'server/cli/index.mjs',
+      'server/domain/db.mjs',
       'server/http/app.mjs',
       'server/http/static.mjs',
       'server/domain/series/defaults.json',
@@ -79,6 +82,7 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
       version: '0.3.2',
       private: true,
       type: 'module',
+      bin: { folio: './bin/folio.mjs' },
       scripts: { start: 'node server/index.mjs' },
     });
     const html = await fs.readFile(
@@ -110,17 +114,30 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
         body: JSON.stringify({ pin: '0000' }),
       })
     ).json();
-    const index = await (
-      await fetch(`${base}/api/index`, {
+    const seriesPayload = await (
+      await fetch(`${base}/api/series?all=1`, {
         headers: { Authorization: `Bearer ${login.token}` },
       })
     ).json();
-    expect(index.series.studio.name).toBe('Studio Archive');
-    expect(index.series.portfolio.enabled).toBe(false);
+    expect(seriesPayload.series.find((s) => s.id === 'studio').name).toBe(
+      'Studio Archive',
+    );
+    expect(seriesPayload.series.find((s) => s.id === 'portfolio').enabled).toBe(
+      false,
+    );
     expect(
-      JSON.parse(await fs.readFile(path.join(data, 'settings.json'), 'utf8'))
-        .mediaRoot,
-    ).toBe(media);
+      await fs.access(path.join(data, 'folio.db')).then(
+        () => true,
+        () => false,
+      ),
+    ).toBe(true);
+    const cliOut = spawnSync(
+      'node',
+      ['bin/folio.mjs', 'status', '--data-dir', data, '--json'],
+      { cwd: extract, encoding: 'utf8' },
+    );
+    expect(cliOut.status).toBe(0);
+    expect(JSON.parse(cliOut.stdout).mediaRoot).toBe(media);
     const image = await fetch(`${base}/logo-mark.png?v=0.3.2`);
     expect(image.headers.get('content-type')).toBe('image/png');
     expect(image.headers.get('cache-control')).toBe('no-cache');

@@ -38,6 +38,7 @@ export async function buildRuntime(base = root, { frontend = true } = {}) {
   await fs.mkdir(output, { recursive: true });
   try {
     await copyServer(path.join(base, 'server'), path.join(stage, 'server'));
+    await copyServer(path.join(base, 'bin'), path.join(stage, 'bin'));
     await copy(path.join(base, 'dist'), path.join(stage, 'dist'));
     await fs.writeFile(
       path.join(stage, 'package.json'),
@@ -47,6 +48,7 @@ export async function buildRuntime(base = root, { frontend = true } = {}) {
           version: manifest.version,
           private: true,
           type: 'module',
+          bin: manifest.bin,
           scripts: { start: manifest.scripts.start },
         },
         null,

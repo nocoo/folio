@@ -1,0 +1,276 @@
+import { expect, test } from 'bun:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { runCli } from '../../server/cli/index.mjs';
+import { fixturePng } from '../../scripts/icons.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+
+async function invoke(args, env = {}) {
+  const out = [];
+  const err = [];
+  const code = await runCli(args, {
+    env: { ...process.env, ...env },
+    stdout: (s) => out.push(s),
+    stderr: (s) => err.push(s),
+  });
+  return { code, stdout: out.join('\n'), stderr: err.join('\n') };
+}
+
+test('folio CLI manages series, scanning, cross-series models, merge, curations, search and config', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-cli-'));
+  const media = path.join(temp, 'media');
+  const data = path.join(temp, 'data');
+  try {
+    await fs.mkdir(path.join(media, 'Studio-Editorial', 'No.100 Clara Lin'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(media, 'Studio-Editorial', 'No.101 Clara'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(media, 'Portfolio-A', 'No.005 Clara Lin'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(media, 'Studio-Film'), { recursive: true });
+    await fs.writeFile(
+      path.join(media, 'Studio-Editorial', 'No.100 Clara Lin', 'cover.png'),
+      fixturePng(64),
+    );
+    await fs.writeFile(
+      path.join(media, 'Studio-Editorial', 'No.101 Clara', '01.png'),
+      fixturePng(48),
+    );
+    await fs.writeFile(
+      path.join(media, 'Portfolio-A', 'No.005 Clara Lin', '01.png'),
+      fixturePng(64),
+    );
+    await fs.writeFile(
+      path.join(media, 'Studio-Film', 'HD100 Clara Lin.mp4'),
+      'mp4',
+    );
+
+    const common = ['--data-dir', data, '--media-root', media, '--json'];
+
+    // Help & usage errors
+    expect((await invoke(['--help'])).code).toBe(0);
+    expect((await invoke(['unknown-cmd', ...common])).code).toBe(2);
+    expect((await invoke(['series', 'show', 'missing', ...common])).code).toBe(
+      3,
+    );
+
+    // Enable portfolio & add custom series + source
+    expect(
+      (await invoke(['series', 'enable', 'portfolio', ...common])).code,
+    ).toBe(0);
+    const addedSeries = await invoke([
+      'series',
+      'add',
+      'custom',
+      '--name',
+      'Custom Lab',
+      '--adapter',
+      'generic',
+      '--photo-pattern',
+      '^No\\.(?<number>\\d+)\\s+(?<model>.+)$',
+      ...common,
+    ]);
+    expect(addedSeries.code).toBe(0);
+    expect(
+      (
+        await invoke([
+          'series',
+          'source',
+          'add',
+          'custom',
+          '--dir',
+          'Custom-A',
+          '--kind',
+          'photo',
+          '--group',
+          'Lab',
+          ...common,
+        ])
+      ).code,
+    ).toBe(0);
+    expect(
+      (
+        await invoke([
+          'series',
+          'source',
+          'rm',
+          'custom',
+          '--dir',
+          'Custom-A',
+          ...common,
+        ])
+      ).code,
+    ).toBe(0);
+    expect((await invoke(['series', 'rm', 'custom', ...common])).code).toBe(0);
+
+    // Scan with --dimensions
+    const scanRes = await invoke(['scan', '--dimensions', ...common]);
+    expect(scanRes.code).toBe(0);
+    const scanned = JSON.parse(scanRes.stdout);
+    expect(scanned.stats.albums).toBe(3);
+
+    // Models list + cross-series filter
+    const crossRes = await invoke([
+      'models',
+      'list',
+      '--cross-series',
+      ...common,
+    ]);
+    expect(crossRes.code).toBe(0);
+    const cross = JSON.parse(crossRes.stdout);
+    expect(cross.total).toBe(1);
+    expect(cross.items[0].name).toBe('Clara Lin');
+
+    // Merge dry-run + real merge + rename + alias
+    const dry = await invoke([
+      'models',
+      'merge',
+      'clara',
+      'clara lin',
+      '--dry-run',
+      ...common,
+    ]);
+    expect(JSON.parse(dry.stdout).albumsMoved).toBe(1);
+    const merged = await invoke([
+      'models',
+      'merge',
+      'clara',
+      'clara lin',
+      ...common,
+    ]);
+    expect(merged.code).toBe(0);
+    expect(JSON.parse(merged.stdout).model.albumCount).toBe(3);
+
+    const renamed = await invoke([
+      'models',
+      'rename',
+      'clara lin',
+      'Clara Lin Studio',
+      ...common,
+    ]);
+    expect(JSON.parse(renamed.stdout).name).toBe('Clara Lin Studio');
+    expect(
+      (
+        await invoke([
+          'models',
+          'alias',
+          'add',
+          'clara lin',
+          'clara-alt',
+          ...common,
+        ])
+      ).code,
+    ).toBe(0);
+    expect(
+      JSON.parse(
+        (await invoke(['models', 'alias', 'list', 'clara lin', ...common]))
+          .stdout,
+      ).some((a) => a.alias === 'clara-alt'),
+    ).toBe(true);
+    expect(
+      (await invoke(['models', 'alias', 'rm', 'clara-alt', ...common])).code,
+    ).toBe(0);
+
+    // Albums, videos, images with --abs-path
+    const albums = JSON.parse(
+      (await invoke(['albums', 'list', '--series', 'studio', ...common]))
+        .stdout,
+    );
+    expect(albums.total).toBe(2);
+    const albumDetail = JSON.parse(
+      (
+        await invoke([
+          'albums',
+          'show',
+          albums.items[0].id,
+          '--with-images',
+          ...common,
+        ])
+      ).stdout,
+    );
+    expect(albumDetail.images[0].width).toBeGreaterThan(0);
+
+    const videos = JSON.parse(
+      (await invoke(['videos', 'list', ...common])).stdout,
+    );
+    expect(videos.total).toBe(1);
+
+    // Like & Mark across entities
+    const imgId = albumDetail.images[0].id;
+    expect(
+      (
+        await invoke([
+          'like',
+          'add',
+          'image',
+          imgId,
+          '--note',
+          'favorite frame',
+          ...common,
+        ])
+      ).code,
+    ).toBe(0);
+    expect(
+      (await invoke(['mark', 'add', 'series', 'studio', ...common])).code,
+    ).toBe(0);
+
+    const likedImages = JSON.parse(
+      (await invoke(['images', 'list', '--liked', '--abs-path', ...common]))
+        .stdout,
+    );
+    expect(likedImages.total).toBe(1);
+    expect(likedImages.items[0].absPath.startsWith(media)).toBe(true);
+
+    const likeSummary = JSON.parse(
+      (await invoke(['like', 'list', ...common])).stdout,
+    );
+    expect(likeSummary.likes.image).toBe(1);
+    expect(likeSummary.marks.series).toBe(1);
+
+    expect((await invoke(['like', 'rm', 'image', imgId, ...common])).code).toBe(
+      0,
+    );
+
+    // Global search via CLI
+    const searched = JSON.parse(
+      (await invoke(['search', 'Clara', ...common])).stdout,
+    );
+    expect(searched.counts.album).toBe(3);
+
+    // Doctor, config and session clear
+    expect((await invoke(['doctor', ...common])).code).toBe(0);
+    expect(
+      (await invoke(['config', 'set', 'gridColumns', '5', ...common])).code,
+    ).toBe(0);
+    expect(
+      JSON.parse(
+        (await invoke(['config', 'get', 'gridColumns', ...common])).stdout,
+      ).gridColumns,
+    ).toBe(5);
+    expect((await invoke(['session', 'clear', ...common])).code).toBe(0);
+
+    // Real Node subprocess check via bin/folio.mjs
+    const proc = spawnSync(
+      'node',
+      [
+        path.join(root, 'bin/folio.mjs'),
+        'status',
+        '--data-dir',
+        data,
+        '--json',
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(proc.status).toBe(0);
+    expect(JSON.parse(proc.stdout).stats.albums).toBe(3);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
