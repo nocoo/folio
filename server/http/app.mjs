@@ -247,7 +247,7 @@ export async function createApp(options = {}) {
         return json(res, 200, {
           ok: true,
           name: 'Folio',
-          version: '0.3.1',
+          version: '0.3.2',
           scanning: !!scanning,
           ready: !!data.scannedAt,
         });

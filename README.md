@@ -26,7 +26,7 @@ Folio 是一个运行在 Synology DSM 7 用户态 Node.js v26 上的只读摄影
 bun run build:runtime
 ```
 
-将生成的 `dist-spk/folio-runtime-0.3.1.tar.gz` 解压至目标目录并直接用 Node.js v26 启动（无 `node_modules` 或原生扩展依赖）：
+将生成的 `dist-spk/folio-runtime-0.3.2.tar.gz` 解压至目标目录并直接用 Node.js v26 启动（无 `node_modules` 或原生扩展依赖）：
 
 ```sh
 PORT=8868 HOST=0.0.0.0 MEDIA_ROOT=/volume1/archive DATA_DIR=/absolute/user/data node server/index.mjs
