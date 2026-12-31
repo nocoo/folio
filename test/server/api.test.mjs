@@ -335,3 +335,54 @@ test('album endpoint returns header-parsed image dimensions for deterministic ma
     await f.close();
   }
 });
+
+test('PIN sessions persist across server restarts and expire after TTL', async () => {
+  const f = await fixture();
+  const boot = async (extra = {}) => {
+    const server = await createApp({
+      dataDir: f.data,
+      mediaRoot: f.media,
+      ...extra,
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+      server,
+      url: `http://127.0.0.1:${server.address().port}`,
+      close: () => new Promise((resolve) => server.close(resolve)),
+    };
+  };
+  try {
+    const first = await boot();
+    const res = await unlock(first.url);
+    const setCookie = res.headers.get('set-cookie');
+    expect(setCookie).toContain('SameSite=Lax');
+    expect(setCookie).toContain('Max-Age=2592000');
+    const cookieHeader = setCookie.split(';')[0];
+    await first.close();
+
+    const second = await boot();
+    expect(
+      (
+        await fetch(`${second.url}/api/index`, {
+          headers: { Cookie: cookieHeader },
+        })
+      ).status,
+    ).toBe(200);
+    await second.close();
+
+    const expiring = await boot({ sessionTtlMs: 30 });
+    const shortRes = await unlock(expiring.url);
+    const shortCookie = shortRes.headers.get('set-cookie').split(';')[0];
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(
+      (
+        await fetch(`${expiring.url}/api/index`, {
+          headers: { Cookie: shortCookie },
+        })
+      ).status,
+    ).toBe(401);
+    await expiring.close();
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true });
+  }
+});

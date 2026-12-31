@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Input, ThemeToggle } from '@nocoo/basalt';
 import { LoginBadge, LoginScreen } from '@nocoo/basalt/components/login-badge';
 import { Delete, CornerDownLeft } from '@nocoo/basalt/icons';
@@ -16,6 +16,11 @@ export function PinView({
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
 
   const submit = async () => {
     setBusy(true);
@@ -26,6 +31,7 @@ export function PinView({
     } catch (e) {
       setError((e as Error).message);
       setPin(vm.pin);
+      inputRef.current?.focus();
     } finally {
       setBusy(false);
     }
@@ -66,6 +72,8 @@ export function PinView({
       >
         <div className="pin-form">
           <Input
+            ref={inputRef}
+            autoFocus
             aria-label="PIN"
             type="password"
             inputMode="numeric"

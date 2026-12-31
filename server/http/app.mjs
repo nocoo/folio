@@ -22,6 +22,7 @@ import {
 } from './media.mjs';
 import { readAlbumDimensions } from './dimensions.mjs';
 
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const defaults = {
   pinEnabled: true,
   pin: '0000',
@@ -162,7 +163,42 @@ export async function createApp(options = {}) {
       ? persisted
       : emptyIndex(registry);
   let scanning = null;
-  const sessions = new Set();
+  const sessionsFile = path.join(dataDir, 'sessions.json');
+  const sessionTtlMs = options.sessionTtlMs ?? SESSION_TTL_MS;
+  const sessionMaxAge = Math.max(1, Math.floor(sessionTtlMs / 1000));
+  const sessions = new Map();
+  const persistedSessions = await readJson(sessionsFile, null);
+  const nowOnBoot = Date.now();
+  if (persistedSessions && typeof persistedSessions === 'object') {
+    for (const [token, expiresAt] of Object.entries(persistedSessions)) {
+      if (typeof expiresAt === 'number' && expiresAt > nowOnBoot)
+        sessions.set(token, expiresAt);
+    }
+  }
+  let sessionSaveQueue = Promise.resolve();
+  function saveSessions() {
+    const now = Date.now();
+    const snapshot = {};
+    for (const [token, expiresAt] of sessions) {
+      if (expiresAt > now) snapshot[token] = expiresAt;
+      else sessions.delete(token);
+    }
+    sessionSaveQueue = sessionSaveQueue
+      .catch(() => {})
+      .then(() => writeJson(sessionsFile, snapshot));
+    return sessionSaveQueue;
+  }
+  function hasSession(token) {
+    if (!token) return false;
+    const expiresAt = sessions.get(token);
+    if (!expiresAt) return false;
+    if (expiresAt <= Date.now()) {
+      sessions.delete(token);
+      void saveSessions();
+      return false;
+    }
+    return true;
+  }
   const ffmpeg =
     options.ffmpegBin || process.env.FFMPEG_BIN || '/usr/bin/ffmpeg';
   const convert =
@@ -189,14 +225,15 @@ export async function createApp(options = {}) {
   }
   const auth = (req) =>
     !settings.pinEnabled ||
-    sessions.has(cookie(req)) ||
-    sessions.has((req.headers.authorization || '').replace(/^Bearer /i, ''));
-  function session(res) {
+    hasSession(cookie(req)) ||
+    hasSession((req.headers.authorization || '').replace(/^Bearer /i, ''));
+  async function session(res) {
     const token = randomBytes(32).toString('hex');
-    sessions.add(token);
+    sessions.set(token, Date.now() + sessionTtlMs);
+    await saveSessions();
     res.setHeader(
       'Set-Cookie',
-      `folio_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800`,
+      `folio_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${sessionMaxAge}`,
     );
     return token;
   }
@@ -233,19 +270,20 @@ export async function createApp(options = {}) {
       if (route === '/api/auth/unlock' && method === 'POST') {
         const input = await body(req);
         if (!settings.pinEnabled)
-          return json(res, 200, { ok: true, token: session(res) });
+          return json(res, 200, { ok: true, token: await session(res) });
         if (!validatePin(input.pin) || !pinEquals(input.pin, settings.pin))
           return json(res, 401, { error: 'Incorrect PIN' });
-        return json(res, 200, { ok: true, token: session(res) });
+        return json(res, 200, { ok: true, token: await session(res) });
       }
       if (route === '/api/auth/lock' && method === 'POST') {
         sessions.delete(cookie(req));
         sessions.delete(
           (req.headers.authorization || '').replace(/^Bearer /i, ''),
         );
+        await saveSessions();
         res.setHeader(
           'Set-Cookie',
-          'folio_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+          'folio_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0',
         );
         return json(res, 200, { ok: true });
       }
@@ -309,7 +347,7 @@ export async function createApp(options = {}) {
         const currentTokens = [
           cookie(req),
           (req.headers.authorization || '').replace(/^Bearer /i, ''),
-        ].filter((token) => sessions.has(token));
+        ].filter((token) => hasSession(token));
         for (const key of [
           'pin',
           'pinEnabled',
@@ -323,9 +361,10 @@ export async function createApp(options = {}) {
                 ? Number(input[key])
                 : input[key];
         if (securityChange) {
-          for (const token of sessions)
+          for (const token of sessions.keys())
             if (!currentTokens.includes(token)) sessions.delete(token);
-          if (!currentTokens.length) session(res);
+          if (!currentTokens.length) await session(res);
+          else await saveSessions();
         }
         await writeJson(settingsFile, settings);
         return json(res, 200, settings);

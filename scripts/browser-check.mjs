@@ -102,6 +102,12 @@ try {
 
     await page.goto(url);
     await page.getByRole('heading', { name: 'Private by design.' }).waitFor();
+    const pinFocused = await page.evaluate(
+      () =>
+        document.activeElement ===
+        document.querySelector('input[aria-label="PIN"]'),
+    );
+    assert.equal(pinFocused, true, `${width} PIN input should be auto-focused`);
     await checkLayout(page, 'pin', width);
 
     await page.getByRole('textbox', { name: 'PIN' }).fill('0000');
