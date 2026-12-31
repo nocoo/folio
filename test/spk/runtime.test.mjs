@@ -116,7 +116,7 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
       })
     ).json();
     expect(index.series.studio.name).toBe('Studio Archive');
-    expect(index.series.travel.enabled).toBe(false);
+    expect(index.series.portfolio.enabled).toBe(false);
     expect(
       JSON.parse(await fs.readFile(path.join(data, 'settings.json'), 'utf8'))
         .mediaRoot,

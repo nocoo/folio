@@ -16,7 +16,7 @@ const photoCacheDir = path.resolve(
 );
 const mediaRoot = path.join(fixtureRoot, 'media');
 const dataDir = path.join(fixtureRoot, 'data');
-const markerFile = path.join(fixtureRoot, '.ready-studio-v2');
+const markerFile = path.join(fixtureRoot, '.ready-studio-v3');
 const port = Number(process.env.PORT || 7074);
 const host = process.env.HOST || '127.0.0.1';
 const shouldReset = process.argv.includes('--reset');
@@ -111,20 +111,20 @@ async function seedFixture() {
   await fs.mkdir(mediaRoot, { recursive: true });
   await fs.mkdir(dataDir, { recursive: true });
 
-  // Enable a second series (Field & Travel) via DATA_DIR/series.json.
+  // Enable a second neutral series (Portfolio Series) via DATA_DIR/series.json.
   await fs.writeFile(
     path.join(dataDir, 'series.json'),
     JSON.stringify(
       {
         series: [
           {
-            id: 'travel',
-            name: 'Field & Travel',
+            id: 'portfolio',
+            name: 'Portfolio Series',
             enabled: true,
             adapter: 'generic',
             sources: [
-              { dir: 'Travel-Coast', kind: 'photo', group: 'Coast' },
-              { dir: 'Travel-City', kind: 'photo', group: 'City' },
+              { dir: 'Portfolio-A', kind: 'photo', group: 'Series A' },
+              { dir: 'Portfolio-B', kind: 'photo', group: 'Series B' },
             ],
             photoPattern: '^No\\.?(?<number>\\d+)\\s*[_ -]?\\s*(?<model>.+)$',
             videoPattern: '^(?<model>.+?)(?:[ _-](?<number>\\d+))?$',
@@ -396,12 +396,12 @@ async function seedFixture() {
   );
   await fs.writeFile(path.join(videoDir, 'Maya09024.wmv'), 'mock-wmv-data');
 
-  // Second series (Field & Travel) sessions.
+  // Second series (Portfolio Series) sessions.
   for (const [group, no, name] of [
-    ['Travel-Coast', 5102, 'Big Sur'],
-    ['Travel-Coast', 5118, 'Kamakura'],
-    ['Travel-City', 5144, 'Kyoto Rain'],
-    ['Travel-City', 5162, 'Lisbon Tram'],
+    ['Portfolio-A', 5102, 'Series Study 01'],
+    ['Portfolio-A', 5118, 'Series Study 02'],
+    ['Portfolio-B', 5144, 'Series Study 03'],
+    ['Portfolio-B', 5162, 'Series Study 04'],
   ]) {
     const dir = path.join(mediaRoot, group, `No.${no} ${name}`);
     await fs.mkdir(dir, { recursive: true });

@@ -14,13 +14,13 @@
       ]
     },
     {
-      "id": "travel",
-      "name": "Field & Travel",
+      "id": "portfolio",
+      "name": "Portfolio Series",
       "enabled": false,
       "adapter": "generic",
       "sources": [
-        { "dir": "Travel-Coast", "kind": "photo", "group": "Coast" },
-        { "dir": "Travel-City", "kind": "photo", "group": "City" }
+        { "dir": "Portfolio-A", "kind": "photo", "group": "Series A" },
+        { "dir": "Portfolio-B", "kind": "photo", "group": "Series B" }
       ],
       "photoPattern": "^No\\.?(?<number>\\d+)\\s*[_ -]?\\s*(?<model>.+)$",
       "videoPattern": "^(?<model>.+?)(?:[ _-](?<number>\\d+))?$"

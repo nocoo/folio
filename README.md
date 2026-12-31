@@ -39,7 +39,7 @@ bun run dev:local
 - `settings.json`: plaintext PIN (`0000` by default), protection flag, media root, and browsing defaults.
 - `index.json`: persisted archive index; startup loads a current index without rescanning and triggers an async scan only when missing or outdated.
 - `thumbs/`: generated JPEG thumbnail cache (max 2 concurrent conversions; `ffmpeg` -> `convert` -> original fallback).
-- `series.json`: optional registry override in `DATA_DIR`. Bundled `server/domain/series/defaults.json` ships with `Studio Archive` enabled and additional disabled examples (`Field & Travel`, `Monochrome Studies`, `Medium Format Film`, `Client Commissions`).
+- `series.json`: optional registry override in `DATA_DIR`. Bundled `server/domain/series/defaults.json` ships with `Studio Archive` enabled and additional disabled examples (`Portfolio Series`, `Monochrome Studies`, `Medium Format Film`, `Client Commissions`).
 
 ## API
 

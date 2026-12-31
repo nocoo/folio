@@ -1,4 +1,4 @@
-import { Button, Input, Spinner } from '@nocoo/basalt';
+import { Button, Input, Skeleton, Spinner } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
@@ -9,7 +9,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@nocoo/basalt/components/select';
-import { StatCard, StatGrid } from '@nocoo/basalt/components/stat-card';
 import { Image as ImageIcon, RefreshCw, Search } from '@nocoo/basalt/icons';
 import type { Index, Model } from '../api/types';
 import {
@@ -143,22 +142,28 @@ export function ArchiveView({
 
       <div className="archive-controls">
         {!favoritesOnly && (
-          <div className="studio-stats">
-            <StatGrid columns={4}>
-              {[
-                ['Subjects', active?.models],
-                ['Photo sets', active?.albums],
-                ['Frames', active?.images],
-                ['Films', active?.videos],
-              ].map(([label, value]) => (
-                <StatCard
-                  key={String(label)}
-                  title={String(label)}
-                  value={Number(value || 0)}
-                  loading={data.scanning && !data.ready}
-                />
-              ))}
-            </StatGrid>
+          <div className="stats-strip" aria-label="Archive summary">
+            {data.scanning && !data.ready ? (
+              <Skeleton height={16} width={280} />
+            ) : (
+              <>
+                <span>
+                  <strong>{format(active?.models || 0)}</strong> subjects
+                </span>
+                <i aria-hidden="true">·</i>
+                <span>
+                  <strong>{format(active?.albums || 0)}</strong> sets
+                </span>
+                <i aria-hidden="true">·</i>
+                <span>
+                  <strong>{format(active?.images || 0)}</strong> frames
+                </span>
+                <i aria-hidden="true">·</i>
+                <span>
+                  <strong>{format(active?.videos || 0)}</strong> films
+                </span>
+              </>
+            )}
           </div>
         )}
 

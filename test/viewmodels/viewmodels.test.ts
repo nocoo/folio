@@ -197,7 +197,7 @@ test('pagination is 100 per page and resets for filter, search, series, tab and 
   expect(paginationKey('studio', 'query', 'photo', '', 'albums')).not.toBe(
     archive,
   );
-  expect(paginationKey('travel', 'query', 'all', '', 'albums')).not.toBe(
+  expect(paginationKey('portfolio', 'query', 'all', '', 'albums')).not.toBe(
     archive,
   );
   expect(paginationKey('model', 'albums', 'all', 'latest')).not.toBe(

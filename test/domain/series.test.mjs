@@ -138,7 +138,7 @@ test('registry is extensible and can override configuration', async () => {
       number: 42,
       title: 'Set 42 New Subject',
     });
-    expect(registry.get('travel').enabled).toBe(false);
+    expect(registry.get('portfolio').enabled).toBe(false);
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }
@@ -206,8 +206,8 @@ test('scan merges case, latest cover, lookbook statistics and source casing', as
 
 test('generic adapter parses videos and scanner helpers enforce path safety', async () => {
   const generic = new GenericSeriesAdapter({
-    id: 'travel',
-    name: 'Field & Travel',
+    id: 'portfolio',
+    name: 'Portfolio Series',
     enabled: true,
     photoPattern: '^No\\.(?<number>\\d+)\\s+(?<model>.+)$',
     videoPattern: '^(?<model>\\S+)\\s+Vol\\.(?<number>\\d+)$',
