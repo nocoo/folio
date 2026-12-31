@@ -194,7 +194,6 @@ export async function createApp(options = {}) {
     if (!expiresAt) return false;
     if (expiresAt <= Date.now()) {
       sessions.delete(token);
-      void saveSessions();
       return false;
     }
     return true;
