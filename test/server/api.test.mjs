@@ -316,3 +316,22 @@ test('auth status resolves Cloudflare Access identity headers and devUser fallba
     await f.close();
   }
 });
+
+test('album endpoint returns header-parsed image dimensions for deterministic masonry', async () => {
+  const f = await start({ settings: { pinEnabled: false } });
+  try {
+    const index = await (await fetch(`${f.url}/api/index`)).json();
+    const model = await (
+      await fetch(`${f.url}/api/models/${index.models[0].id}`)
+    ).json();
+    const album = await (
+      await fetch(`${f.url}/api/albums/${model.albums[0].id}`)
+    ).json();
+    expect(album.dimensions).toEqual([
+      [48, 48],
+      [64, 64],
+    ]);
+  } finally {
+    await f.close();
+  }
+});

@@ -20,6 +20,7 @@ import {
   transcode,
   videoCapabilities,
 } from './media.mjs';
+import { readAlbumDimensions } from './dimensions.mjs';
 
 const defaults = {
   pinEnabled: true,
@@ -342,9 +343,14 @@ export async function createApp(options = {}) {
       const albumRoute = /^\/api\/albums\/([a-f0-9]+)$/.exec(route);
       if (albumRoute) {
         const album = data.albums[albumRoute[1]];
-        return album
-          ? json(res, 200, album)
-          : json(res, 404, { error: 'Album not found' });
+        if (!album) return json(res, 404, { error: 'Album not found' });
+        const files = await Promise.all(
+          album.images.map((_, idx) =>
+            albumImage(settings.mediaRoot, album, idx).catch(() => null),
+          ),
+        );
+        const dimensions = await readAlbumDimensions(files.map((f) => f || ''));
+        return json(res, 200, { ...album, dimensions });
       }
       const thumb = /^\/api\/thumb\/([a-f0-9]+)\/(\d+)$/.exec(route);
       if (thumb) {

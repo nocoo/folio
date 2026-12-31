@@ -8,6 +8,7 @@ export type Album = {
   kind: string;
   count: number;
   images: string[];
+  dimensions?: ([number, number] | null)[];
   cover: string | null;
   coverIndex?: number;
   free?: boolean;

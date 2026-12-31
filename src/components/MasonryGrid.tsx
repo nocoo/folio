@@ -23,41 +23,11 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
   return overflowY === 'auto' || overflowY === 'scroll' ? island : null;
 }
 
-function MasonryCell({
-  itemKey,
-  style,
-  registerNode,
-  children,
-}: {
-  readonly itemKey: string;
-  readonly style: CSSProperties | undefined;
-  readonly registerNode: (key: string, node: HTMLDivElement | null) => void;
-  readonly children: ReactNode;
-}) {
-  const refCallback = useCallback(
-    (node: HTMLDivElement | null) => {
-      registerNode(itemKey, node);
-    },
-    [itemKey, registerNode],
-  );
-  return (
-    <div
-      data-masonry-key={itemKey}
-      ref={refCallback}
-      style={style}
-      className="masonry-cell"
-    >
-      {children}
-    </div>
-  );
-}
-
 /**
- * Single-layer DOM waterfall masonry grid (adapted from nocoo/picky):
- * - Uses native left/top coordinates (never transform: translate3d) so image decoding and text stay
- *   crisp with zero compositor flicker.
- * - Observes actual container width and card heights via ResizeObserver so natural portrait,
- *   landscape, and square ratios flow cleanly without cropping.
+ * Deterministic single-layer waterfall masonry grid:
+ * - Positions are computed once from container width + known item aspect ratios (zero per-card
+ *   ResizeObserver feedback loops, zero reflows while images stream in from a NAS).
+ * - Uses native left/top coordinates (never transform: translate3d) to prevent compositor flicker.
  * - Enables viewport windowing (>160 items, 2400px overscan) to keep huge albums smooth.
  */
 export function MasonryGrid<T>({
@@ -66,7 +36,7 @@ export function MasonryGrid<T>({
   gapPx = 12,
   minCardWidth = 170,
   getKey,
-  estimateHeight,
+  getHeight,
   renderItem,
   className = '',
 }: {
@@ -75,31 +45,21 @@ export function MasonryGrid<T>({
   readonly gapPx?: number;
   readonly minCardWidth?: number;
   readonly getKey: (item: T, index: number) => string;
-  readonly estimateHeight: (item: T, index: number, colWidth: number) => number;
+  readonly getHeight: (item: T, index: number, colWidth: number) => number;
   readonly renderItem: (item: T, index: number) => ReactNode;
   readonly className?: string;
 }) {
   const hasItems = items.length > 0;
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const containerWidthRef = useRef<number>(0);
-  const itemElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const itemObserverRef = useRef<ResizeObserver | null>(null);
-
   const [containerWidth, setContainerWidth] = useState(0);
-  const [measuredHeights, setMeasuredHeights] = useState<
-    Record<string, number>
-  >({});
   const [visibleRange, setVisibleRange] = useState<{
     top: number;
     bottom: number;
   } | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
 
-  containerWidthRef.current = containerWidth;
-
   useLayoutEffect(() => {
     if (!hasItems) {
-      containerWidthRef.current = 0;
       setContainerWidth(0);
       return;
     }
@@ -107,10 +67,10 @@ export function MasonryGrid<T>({
     if (!el) return;
     const measure = () => {
       const next = Math.round(
-        el.getBoundingClientRect().width || el.clientWidth,
+        el.clientWidth || el.getBoundingClientRect().width,
       );
-      containerWidthRef.current = next;
-      setContainerWidth((prev) => (prev === next ? prev : next));
+      // Ignore tiny 1px subpixel jitter when scrollbars appear/disappear.
+      setContainerWidth((prev) => (Math.abs(prev - next) <= 1 ? prev : next));
     };
     measure();
     if (typeof ResizeObserver === 'undefined') {
@@ -121,58 +81,6 @@ export function MasonryGrid<T>({
     observer.observe(el);
     return () => observer.disconnect();
   }, [hasItems]);
-
-  useLayoutEffect(() => {
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver((entries) => {
-      if (containerWidthRef.current <= 0) return;
-      setMeasuredHeights((prev) => {
-        let changed = false;
-        let next = prev;
-        for (const entry of entries) {
-          const target = entry.target as HTMLElement;
-          const key = target.dataset.masonryKey;
-          if (!key) continue;
-          const h = Math.ceil(target.getBoundingClientRect().height);
-          if (h > 0 && prev[key] !== h) {
-            if (!changed) {
-              next = { ...prev };
-              changed = true;
-            }
-            next[key] = h;
-          }
-        }
-        return changed ? next : prev;
-      });
-    });
-    itemObserverRef.current = observer;
-    for (const el of itemElementsRef.current.values()) observer.observe(el);
-    return () => {
-      observer.disconnect();
-      itemObserverRef.current = null;
-    };
-  }, []);
-
-  const registerNode = useCallback(
-    (key: string, node: HTMLDivElement | null) => {
-      const prev = itemElementsRef.current.get(key);
-      if (prev && prev !== node) {
-        itemObserverRef.current?.unobserve(prev);
-        itemElementsRef.current.delete(key);
-      }
-      if (node) {
-        itemElementsRef.current.set(key, node);
-        itemObserverRef.current?.observe(node);
-        if (containerWidthRef.current > 0) {
-          const h = Math.ceil(node.getBoundingClientRect().height);
-          if (h > 0) {
-            setMeasuredHeights((p) => (p[key] === h ? p : { ...p, [key]: h }));
-          }
-        }
-      }
-    },
-    [],
-  );
 
   const keys = useMemo(
     () => items.map((item, idx) => getKey(item, idx)),
@@ -237,23 +145,9 @@ export function MasonryGrid<T>({
       cols,
       containerWidth,
       gapPx,
-      (idx, colWidth) => {
-        const key = keys[idx];
-        const measured = key ? measuredHeights[key] : undefined;
-        if (measured && measured > 0) return measured;
-        return estimateHeight(items[idx], idx, colWidth);
-      },
+      (idx, colWidth) => getHeight(items[idx], idx, colWidth),
     );
-  }, [
-    useAbsolute,
-    items,
-    cols,
-    containerWidth,
-    gapPx,
-    keys,
-    measuredHeights,
-    estimateHeight,
-  ]);
+  }, [useAbsolute, items, cols, containerWidth, gapPx, getHeight]);
 
   const handleFocusCapture = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
@@ -295,11 +189,18 @@ export function MasonryGrid<T>({
       {items.map((item, idx) => {
         const key = keys[idx];
         const placement = layout?.placements[idx];
-        if (useWindowing && visibleRange && placement && key !== focusedKey) {
-          const estH =
-            measuredHeights[key] ?? estimateHeight(item, idx, placement.width);
+        const height = placement
+          ? getHeight(item, idx, placement.width)
+          : undefined;
+        if (
+          useWindowing &&
+          visibleRange &&
+          placement &&
+          height !== undefined &&
+          key !== focusedKey
+        ) {
           if (
-            placement.y + estH < visibleRange.top ||
+            placement.y + height < visibleRange.top ||
             placement.y > visibleRange.bottom
           ) {
             return null;
@@ -311,17 +212,18 @@ export function MasonryGrid<T>({
               left: `${placement.x}px`,
               top: `${placement.y}px`,
               width: `${placement.width}px`,
+              height: `${height}px`,
             }
           : undefined;
         return (
-          <MasonryCell
+          <div
             key={key}
-            itemKey={key}
+            data-masonry-key={key}
             style={style}
-            registerNode={registerNode}
+            className="masonry-cell"
           >
             {renderItem(item, idx)}
-          </MasonryCell>
+          </div>
         );
       })}
     </div>

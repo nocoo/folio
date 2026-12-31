@@ -13,16 +13,12 @@ function MasonryPhotoTile({
   index,
   name,
   eager,
-  aspect,
-  onAspect,
   onOpen,
 }: {
   albumId: string;
   index: number;
   name: string;
   eager: boolean;
-  aspect: number;
-  onAspect: (ratio: number) => void;
   onOpen: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -49,35 +45,21 @@ function MasonryPhotoTile({
           observer.disconnect();
         }
       },
-      { root: scrollRoot, rootMargin: '480px 0px' },
+      { root: scrollRoot, rootMargin: '120px 0px' },
     );
     observer.observe(node);
     return () => observer.disconnect();
   }, [visible]);
 
-  const handleLoad = useCallback(
-    (img: HTMLImageElement) => {
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        onAspect(computeMasonryAspect(img.naturalWidth, img.naturalHeight));
-      }
-      setLoaded(true);
-    },
-    [onAspect],
-  );
-
   useEffect(() => {
     const img = imgRef.current;
     if (visible && img && img.complete && img.naturalWidth > 0 && !loaded) {
-      handleLoad(img);
+      setLoaded(true);
     }
-  }, [visible, loaded, handleLoad]);
+  }, [visible, loaded]);
 
   return (
-    <div
-      ref={hostRef}
-      className="masonry-tile"
-      style={{ aspectRatio: String(aspect) }}
-    >
+    <div ref={hostRef} className="masonry-tile">
       <button
         type="button"
         className="photo-tile-btn"
@@ -85,11 +67,11 @@ function MasonryPhotoTile({
         aria-label={`Open image ${index + 1}`}
       >
         {!loaded && !failed && (
-          <div className="cover-shimmer" aria-hidden="true">
+          <div className="cover-placeholder" aria-hidden="true">
             <ImageIcon
               size={22}
               strokeWidth={1.5}
-              className="cover-shimmer-icon"
+              className="cover-placeholder-icon"
             />
           </div>
         )}
@@ -106,7 +88,7 @@ function MasonryPhotoTile({
               src={src}
               loading={eager ? 'eager' : 'lazy'}
               decoding="async"
-              onLoad={(e) => handleLoad(e.currentTarget)}
+              onLoad={() => setLoaded(true)}
               onError={() => setFailed(true)}
               alt={name}
             />
@@ -131,28 +113,18 @@ export function AlbumView({
   setGrid: (v: number) => void;
   open: (i: number, playing?: boolean) => void;
 }) {
-  const [aspects, setAspects] = useState<Record<string, number>>({});
-
-  const recordAspect = useCallback((key: string, ratio: number) => {
-    setAspects((prev) =>
-      prev[key] !== undefined && Math.abs(prev[key] - ratio) < 0.01
-        ? prev
-        : { ...prev, [key]: ratio },
-    );
-  }, []);
-
   const getKey = useCallback(
     (name: string, index: number) => `${album.id}:${index}:${name}`,
     [album.id],
   );
 
-  const estimateHeight = useCallback(
-    (name: string, index: number, colWidth: number) => {
-      const key = `${album.id}:${index}:${name}`;
-      const ratio = aspects[key] ?? 3 / 4;
+  const getHeight = useCallback(
+    (_name: string, index: number, colWidth: number) => {
+      const dims = album.dimensions?.[index];
+      const ratio = computeMasonryAspect(dims?.[0], dims?.[1], 3 / 4);
       return Math.round(colWidth / ratio);
     },
-    [album.id, aspects],
+    [album.dimensions],
   );
 
   return (
@@ -193,21 +165,16 @@ export function AlbumView({
         gapPx={12}
         minCardWidth={160}
         getKey={getKey}
-        estimateHeight={estimateHeight}
-        renderItem={(name, i) => {
-          const key = getKey(name, i);
-          return (
-            <MasonryPhotoTile
-              albumId={album.id}
-              index={i}
-              name={name}
-              eager={i < 8}
-              aspect={aspects[key] ?? 3 / 4}
-              onAspect={(ratio) => recordAspect(key, ratio)}
-              onOpen={() => open(i)}
-            />
-          );
-        }}
+        getHeight={getHeight}
+        renderItem={(name, i) => (
+          <MasonryPhotoTile
+            albumId={album.id}
+            index={i}
+            name={name}
+            eager={i < 8}
+            onOpen={() => open(i)}
+          />
+        )}
       />
     </div>
   );

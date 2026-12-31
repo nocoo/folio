@@ -64,7 +64,7 @@ export function Cover({
           observer.disconnect();
         }
       },
-      { root: scrollRoot, rootMargin: '400px 0px' },
+      { root: scrollRoot, rootMargin: '160px 0px' },
     );
     observer.observe(node);
     return () => observer.disconnect();
@@ -89,11 +89,11 @@ export function Cover({
   return (
     <div ref={hostRef} className={`cover-media ${className}`}>
       {!isLoaded && (
-        <div className="cover-shimmer" aria-hidden="true">
+        <div className="cover-placeholder" aria-hidden="true">
           <ImageIcon
             size={22}
             strokeWidth={1.5}
-            className="cover-shimmer-icon"
+            className="cover-placeholder-icon"
           />
         </div>
       )}
