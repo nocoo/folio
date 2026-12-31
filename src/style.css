@@ -230,13 +230,12 @@ textarea {
   flex-direction: column;
   overflow: hidden;
   min-width: 0;
-  transition:
-    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 0.22s ease;
+  contain: layout paint style;
+  transition: border-color 0.2s ease;
 }
 
 .gallery-card:hover {
-  transform: translateY(-2px);
+  border-color: hsl(var(--basalt-primary) / 0.45);
 }
 
 .gallery-card-body {
@@ -265,9 +264,8 @@ textarea {
 }
 
 .cover-media {
-  position: relative;
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  inset: 0;
 }
 
 @keyframes folio-shimmer {
@@ -282,8 +280,13 @@ textarea {
 .cover-shimmer {
   position: absolute;
   inset: 0;
+  z-index: 1;
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: hsl(var(--basalt-muted));
+  color: hsl(var(--basalt-muted-foreground) / 0.35);
 }
 
 .cover-shimmer::after {
@@ -291,35 +294,40 @@ textarea {
   position: absolute;
   inset: 0;
   background: linear-gradient(
-    90deg,
-    transparent 0%,
-    hsl(var(--basalt-foreground) / 0.06) 50%,
-    transparent 100%
+    110deg,
+    transparent 20%,
+    hsl(var(--basalt-foreground) / 0.12) 50%,
+    transparent 80%
   );
-  animation: folio-shimmer 1.4s ease-in-out infinite;
+  animation: folio-shimmer 1.3s ease-in-out infinite;
+}
+
+.cover-shimmer-icon {
+  position: relative;
+  z-index: 1;
 }
 
 .gallery-image {
+  position: relative;
+  z-index: 2;
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: top;
   display: block;
   opacity: 0;
-  transform: scale(1.02);
   transition:
-    opacity 0.32s ease,
-    transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+    opacity 0.28s ease-out,
+    transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .gallery-image.loaded {
   opacity: 1;
-  transform: scale(1);
 }
 
 .card-media:hover .gallery-image.loaded,
 .photo-tile:hover .gallery-image.loaded {
-  transform: scale(1.035);
+  transform: scale(1.03);
 }
 
 .placeholder {
@@ -335,11 +343,12 @@ textarea {
   letter-spacing: 0.14em;
 }
 
-/* High-contrast frosted pill so badges stay legible over bright or backlit photos */
+/* High-contrast pill without expensive per-card backdrop-filter to keep 60fps scrolling */
 .card-index {
   position: absolute;
   top: 8px;
   left: 8px;
+  z-index: 3;
   max-width: calc(100% - 16px);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -351,10 +360,9 @@ textarea {
   font-weight: 500;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
-  background: rgba(12, 11, 10, 0.72);
+  background: rgba(12, 11, 10, 0.78);
   color: #f6f3ee;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(8px);
   pointer-events: none;
 }
 
@@ -362,16 +370,16 @@ textarea {
   position: absolute;
   right: 8px;
   bottom: 8px;
+  z-index: 3;
   width: 28px;
   height: 28px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(12, 11, 10, 0.74);
+  background: rgba(12, 11, 10, 0.8);
   color: #f6f3ee;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(8px);
   opacity: 0;
   transform: translateY(3px);
   transition:
@@ -517,6 +525,7 @@ textarea {
 }
 
 .profile-cover {
+  position: relative;
   aspect-ratio: 3 / 4;
   border-radius: var(--basalt-radius-md);
   overflow: hidden;
@@ -647,11 +656,21 @@ textarea {
 .photo-tile {
   position: relative;
   aspect-ratio: 3 / 4;
-  padding: 0;
-  border: 0;
+  width: 100%;
   border-radius: var(--basalt-radius-md);
   overflow: hidden;
   background: hsl(var(--basalt-muted));
+  contain: layout paint style;
+}
+
+.photo-tile-btn {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
   cursor: pointer;
 }
 
@@ -659,16 +678,16 @@ textarea {
   position: absolute;
   right: 8px;
   bottom: 8px;
+  z-index: 3;
   padding: 2px 7px;
   border-radius: 999px;
   font-family: var(--basalt-font-mono);
   font-size: 11px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  background: rgba(12, 11, 10, 0.72);
+  background: rgba(12, 11, 10, 0.78);
   color: #f6f3ee;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(8px);
 }
 
 /* Floating scroll-to-top button inside ContentIsland frame */

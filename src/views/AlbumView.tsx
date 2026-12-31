@@ -51,18 +51,19 @@ export function AlbumView({
         style={{ '--photo-columns': grid } as CSSProperties}
       >
         {album.images.map((name, i) => (
-          <button
-            key={name}
-            type="button"
-            className="photo-tile"
-            onClick={() => open(i)}
-            aria-label={`Open image ${i + 1}`}
-          >
-            <Cover album={album.id} index={i} eager={i < 8} />
-            <span className="photo-index">
-              {String(i + 1).padStart(2, '0')}
-            </span>
-          </button>
+          <div key={name} className="photo-tile">
+            <button
+              type="button"
+              className="photo-tile-btn"
+              onClick={() => open(i)}
+              aria-label={`Open image ${i + 1}`}
+            >
+              <Cover album={album.id} index={i} eager={i < 8} />
+              <span className="photo-index">
+                {String(i + 1).padStart(2, '0')}
+              </span>
+            </button>
+          </div>
         ))}
       </div>
     </div>

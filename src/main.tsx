@@ -119,6 +119,42 @@ function useIsMobile() {
   return mobile;
 }
 
+function ScrollTopFab({
+  containerRef,
+}: {
+  containerRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const island = containerRef.current?.querySelector('.folio-island');
+    if (!island) return;
+    const onScroll = () => setVisible(island.scrollTop > 420);
+    onScroll();
+    island.addEventListener('scroll', onScroll, { passive: true });
+    return () => island.removeEventListener('scroll', onScroll);
+  }, [containerRef]);
+
+  if (!visible) return null;
+  return (
+    <button
+      type="button"
+      className="scroll-top-btn"
+      aria-label="Back to top"
+      onClick={() =>
+        containerRef.current?.querySelector('.folio-island')?.scrollTo({
+          top: 0,
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)')
+            .matches
+            ? 'instant'
+            : 'smooth',
+        })
+      }
+    >
+      <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
+  );
+}
+
 function App() {
   const isMobile = useIsMobile();
   const [locked, setLocked] = useState<boolean | null>(null);
@@ -131,7 +167,6 @@ function App() {
   const [loadingRoute, setLoadingRoute] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [showTop, setShowTop] = useState(false);
   const mobileTriggerRef = useRef<HTMLButtonElement>(null);
   const islandFrameRef = useRef<HTMLDivElement>(null);
   const scrollIslandTop = useCallback(
@@ -519,10 +554,7 @@ function App() {
           />
 
           <div ref={islandFrameRef} className="island-frame">
-            <ContentIsland
-              className="folio-island"
-              onScroll={(e) => setShowTop(e.currentTarget.scrollTop > 420)}
-            >
+            <ContentIsland className="folio-island">
               {loadingRoute ? (
                 route.page === 'model' ? (
                   <ModelSkeleton />
@@ -605,23 +637,7 @@ function App() {
                 <Loading />
               )}
             </ContentIsland>
-            {showTop && (
-              <button
-                type="button"
-                className="scroll-top-btn"
-                aria-label="Back to top"
-                onClick={() =>
-                  scrollIslandTop(
-                    window.matchMedia('(prefers-reduced-motion: reduce)')
-                      .matches
-                      ? 'instant'
-                      : 'smooth',
-                  )
-                }
-              >
-                <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            )}
+            <ScrollTopFab containerRef={islandFrameRef} />
           </div>
         </AppMain>
       </AppShell>

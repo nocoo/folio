@@ -26,7 +26,7 @@ import { useFavorite } from '../viewmodels/favoritesViewModel';
 import type { paginate } from '../viewmodels/paginationViewModel';
 import { thumb } from '../api/client';
 
-// Viewport-aware progressive cover with shimmer placeholder and smooth decode reveal.
+// Viewport-aware progressive cover with visible shimmer placeholder and zero layout shift.
 export function Cover({
   album,
   index = 0,
@@ -39,6 +39,7 @@ export function Cover({
   eager?: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const [visible, setVisible] = useState(
     () => eager || typeof IntersectionObserver === 'undefined',
   );
@@ -55,6 +56,7 @@ export function Cover({
       setVisible(true);
       return;
     }
+    const scrollRoot = node.closest('.folio-island');
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -62,16 +64,23 @@ export function Cover({
           observer.disconnect();
         }
       },
-      { rootMargin: '320px 0px' },
+      { root: scrollRoot, rootMargin: '400px 0px' },
     );
     observer.observe(node);
     return () => observer.disconnect();
   }, [visible, album]);
 
+  useEffect(() => {
+    const img = imgRef.current;
+    if (visible && img && img.complete && img.naturalWidth > 0 && !isLoaded) {
+      setLoaded(key);
+    }
+  }, [visible, key, isLoaded]);
+
   if (!album || isFailed) {
     return (
-      <div className={`placeholder ${className}`}>
-        <ImageIcon size={26} strokeWidth={1.5} aria-hidden="true" />
+      <div className={`cover-media placeholder ${className}`}>
+        <ImageIcon size={24} strokeWidth={1.5} aria-hidden="true" />
         <span>FOLIO</span>
       </div>
     );
@@ -79,9 +88,18 @@ export function Cover({
 
   return (
     <div ref={hostRef} className={`cover-media ${className}`}>
-      {!isLoaded && <div className="cover-shimmer" aria-hidden="true" />}
+      {!isLoaded && (
+        <div className="cover-shimmer" aria-hidden="true">
+          <ImageIcon
+            size={22}
+            strokeWidth={1.5}
+            className="cover-shimmer-icon"
+          />
+        </div>
+      )}
       {visible && (
         <img
+          ref={imgRef}
           className={`gallery-image ${isLoaded ? 'loaded' : ''}`}
           src={thumb(album, index)}
           loading={eager ? 'eager' : 'lazy'}
