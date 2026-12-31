@@ -16,12 +16,9 @@ import {
   SelectValue,
 } from '@nocoo/basalt/components/select';
 import { Bookmark, Heart, Image as ImageIcon, Play } from '@nocoo/basalt/icons';
-import {
-  type CurationKind,
-  useCurationItem,
-} from '../viewmodels/curationViewModel';
-import type { paginate } from '../viewmodels/paginationViewModel';
+import type { EntityType, PageResult } from '../api/types';
 import { thumb } from '../api/client';
+import { useCurationItem } from './curation-context';
 
 export function Cover({
   album,
@@ -195,16 +192,32 @@ export function CurationActions({
   kind,
   id,
   title,
+  liked: initialLiked = false,
+  marked: initialMarked = false,
   variant = 'ghost',
+  stopPropagation = false,
+  className = '',
 }: {
-  kind: CurationKind;
+  kind: EntityType;
   id: string;
   title: string;
+  liked?: boolean;
+  marked?: boolean;
   variant?: 'ghost' | 'outline';
+  stopPropagation?: boolean;
+  className?: string;
 }) {
-  const { liked, marked, toggleLike, toggleMark } = useCurationItem(kind, id);
+  const { liked, marked, toggleLike, toggleMark } = useCurationItem(
+    kind,
+    id,
+    initialLiked,
+    initialMarked,
+  );
   return (
-    <div className="curation-actions">
+    <div
+      className={`curation-actions ${className}`.trim()}
+      onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
+    >
       <Hint label={liked ? 'Unlike' : 'Like'}>
         <Button
           size="icon-sm"
@@ -216,7 +229,10 @@ export function CurationActions({
               ? 'curation-btn curation-like active'
               : 'curation-btn curation-like'
           }
-          onClick={toggleLike}
+          onClick={(e) => {
+            if (stopPropagation) e.stopPropagation();
+            toggleLike();
+          }}
         >
           <Heart
             size={15}
@@ -237,7 +253,10 @@ export function CurationActions({
               ? 'curation-btn curation-mark active'
               : 'curation-btn curation-mark'
           }
-          onClick={toggleMark}
+          onClick={(e) => {
+            if (stopPropagation) e.stopPropagation();
+            toggleMark();
+          }}
         >
           <Bookmark
             size={15}
@@ -255,6 +274,7 @@ export function GalleryCard({
   id,
   title,
   subtitle,
+  onSubtitleClick,
   date,
   badge,
   album,
@@ -264,19 +284,24 @@ export function GalleryCard({
   kind = 'album',
   video = false,
   eager = false,
+  liked = false,
+  marked = false,
 }: {
   id: string;
   title: string;
   subtitle?: string;
+  onSubtitleClick?: () => void;
   date?: string | null;
   badge?: string | null;
   album?: string | null;
   index?: number;
   chips: string[];
   open: () => void;
-  kind?: 'model' | 'album' | 'video';
+  kind?: 'series' | 'model' | 'album' | 'video';
   video?: boolean;
   eager?: boolean;
+  liked?: boolean;
+  marked?: boolean;
 }) {
   return (
     <LayerCard padding="none" className={`gallery-card ${kind}-card`}>
@@ -304,20 +329,37 @@ export function GalleryCard({
           <button type="button" className="card-title" onClick={open}>
             <h2>{title}</h2>
           </button>
-          {subtitle && <p className="card-subtitle">{subtitle}</p>}
+          {subtitle &&
+            (onSubtitleClick ? (
+              <button
+                type="button"
+                className="card-subtitle card-subtitle-link"
+                onClick={onSubtitleClick}
+              >
+                {subtitle}
+              </button>
+            ) : (
+              <p className="card-subtitle">{subtitle}</p>
+            ))}
           {date && <time className="card-date">{date}</time>}
         </div>
       </LayerCard.Body>
       <LayerCard.Footer className="gallery-card-footer">
         <span className="card-meta" title={chips.join(' · ')}>
           {chips.map((chip, i) => (
-            <span key={chip} className="card-chip">
+            <span key={`${chip}-${i}`} className="card-chip">
               {i > 0 && ' · '}
               {chip}
             </span>
           ))}
         </span>
-        <CurationActions kind={kind} id={id} title={title} />
+        <CurationActions
+          kind={kind}
+          id={id}
+          title={title}
+          liked={liked}
+          marked={marked}
+        />
       </LayerCard.Footer>
     </LayerCard>
   );
@@ -358,14 +400,17 @@ export function PageBar({
   value,
   change,
 }: {
-  value: ReturnType<typeof paginate>;
+  value: Pick<
+    PageResult<unknown>,
+    'page' | 'pages' | 'start' | 'end' | 'total'
+  >;
   change: (page: number) => void;
 }) {
   if (value.pages <= 1) return null;
   return (
     <div className="pagination-bar">
       <span aria-live="polite" className="pagination-summary">
-        Showing {value.start}–{value.end} of {value.total}
+        Showing {value.start}–{value.end} of {format(value.total)}
       </span>
       <Pagination
         page={value.page}

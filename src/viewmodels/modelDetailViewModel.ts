@@ -1,25 +1,14 @@
-import type { Client } from '../api/client';
-import type { Album, Video } from '../api/types';
+import type { Client, QueryParams } from '../api/client';
+import type { Video } from '../api/types';
+
 export function modelDetailViewModel(client: Client) {
-  return { load: (id: string) => client.model(id) };
+  return {
+    load: (id: string, params?: QueryParams) => client.model(id, params),
+  };
 }
-export function detailItems<T extends Album | Video>(
-  items: T[],
-  group: string,
-  sort: string,
-): T[] {
-  return items
-    .filter((item) => group === 'all' || item.group === group)
-    .sort((a, b) =>
-      sort === 'group'
-        ? a.group.localeCompare(b.group)
-        : sort === 'oldest'
-          ? (a.number ?? -1) - (b.number ?? -1)
-          : (b.number ?? -1) - (a.number ?? -1),
-    );
-}
+
 export const plural = (count: number, word: string) =>
-  `${count.toLocaleString('en-US')} ${count === 1 ? word : `${word}s`}`;
+  `${count.toLocaleString('en-US')} ${count === 1 || word.endsWith('s') ? word : `${word}s`}`;
 
 const pad = (value: number) => String(value).padStart(3, '0');
 

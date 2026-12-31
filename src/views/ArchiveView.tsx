@@ -1,73 +1,198 @@
-import { Button, Input, Skeleton, Spinner } from '@nocoo/basalt';
+import { useEffect, useState } from 'react';
+import {
+  Button,
+  Input,
+  Skeleton,
+  Spinner,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+} from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
-import { Image as ImageIcon, Search, X } from '@nocoo/basalt/icons';
-import type { Index, Model } from '../api/types';
 import {
-  archiveState,
+  FolderOpen,
+  Image as ImageIcon,
+  Search,
+  Users,
+  X,
+} from '@nocoo/basalt/icons';
+import type { Client } from '../api/client';
+import type {
+  AlbumSummary,
+  Model,
+  PageResult,
+  Series,
+  SeriesPayload,
+} from '../api/types';
+import {
+  ALBUM_SORTS,
+  PAGE_SIZE,
+  SERIES_MODEL_SORTS,
+  type SeriesViewMode,
+  albumCaption,
+  emptyPage,
   issueRange,
   letters,
-  paginationKey,
+  parseSortValue,
   plural,
   seriesGroups,
-  usePagination,
 } from '../viewmodels';
 import {
   Choice,
+  CurationActions,
   GalleryCard,
   Loading,
   PageBar,
   format,
+  issue,
 } from '../components/ui';
 
 export function ArchiveView({
-  data,
-  series,
-  search,
-  setSearch,
-  dimension,
-  setDimension,
-  letter,
-  setLetter,
-  sort,
-  setSort,
-  open,
-  scan,
+  client,
+  archive,
+  seriesId,
+  viewMode,
+  onChangeViewMode,
+  onOpenModel,
+  onOpenAlbum,
+  onScan,
+  onError,
+  onScrollTop,
 }: {
-  data: Index;
-  series: string;
-  search: string;
-  setSearch: (v: string) => void;
-  dimension: string;
-  setDimension: (v: string) => void;
-  letter: string;
-  setLetter: (v: string) => void;
-  sort: string;
-  setSort: (v: string) => void;
-  open: (v: Model) => void;
-  scan: () => void;
+  client: Client;
+  archive: SeriesPayload;
+  seriesId: string;
+  viewMode: SeriesViewMode;
+  onChangeViewMode: (mode: SeriesViewMode) => void;
+  onOpenModel: (m: Model, seriesScope?: string) => void;
+  onOpenAlbum: (a: AlbumSummary) => void;
+  onScan: () => void;
+  onError: (e: unknown) => void;
+  onScrollTop: () => void;
 }) {
-  const { active, filtered } = archiveState(
-    data,
-    series,
+  const [search, setSearch] = useState('');
+  const [dimension, setDimension] = useState('all');
+  const [curationFilter, setCurationFilter] = useState('all');
+  const [letter, setLetter] = useState('');
+  const [modelSort, setModelSort] = useState('albums:desc');
+  const [albumSort, setAlbumSort] = useState('latest:desc');
+  const [page, setPage] = useState(1);
+
+  const [seriesDetail, setSeriesDetail] = useState<Series | null>(null);
+  const [modelsPage, setModelsPage] = useState<PageResult<Model>>(() =>
+    emptyPage<Model>(PAGE_SIZE),
+  );
+  const [albumsPage, setAlbumsPage] = useState<PageResult<AlbumSummary>>(() =>
+    emptyPage<AlbumSummary>(PAGE_SIZE),
+  );
+  const [loading, setLoading] = useState(true);
+
+  const active =
+    seriesDetail?.id === seriesId
+      ? seriesDetail
+      : archive.series.find((s) => s.id === seriesId) || archive.series[0];
+  const resolvedSeriesId = active?.id || seriesId;
+
+  useEffect(() => {
+    setDimension('all');
+    setLetter('');
+    setPage(1);
+  }, [resolvedSeriesId]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [
+    viewMode,
     search,
     dimension,
+    curationFilter,
     letter,
-    sort,
-  );
+    modelSort,
+    albumSort,
+  ]);
+
+  useEffect(() => {
+    if (!resolvedSeriesId) return;
+    let cancelled = false;
+    setLoading(true);
+    const activeSort = parseSortValue(
+      viewMode === 'albums' ? albumSort : modelSort,
+      viewMode === 'albums'
+        ? { sort: 'latest', order: 'desc' }
+        : { sort: 'albums', order: 'desc' },
+    );
+    const isKind =
+      dimension === 'photo' || dimension === 'video' || dimension === 'free';
+    const params = {
+      q: search.trim() || undefined,
+      kind: isKind ? dimension : undefined,
+      group: !isKind && dimension !== 'all' ? dimension : undefined,
+      letter: letter || undefined,
+      liked: curationFilter === 'liked' ? true : undefined,
+      marked: curationFilter === 'marked' ? true : undefined,
+      sort: activeSort.sort,
+      order: activeSort.order,
+      page,
+      pageSize: PAGE_SIZE,
+    };
+
+    const req =
+      viewMode === 'albums'
+        ? client.seriesAlbums(resolvedSeriesId, params).then((res) => {
+            if (cancelled) return;
+            setSeriesDetail(res.series);
+            setAlbumsPage(res);
+          })
+        : client.seriesModels(resolvedSeriesId, params).then((res) => {
+            if (cancelled) return;
+            setSeriesDetail(res.series);
+            setModelsPage(res);
+          });
+
+    void req
+      .catch((err) => {
+        if (!cancelled) onError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    client,
+    resolvedSeriesId,
+    viewMode,
+    search,
+    dimension,
+    curationFilter,
+    letter,
+    modelSort,
+    albumSort,
+    page,
+    archive.stats.lastScan?.finishedAt,
+    onError,
+  ]);
+
   const groups = seriesGroups(active);
-  const pagination = usePagination(
-    filtered,
-    paginationKey(series, 'all', search, dimension, letter, sort),
-  );
   const indexing =
-    (data.scanning && !data.ready) || !Object.keys(data.series).length;
-  const filtering = !!search || dimension !== 'all' || !!letter;
+    (archive.scanning && !archive.ready) || !archive.series.length;
+  const filtering =
+    !!search || dimension !== 'all' || curationFilter !== 'all' || !!letter;
   const clear = () => {
     setSearch('');
     setDimension('all');
+    setCurationFilter('all');
     setLetter('');
+  };
+
+  const currentPage = viewMode === 'albums' ? albumsPage : modelsPage;
+  const changePage = (next: number) => {
+    setPage(next);
+    onScrollTop();
   };
 
   const summary = indexing ? (
@@ -75,7 +200,7 @@ export function ArchiveView({
   ) : (
     <span className="stats-strip">
       {[
-        plural(active?.models || 0, 'subject'),
+        plural(active?.models || 0, 'model'),
         plural(active?.albums || 0, 'set'),
         plural(active?.images || 0, 'frame'),
         ...(active?.videos ? [plural(active.videos, 'film')] : []),
@@ -93,9 +218,42 @@ export function ArchiveView({
       <PageHeader
         title={active?.name || 'Archive'}
         description={summary}
+        actions={
+          active ? (
+            <CurationActions
+              kind="series"
+              id={active.id}
+              title={active.name}
+              liked={active.liked}
+              marked={active.marked}
+              variant="outline"
+            />
+          ) : null
+        }
         filters={
           <div className="archive-filters">
             <div className="filters-row">
+              <Tabs
+                value={viewMode}
+                onValueChange={(v) => onChangeViewMode(v as SeriesViewMode)}
+                className="mode-switch"
+              >
+                <TabsList>
+                  <TabsTrigger value="models">
+                    <Users size={14} strokeWidth={1.5} aria-hidden="true" />
+                    By Model
+                  </TabsTrigger>
+                  <TabsTrigger value="albums">
+                    <FolderOpen
+                      size={14}
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                    By Album
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+
               <div className="search-field">
                 <Search
                   size={15}
@@ -105,8 +263,12 @@ export function ArchiveView({
                 />
                 <Input
                   type="search"
-                  aria-label="Search subjects or issue"
-                  placeholder="Search"
+                  aria-label="Filter in series"
+                  placeholder={
+                    viewMode === 'albums'
+                      ? 'Filter albums or issue'
+                      : 'Filter models or issue'
+                  }
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
@@ -122,32 +284,49 @@ export function ArchiveView({
                   </Button>
                 )}
               </div>
+
               <Choice
                 label="Filter category"
+                className="filter-select"
                 value={dimension}
                 change={setDimension}
                 options={[
                   { value: 'all', label: 'All categories' },
                   { value: 'photo', label: 'Photo sets' },
-                  { value: 'video', label: 'Films' },
+                  ...(viewMode === 'models'
+                    ? [{ value: 'video', label: 'Films' }]
+                    : []),
                   ...groups.map((g) => ({
                     value: g,
                     label: `${g} · ${format(active?.groups[g] || 0)}`,
                   })),
                 ]}
               />
+
               <Choice
-                label="Sort"
-                value={sort}
-                change={setSort}
+                label="Filter curation"
+                className="filter-select"
+                value={curationFilter}
+                change={setCurationFilter}
                 options={[
-                  { value: 'albums', label: 'Most sets' },
-                  { value: 'latest', label: 'Latest issue' },
-                  { value: 'name', label: 'Name A–Z' },
-                  { value: 'images', label: 'Most frames' },
+                  { value: 'all', label: 'All items' },
+                  { value: 'liked', label: 'Liked only' },
+                  { value: 'marked', label: 'Marked only' },
                 ]}
               />
+
+              <Choice
+                label="Sort"
+                className="filter-select"
+                value={viewMode === 'albums' ? albumSort : modelSort}
+                change={viewMode === 'albums' ? setAlbumSort : setModelSort}
+                options={(viewMode === 'albums'
+                  ? ALBUM_SORTS
+                  : SERIES_MODEL_SORTS
+                ).map((o) => ({ value: o.value, label: o.label }))}
+              />
             </div>
+
             <div
               className="alphabet"
               role="group"
@@ -179,9 +358,17 @@ export function ArchiveView({
 
       <section className="gallery-section">
         <SectionRule
-          title={indexing ? 'Subjects' : plural(filtered.length, 'subject')}
+          title={
+            indexing || loading
+              ? viewMode === 'albums'
+                ? 'Photo sets'
+                : 'Models'
+              : viewMode === 'albums'
+                ? plural(albumsPage.total, 'set')
+                : plural(modelsPage.total, 'model')
+          }
           actions={
-            data.scanning && data.ready ? (
+            archive.scanning && archive.ready ? (
               <span className="scan-status" role="status">
                 <Spinner size="sm" /> Updating
               </span>
@@ -189,26 +376,100 @@ export function ArchiveView({
           }
         />
 
-        {indexing ? (
+        {indexing || (loading && !currentPage.items.length) ? (
           <Loading />
-        ) : filtered.length ? (
+        ) : viewMode === 'albums' ? (
+          albumsPage.items.length ? (
+            <div className="album-grid">
+              {albumsPage.items.map((a, idx) => {
+                const caption = albumCaption(a.title, a.modelName);
+                return (
+                  <GalleryCard
+                    key={a.id}
+                    id={a.id}
+                    kind="album"
+                    title={a.number === null ? a.title : issue(a.number)}
+                    subtitle={
+                      caption ? `${a.modelName} · ${caption}` : a.modelName
+                    }
+                    onSubtitleClick={() =>
+                      onOpenModel(
+                        {
+                          id: a.model,
+                          key: a.modelKey,
+                          name: a.modelName,
+                          albumCount: 0,
+                          videoCount: 0,
+                          imageCount: 0,
+                          seriesCount: 1,
+                          seriesList: [],
+                          first: null,
+                          latest: null,
+                          cover: a.id,
+                          coverIndex: a.coverIndex,
+                          groups: [a.group],
+                          liked: false,
+                          marked: false,
+                        },
+                        resolvedSeriesId,
+                      )
+                    }
+                    date={a.date}
+                    badge={a.group}
+                    album={a.id}
+                    index={a.coverIndex || 0}
+                    eager={idx < 10}
+                    liked={a.liked}
+                    marked={a.marked}
+                    chips={[plural(a.count, 'frame')]}
+                    open={() => onOpenAlbum(a)}
+                  />
+                );
+              })}
+            </div>
+          ) : (
+            <Empty
+              className="empty"
+              icon={
+                <ImageIcon size={32} strokeWidth={1.5} aria-hidden="true" />
+              }
+              title={filtering ? 'No matching sets' : 'Series is empty'}
+              action={
+                filtering ? (
+                  <Button variant="outline" size="sm" onClick={clear}>
+                    Clear filters
+                  </Button>
+                ) : archive.ready ? null : (
+                  <Button variant="outline" size="sm" onClick={onScan}>
+                    Scan library
+                  </Button>
+                )
+              }
+            />
+          )
+        ) : modelsPage.items.length ? (
           <div className="model-grid">
-            {pagination.items.map((m, idx) => (
+            {modelsPage.items.map((m, idx) => (
               <GalleryCard
                 key={m.id}
                 id={m.id}
                 kind="model"
                 title={m.name}
+                subtitle={
+                  m.seriesCount > 1 ? `${m.seriesCount} series` : undefined
+                }
                 album={m.cover}
                 index={m.coverIndex || 0}
                 eager={idx < 10}
+                liked={m.liked}
+                marked={m.marked}
                 badge={issueRange(m.first, m.latest)}
                 chips={[
-                  plural(m.albums.length, 'set'),
-                  ...(m.videos.length ? [plural(m.videos.length, 'film')] : []),
-                  plural(m.images, 'frame'),
+                  plural(m.albumCount, 'set'),
+                  ...(m.videoCount ? [plural(m.videoCount, 'film')] : []),
+                  plural(m.imageCount, 'frame'),
                 ]}
-                open={() => open(m)}
+                open={() => onOpenModel(m, resolvedSeriesId)}
               />
             ))}
           </div>
@@ -216,14 +477,14 @@ export function ArchiveView({
           <Empty
             className="empty"
             icon={<ImageIcon size={32} strokeWidth={1.5} aria-hidden="true" />}
-            title={filtering ? 'No matches' : 'Archive is empty'}
+            title={filtering ? 'No matching models' : 'Series is empty'}
             action={
               filtering ? (
                 <Button variant="outline" size="sm" onClick={clear}>
                   Clear filters
                 </Button>
-              ) : data.scannedAt ? null : (
-                <Button variant="outline" size="sm" onClick={scan}>
+              ) : archive.ready ? null : (
+                <Button variant="outline" size="sm" onClick={onScan}>
                   Scan library
                 </Button>
               )
@@ -232,7 +493,7 @@ export function ArchiveView({
         )}
       </section>
 
-      <PageBar value={pagination} change={pagination.change} />
+      <PageBar value={currentPage} change={changePage} />
     </div>
   );
 }

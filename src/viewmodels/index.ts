@@ -8,3 +8,4 @@ export * from './paginationViewModel';
 export * from './curationViewModel';
 export * from './routerViewModel';
 export * from './masonryViewModel';
+export * from './searchViewModel';

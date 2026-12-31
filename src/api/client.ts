@@ -1,5 +1,23 @@
-import type { Album, Auth, Index, Model, Settings } from './types';
+import type {
+  AlbumDetail,
+  AlbumSummary,
+  Auth,
+  CurationAction,
+  CurationMutationResponse,
+  CurationSummary,
+  EntityType,
+  Model,
+  ModelDetailResponse,
+  PageResult,
+  SearchResponse,
+  SeriesAlbumsResponse,
+  SeriesModelsResponse,
+  SeriesPayload,
+  Settings,
+} from './types';
+
 export type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -8,6 +26,30 @@ export class ApiError extends Error {
     super(message);
   }
 }
+
+export type QueryParams = Record<
+  string,
+  string | number | boolean | null | undefined
+>;
+
+export function buildQuery(params?: QueryParams): string {
+  if (!params) return '';
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (
+      value === undefined ||
+      value === null ||
+      value === '' ||
+      value === false
+    )
+      continue;
+    if (value === true) search.set(key, '1');
+    else search.set(key, String(value));
+  }
+  const str = search.toString();
+  return str ? `?${str}` : '';
+}
+
 export function createClient(
   fetcher: Fetcher = (input, init) => fetch(input, init),
 ) {
@@ -24,17 +66,18 @@ export function createClient(
       throw new ApiError(data.error || 'Request failed', response.status);
     return data as T;
   }
-  const post = <T>(url: string, value?: unknown) =>
+
+  const send = <T>(method: string, url: string, value?: unknown) =>
     request<T>(url, {
-      method: 'POST',
+      method,
       ...(value === undefined ? {} : { body: JSON.stringify(value) }),
     });
+
   return {
     auth: () => request<Auth>('/api/auth/status'),
-    unlock: (pin: string) => post<{ ok: boolean }>('/api/auth/unlock', { pin }),
-    lock: () => post<{ ok: boolean }>('/api/auth/lock'),
-    index: () => request<Index>('/api/index'),
-    scan: () => post<Index>('/api/scan'),
+    unlock: (pin: string) =>
+      send<{ ok: boolean }>('POST', '/api/auth/unlock', { pin }),
+    lock: () => send<{ ok: boolean }>('POST', '/api/auth/lock'),
     health: () =>
       request<{
         ok: boolean;
@@ -44,16 +87,83 @@ export function createClient(
       }>('/api/health'),
     settings: () => request<Settings>('/api/settings'),
     saveSettings: (patch: Partial<Settings>) =>
-      request<Settings>('/api/settings', {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      }),
-    model: (id: string) => request<Model>(`/api/models/${id}`),
-    album: (id: string) => request<Album>(`/api/albums/${id}`),
+      send<Settings>('PATCH', '/api/settings', patch),
+
+    series: (all = false) =>
+      request<SeriesPayload>(`/api/series${buildQuery({ all })}`),
+    scan: (seriesId?: string) =>
+      send<SeriesPayload>(
+        'POST',
+        '/api/scan',
+        seriesId ? { seriesId } : undefined,
+      ),
+
+    seriesModels: (seriesId: string, params?: QueryParams) =>
+      request<SeriesModelsResponse>(
+        `/api/series/${encodeURIComponent(seriesId)}/models${buildQuery(params)}`,
+      ),
+    seriesAlbums: (seriesId: string, params?: QueryParams) =>
+      request<SeriesAlbumsResponse>(
+        `/api/series/${encodeURIComponent(seriesId)}/albums${buildQuery(params)}`,
+      ),
+
+    models: (params?: QueryParams) =>
+      request<PageResult<Model>>(`/api/models${buildQuery(params)}`),
+    model: (id: string, params?: QueryParams) =>
+      request<ModelDetailResponse>(
+        `/api/models/${encodeURIComponent(id)}${buildQuery(params)}`,
+      ),
+
+    albums: (params?: QueryParams) =>
+      request<PageResult<AlbumSummary>>(`/api/albums${buildQuery(params)}`),
+    album: (id: string) =>
+      request<AlbumDetail>(`/api/albums/${encodeURIComponent(id)}`),
+
+    curations: () => request<CurationSummary>('/api/curations'),
+    curationList: <T>(
+      action: CurationAction,
+      entityType: EntityType,
+      params?: QueryParams,
+    ) =>
+      request<PageResult<T>>(
+        `/api/curations/${action}/${entityType}${buildQuery(params)}`,
+      ),
+    setCuration: (
+      action: CurationAction,
+      entityType: EntityType,
+      entityId: string,
+      note?: string,
+    ) =>
+      send<CurationMutationResponse>(
+        'PUT',
+        `/api/curations/${action}/${entityType}/${encodeURIComponent(entityId)}`,
+        note ? { note } : undefined,
+      ),
+    removeCuration: (
+      action: CurationAction,
+      entityType: EntityType,
+      entityId: string,
+    ) =>
+      send<CurationMutationResponse>(
+        'DELETE',
+        `/api/curations/${action}/${entityType}/${encodeURIComponent(entityId)}`,
+      ),
+
+    search: (params: {
+      q: string;
+      type?: EntityType;
+      mode?: 'palette' | 'page';
+      limit?: number;
+      page?: number;
+      pageSize?: number;
+    }) => request<SearchResponse>(`/api/search${buildQuery(params)}`),
   };
 }
+
 export type Client = ReturnType<typeof createClient>;
+
 export const thumb = (album: string, index = 0, width = 480) =>
   `/api/thumb/${album}/${index}?w=${width}`;
+
 export const full = (album: string, index: number) =>
   `/api/image/${album}/${index}`;

@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import {
   Badge,
+  Button,
   LayerCard,
   Tabs,
   TabsContent,
@@ -9,20 +11,23 @@ import {
 import { Empty } from '@nocoo/basalt/components/empty';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Film, Image as ImageIcon } from '@nocoo/basalt/icons';
-import type { Album, Model, Video } from '../api/types';
+import type { Client } from '../api/client';
+import type { AlbumSummary, ModelDetailResponse, Video } from '../api/types';
 import {
+  ALBUM_SORTS,
+  PAGE_SIZE,
+  VIDEO_SORTS,
   albumCaption,
-  detailItems,
   issueRange,
-  paginationKey,
+  parseSortValue,
   plural,
-  usePagination,
 } from '../viewmodels';
 import {
   Choice,
   Cover,
   CurationActions,
   GalleryCard,
+  ModelSkeleton,
   PageBar,
   format,
   issue,
@@ -32,61 +37,128 @@ const dateOf = (item: { date?: string | null; title: string }) =>
   item.date || item.title.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0] || null;
 
 export function ModelView({
-  model,
-  tab,
-  setTab,
-  group,
-  setGroup,
-  sort,
-  setSort,
-  openAlbum,
-  openVideo,
+  client,
+  modelId,
+  initialSeries,
+  onChangeSeriesScope,
+  onOpenAlbum,
+  onOpenVideo,
+  onModelLoaded,
+  onError,
+  onScrollTop,
 }: {
-  model: Model;
-  tab: string;
-  setTab: (v: string) => void;
-  group: string;
-  setGroup: (v: string) => void;
-  sort: string;
-  setSort: (v: string) => void;
-  openAlbum: (v: Album) => void;
-  openVideo: (v: Video) => void;
+  client: Client;
+  modelId: string;
+  initialSeries?: string;
+  onChangeSeriesScope: (seriesId?: string) => void;
+  onOpenAlbum: (v: AlbumSummary) => void;
+  onOpenVideo: (v: Video) => void;
+  onModelLoaded: (detail: ModelDetailResponse) => void;
+  onError: (e: unknown) => void;
+  onScrollTop: () => void;
 }) {
-  const albums = model.albums as Album[];
-  const videos = model.videos as Video[];
+  const [detail, setDetail] = useState<ModelDetailResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<'albums' | 'videos'>('albums');
+  const [group, setGroup] = useState('all');
+  const [albumSort, setAlbumSort] = useState('latest:desc');
+  const [videoSort, setVideoSort] = useState('latest:desc');
+  const [albumPage, setAlbumPage] = useState(1);
+  const [videoPage, setVideoPage] = useState(1);
+
+  useEffect(() => {
+    setGroup('all');
+    setAlbumPage(1);
+    setVideoPage(1);
+  }, [modelId, initialSeries]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    const parsedAlbumSort = parseSortValue(albumSort, {
+      sort: 'latest',
+      order: 'desc',
+    });
+    const parsedVideoSort = parseSortValue(videoSort, {
+      sort: 'latest',
+      order: 'desc',
+    });
+    void client
+      .model(modelId, {
+        series: initialSeries || undefined,
+        group: group !== 'all' ? group : undefined,
+        sort: parsedAlbumSort.sort,
+        order: parsedAlbumSort.order,
+        videoSort: parsedVideoSort.sort,
+        page: albumPage,
+        videoPage,
+        pageSize: PAGE_SIZE,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setDetail(res);
+        onModelLoaded(res);
+        if (res.albums.total === 0 && res.videos.total > 0) setTab('videos');
+      })
+      .catch((err) => {
+        if (!cancelled) onError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    client,
+    modelId,
+    initialSeries,
+    group,
+    albumSort,
+    videoSort,
+    albumPage,
+    videoPage,
+    onModelLoaded,
+    onError,
+  ]);
+
+  if (loading && !detail) return <ModelSkeleton />;
+  if (!detail) return null;
+
+  const { model, albums, videos } = detail;
+  const multiSeries = model.seriesList.length > 1;
   const activeTab =
-    videos.length && (tab === 'videos' || !albums.length) ? 'videos' : 'albums';
-  const items =
-    activeTab === 'videos'
-      ? detailItems(videos, group, sort)
-      : detailItems(albums, group, sort);
-  const pagination = usePagination(
-    items,
-    paginationKey(model.id, activeTab, group, sort),
-  );
-  const tabGroups = [
-    ...new Set((activeTab === 'videos' ? videos : albums).map((i) => i.group)),
-  ];
-  const multiGroup = tabGroups.length > 1;
+    videos.total > 0 && (tab === 'videos' || albums.total === 0)
+      ? 'videos'
+      : 'albums';
+  const multiGroup = model.groups.length > 1;
   const range = issueRange(model.first, model.latest);
+  const totalSeriesAlbums = model.seriesList.reduce(
+    (sum, s) => sum + s.albums,
+    0,
+  );
 
   const stats = [
-    { label: 'Sets', value: format(albums.length) },
-    { label: 'Films', value: format(videos.length) },
-    { label: 'Frames', value: format(model.images) },
-    { label: 'Issues', value: range ?? '—' },
+    { label: 'Sets', value: format(model.albumCount) },
+    { label: 'Films', value: format(model.videoCount) },
+    { label: 'Frames', value: format(model.imageCount) },
+    {
+      label: multiSeries ? 'Series' : 'Issues',
+      value: multiSeries ? format(model.seriesCount) : (range ?? '—'),
+    },
   ];
 
   return (
     <div className="page-stack view-enter">
       <PageHeader
         title={model.name}
-        description={model.groups.join(' · ') || undefined}
         actions={
           <CurationActions
             kind="model"
             id={model.id}
             title={model.name}
+            liked={model.liked}
+            marked={model.marked}
             variant="outline"
           />
         }
@@ -94,83 +166,134 @@ export function ModelView({
 
       <LayerCard className="profile-card">
         <div className="profile-layout">
-          <div className="profile-cover">
-            <Cover album={model.cover} index={model.coverIndex || 0} eager />
-          </div>
-          <dl className="profile-stats">
-            {stats.map((stat) => (
-              <div key={stat.label} className="profile-stat">
-                <dt>{stat.label}</dt>
-                <dd>{stat.value}</dd>
+          <Cover
+            album={model.cover}
+            index={model.coverIndex || 0}
+            className="profile-cover"
+            eager
+          />
+          <div className="profile-meta">
+            <div className="profile-stats">
+              {stats.map((stat) => (
+                <div key={stat.label} className="profile-stat">
+                  <span className="profile-stat-label">{stat.label}</span>
+                  <span className="profile-stat-value">{stat.value}</span>
+                </div>
+              ))}
+            </div>
+            {multiSeries && (
+              <div
+                className="series-scope-bar"
+                role="group"
+                aria-label="Filter works by series"
+              >
+                <Button
+                  size="sm"
+                  variant={!initialSeries ? 'secondary' : 'outline'}
+                  onClick={() => onChangeSeriesScope(undefined)}
+                >
+                  All series ({format(totalSeriesAlbums)})
+                </Button>
+                {model.seriesList.map((s) => (
+                  <Button
+                    key={s.id}
+                    size="sm"
+                    variant={initialSeries === s.id ? 'secondary' : 'outline'}
+                    onClick={() => onChangeSeriesScope(s.id)}
+                  >
+                    {s.name} ({format(s.albums + s.videos)})
+                  </Button>
+                ))}
               </div>
-            ))}
-          </dl>
+            )}
+          </div>
         </div>
       </LayerCard>
 
       <Tabs
         value={activeTab}
-        onValueChange={(value) => {
-          setTab(value);
-          setGroup('all');
-        }}
+        onValueChange={(v) => setTab(v as 'albums' | 'videos')}
       >
         <div className="tabs-toolbar">
           <TabsList>
             <TabsTrigger value="albums">
-              Photo sets <Badge>{albums.length}</Badge>
+              Photo sets <Badge>{albums.total}</Badge>
             </TabsTrigger>
-            <TabsTrigger value="videos" disabled={!videos.length}>
-              Films <Badge>{videos.length}</Badge>
+            <TabsTrigger value="videos">
+              Films <Badge>{videos.total}</Badge>
             </TabsTrigger>
           </TabsList>
-          <div className="inline-filters">
+
+          <div className="toolbar-controls">
             {multiGroup && (
               <Choice
                 label="Filter group"
-                className="compact-select"
+                size="sm"
                 value={group}
-                change={setGroup}
+                change={(v) => {
+                  setGroup(v);
+                  setAlbumPage(1);
+                  setVideoPage(1);
+                }}
                 options={[
                   { value: 'all', label: 'All groups' },
-                  ...tabGroups.map((g) => ({ value: g, label: g })),
+                  ...model.groups.map((g) => ({ value: g, label: g })),
                 ]}
               />
             )}
             <Choice
-              label="Sort issues"
-              className="compact-select"
-              value={sort}
-              change={setSort}
-              options={[
-                { value: 'latest', label: 'Latest first' },
-                { value: 'oldest', label: 'Oldest first' },
-                ...(multiGroup ? [{ value: 'group', label: 'By group' }] : []),
-              ]}
+              label="Sort items"
+              size="sm"
+              value={activeTab === 'videos' ? videoSort : albumSort}
+              change={(v) => {
+                if (activeTab === 'videos') {
+                  setVideoSort(v);
+                  setVideoPage(1);
+                } else {
+                  setAlbumSort(v);
+                  setAlbumPage(1);
+                }
+              }}
+              options={(activeTab === 'videos' ? VIDEO_SORTS : ALBUM_SORTS).map(
+                (o) => ({ value: o.value, label: o.label }),
+              )}
             />
           </div>
         </div>
 
         <TabsContent value="albums">
           {activeTab === 'albums' &&
-            (items.length ? (
+            (albums.items.length ? (
               <div className="album-grid">
-                {(pagination.items as Album[]).map((a, idx) => (
-                  <GalleryCard
-                    key={a.id}
-                    id={a.id}
-                    kind="album"
-                    title={a.number === null ? 'Editorial' : issue(a.number)}
-                    subtitle={albumCaption(a.title, model.name) || undefined}
-                    date={dateOf(a)}
-                    badge={multiGroup ? a.group : null}
-                    album={a.id}
-                    index={a.coverIndex || 0}
-                    eager={idx < 10}
-                    chips={[plural(a.count, 'frame')]}
-                    open={() => openAlbum(a)}
-                  />
-                ))}
+                {albums.items.map((album, idx) => {
+                  const caption = albumCaption(album.title, model.name);
+                  const subtitleParts = [
+                    !initialSeries && multiSeries ? album.seriesName : '',
+                    caption,
+                  ].filter(Boolean);
+                  return (
+                    <GalleryCard
+                      key={album.id}
+                      id={album.id}
+                      kind="album"
+                      title={
+                        album.number === null
+                          ? album.title
+                          : issue(album.number)
+                      }
+                      subtitle={subtitleParts.join(' · ') || undefined}
+                      date={dateOf(album)}
+                      badge={album.group}
+                      album={album.id}
+                      index={album.coverIndex || 0}
+                      eager={idx < 8}
+                      liked={album.liked}
+                      marked={album.marked}
+                      chips={[plural(album.count, 'frame')]}
+                      open={() => onOpenAlbum(album)}
+                    />
+                  );
+                })}
               </div>
             ) : (
               <Empty
@@ -181,32 +304,44 @@ export function ModelView({
                 title="No photo sets"
               />
             ))}
+          {activeTab === 'albums' && (
+            <PageBar
+              value={albums}
+              change={(next) => {
+                setAlbumPage(next);
+                onScrollTop();
+              }}
+            />
+          )}
         </TabsContent>
 
         <TabsContent value="videos">
           {activeTab === 'videos' &&
-            (items.length ? (
-              <div className="video-list album-grid">
-                {(pagination.items as Video[]).map((v) => (
+            (videos.items.length ? (
+              <div className="album-grid">
+                {videos.items.map((video) => (
                   <GalleryCard
-                    key={v.id}
-                    id={v.id}
+                    key={video.id}
+                    id={video.id}
                     kind="video"
                     title={
-                      v.number === null
-                        ? albumCaption(v.title, model.name) || v.title
-                        : issue(v.number)
+                      video.number === null ? video.title : issue(video.number)
                     }
                     subtitle={
-                      v.number === null
-                        ? undefined
-                        : albumCaption(v.title, model.name) || undefined
+                      [
+                        !initialSeries && multiSeries ? video.seriesName : '',
+                        albumCaption(video.title, model.name),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || undefined
                     }
-                    date={dateOf(v)}
-                    badge={multiGroup ? v.group : null}
-                    chips={[v.name.split('.').pop()?.toUpperCase() || 'Video']}
+                    date={dateOf(video)}
+                    badge={video.group}
                     video
-                    open={() => openVideo(v)}
+                    liked={video.liked}
+                    marked={video.marked}
+                    chips={[video.name.split('.').pop()?.toUpperCase() || '']}
+                    open={() => onOpenVideo(video)}
                   />
                 ))}
               </div>
@@ -217,10 +352,17 @@ export function ModelView({
                 title="No films"
               />
             ))}
+          {activeTab === 'videos' && (
+            <PageBar
+              value={videos}
+              change={(next) => {
+                setVideoPage(next);
+                onScrollTop();
+              }}
+            />
+          )}
         </TabsContent>
       </Tabs>
-
-      <PageBar value={pagination} change={pagination.change} />
     </div>
   );
 }

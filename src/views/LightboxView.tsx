@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@nocoo/basalt';
 import {
+  Bookmark,
   ChevronLeft,
   ChevronRight,
   Download,
+  ExternalLink,
   GalleryHorizontalEnd,
+  Heart,
   Maximize2,
   Minimize2,
   Pause,
@@ -15,24 +18,31 @@ import {
   ZoomOut,
 } from '@nocoo/basalt/icons';
 import { full, thumb } from '../api/client';
-import type { Album } from '../api/types';
-import { adjacent, lightboxState, lightboxViewModel } from '../viewmodels';
-import { Hint, issue } from '../components/ui';
+import type { LightboxPhoto } from '../api/types';
+import {
+  adjacentIndices,
+  lightboxState,
+  lightboxViewModel,
+} from '../viewmodels';
+import { useCurationItem } from '../components/curation-context';
+import { Hint } from '../components/ui';
 
 const INTERVALS = [2, 3, 5] as const;
 
 export function LightboxView({
-  album,
+  photos,
   index,
   interval,
   playing = false,
   onClose,
+  onOpenAlbum,
 }: {
-  album: Album;
+  photos: LightboxPhoto[];
   index: number;
   interval: number;
   playing?: boolean;
   onClose: () => void;
+  onOpenAlbum?: (albumId: string) => void;
 }) {
   const [vm] = useState(() =>
     lightboxViewModel({ ...lightboxState(interval), film: false }),
@@ -46,24 +56,48 @@ export function LightboxView({
   const touch = useRef<number | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const [idle, setIdle] = useState(false);
-  const current = state.index ?? 0;
-  const currentSrc = full(album.id, current);
+
+  const count = photos.length;
+  const current = Math.min(
+    Math.max(0, state.index ?? 0),
+    Math.max(0, count - 1),
+  );
+  const photo = photos[current];
+  const currentSrc = photo ? full(photo.albumId, photo.idx) : '';
   const isImageReady = loadedSrc === currentSrc;
+
+  const { liked, marked, toggleLike, toggleMark } = useCurationItem(
+    'image',
+    photo?.id || '',
+    photo?.liked ?? false,
+    photo?.marked ?? false,
+  );
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key === 'l' || e.key === 'L') {
+        e.preventDefault();
+        toggleLike();
+        return;
+      }
+      if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        toggleMark();
+        return;
       }
       if (['ArrowRight', 'ArrowLeft', ' ', '+', '=', '-'].includes(e.key)) {
         e.preventDefault();
-        setState(vm.key(e.key, album.images.length));
+        setState(vm.key(e.key, count));
       }
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [vm, album, onClose]);
+  }, [vm, count, onClose, toggleLike, toggleMark]);
 
   useEffect(() => {
     const node = box.current;
@@ -103,16 +137,18 @@ export function LightboxView({
 
   useEffect(() => {
     if (!state.playing) return;
-    const id = setInterval(() => setState(vm.tick(album.images.length)), 100);
+    const id = setInterval(() => setState(vm.tick(count)), 100);
     return () => clearInterval(id);
-  }, [state.playing, state.interval, album, vm]);
+  }, [state.playing, state.interval, count, vm]);
 
   useEffect(() => {
-    for (const i of adjacent(album, current)) {
+    for (const i of adjacentIndices(count, current)) {
+      const target = photos[i];
+      if (!target) continue;
       const image = new Image();
-      image.src = full(album.id, i);
+      image.src = full(target.albumId, target.idx);
     }
-  }, [album, current]);
+  }, [photos, count, current]);
 
   useEffect(() => {
     if (!state.film) return;
@@ -124,6 +160,8 @@ export function LightboxView({
         : 'smooth',
     });
   }, [state.film, current]);
+
+  if (!photo) return null;
 
   const toggleFullscreen = async () => {
     if (document.fullscreenElement) await document.exitFullscreen();
@@ -156,11 +194,7 @@ export function LightboxView({
         onTouchEnd={(e) => {
           if (touch.current !== null && state.zoom === 1)
             setState(
-              vm.swipe(
-                touch.current,
-                e.changedTouches[0].clientX,
-                album.images.length,
-              ),
+              vm.swipe(touch.current, e.changedTouches[0].clientX, count),
             );
           touch.current = null;
         }}
@@ -196,11 +230,11 @@ export function LightboxView({
         >
           {!isImageReady && (
             <img
-              key={`preview:${current}`}
+              key={`preview:${photo.id}`}
               aria-hidden="true"
               alt=""
               draggable={false}
-              src={thumb(album.id, current, 640)}
+              src={thumb(photo.albumId, photo.idx, 640)}
               className="light-preview"
             />
           )}
@@ -210,61 +244,126 @@ export function LightboxView({
             src={currentSrc}
             className={`light-photo ${isImageReady ? 'ready' : ''}`}
             onLoad={() => setLoadedSrc(currentSrc)}
-            alt={album.images[current]}
+            alt={photo.filename}
           />
         </div>
 
-        <button
-          type="button"
-          className="light-nav prev"
-          aria-label="Previous image"
-          onClick={() => setState(vm.move(-1, album.images.length))}
-        >
-          <ChevronLeft size={22} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="light-nav next"
-          aria-label="Next image"
-          onClick={() => setState(vm.move(1, album.images.length))}
-        >
-          <ChevronRight size={22} strokeWidth={1.75} aria-hidden="true" />
-        </button>
+        {count > 1 && (
+          <>
+            <button
+              type="button"
+              className="light-nav prev"
+              aria-label="Previous image"
+              onClick={() => setState(vm.move(-1, count))}
+            >
+              <ChevronLeft size={22} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="light-nav next"
+              aria-label="Next image"
+              onClick={() => setState(vm.move(1, count))}
+            >
+              <ChevronRight size={22} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </>
+        )}
       </div>
 
       <div className="light-hud">
         <div className="light-meta">
-          <span className="light-title">
-            {album.number === null ? 'Editorial' : issue(album.number)}
-          </span>
+          <span className="light-title">{photo.title}</span>
+          {photo.subtitle && (
+            <span className="light-subtitle">{photo.subtitle}</span>
+          )}
           <span className="light-counter">
-            {current + 1} / {album.images.length}
+            {current + 1} / {count}
           </span>
         </div>
 
-        <div className="light-toolbar" role="toolbar" aria-label="Viewer tools">
+        <div className="light-toolbar">
+          <Hint label={liked ? 'Unlike (L)' : 'Like (L)'}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={
+                liked
+                  ? 'light-btn curation-like active'
+                  : 'light-btn curation-like'
+              }
+              aria-label={liked ? 'Unlike image' : 'Like image'}
+              aria-pressed={liked}
+              onClick={toggleLike}
+            >
+              <Heart
+                size={15}
+                strokeWidth={1.6}
+                fill={liked ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+            </Button>
+          </Hint>
+          <Hint label={marked ? 'Remove mark (M)' : 'Mark (M)'}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={
+                marked
+                  ? 'light-btn curation-mark active'
+                  : 'light-btn curation-mark'
+              }
+              aria-label={marked ? 'Unmark image' : 'Mark image'}
+              aria-pressed={marked}
+              onClick={toggleMark}
+            >
+              <Bookmark
+                size={15}
+                strokeWidth={1.6}
+                fill={marked ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+            </Button>
+          </Hint>
+          {onOpenAlbum && (
+            <Hint label="Open album">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="light-btn"
+                aria-label="Open owning album"
+                onClick={() => {
+                  onClose();
+                  onOpenAlbum(photo.albumId);
+                }}
+              >
+                <ExternalLink size={15} strokeWidth={1.5} aria-hidden="true" />
+              </Button>
+            </Hint>
+          )}
+
+          <span className="light-sep" aria-hidden="true" />
+
           <Hint label={state.playing ? 'Pause slideshow' : 'Play slideshow'}>
             <Button
               variant="ghost"
               size="icon-sm"
-              className={`light-btn ${state.playing ? 'active' : ''}`}
+              className={state.playing ? 'light-btn active' : 'light-btn'}
               aria-label={state.playing ? 'Pause' : 'Play'}
               onClick={() => setState(vm.toggle())}
             >
               {state.playing ? (
-                <Pause size={16} strokeWidth={1.75} aria-hidden="true" />
+                <Pause size={15} strokeWidth={1.5} aria-hidden="true" />
               ) : (
-                <Play size={16} strokeWidth={1.75} aria-hidden="true" />
+                <Play size={15} strokeWidth={1.5} aria-hidden="true" />
               )}
             </Button>
           </Hint>
-
-          <Hint label="Slideshow interval">
+          <Hint label={`Slide interval (${state.interval}s)`}>
             <Button
               variant="ghost"
               size="sm"
-              className="light-btn light-pill-text"
-              aria-label={`Slideshow interval ${state.interval} seconds`}
+              className="light-btn light-pill-text desktop-only"
+              aria-label={`Slide interval ${state.interval} seconds`}
               onClick={cycleInterval}
             >
               {state.interval}s
@@ -279,92 +378,94 @@ export function LightboxView({
               size="icon-sm"
               className="light-btn desktop-only"
               aria-label="Zoom out"
+              disabled={state.zoom <= 1}
               onClick={() => setState(vm.zoom(-0.25))}
             >
-              <ZoomOut size={16} strokeWidth={1.75} aria-hidden="true" />
+              <ZoomOut size={15} strokeWidth={1.5} aria-hidden="true" />
             </Button>
           </Hint>
-
           <Hint label="Reset zoom">
             <Button
               variant="ghost"
               size="sm"
               className="light-btn light-pill-text desktop-only"
-              aria-label="Fit to screen"
+              aria-label={`Zoom ${zoomPercent} percent`}
+              disabled={state.zoom === 1}
               onClick={() => setState(vm.fit())}
             >
-              {zoomPercent === 100 ? (
-                <RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
+              {state.zoom > 1 ? (
                 `${zoomPercent}%`
+              ) : (
+                <RotateCcw size={13} strokeWidth={1.5} aria-hidden="true" />
               )}
             </Button>
           </Hint>
-
           <Hint label="Zoom in">
             <Button
               variant="ghost"
               size="icon-sm"
               className="light-btn desktop-only"
               aria-label="Zoom in"
+              disabled={state.zoom >= 4}
               onClick={() => setState(vm.zoom(0.25))}
             >
-              <ZoomIn size={16} strokeWidth={1.75} aria-hidden="true" />
+              <ZoomIn size={15} strokeWidth={1.5} aria-hidden="true" />
             </Button>
           </Hint>
 
-          <span className="light-sep" aria-hidden="true" />
+          <span className="light-sep desktop-only" aria-hidden="true" />
 
           <Hint label={state.film ? 'Hide filmstrip' : 'Show filmstrip'}>
             <Button
               variant="ghost"
               size="icon-sm"
-              className={`light-btn ${state.film ? 'active' : ''}`}
+              className={state.film ? 'light-btn active' : 'light-btn'}
               aria-label={state.film ? 'Hide filmstrip' : 'Show filmstrip'}
               aria-pressed={state.film}
               onClick={() => setState(vm.film())}
             >
               <GalleryHorizontalEnd
-                size={16}
-                strokeWidth={1.75}
+                size={15}
+                strokeWidth={1.5}
                 aria-hidden="true"
               />
             </Button>
           </Hint>
-
-          <Hint label="Download original">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="light-btn"
-              aria-label="Download original"
-              asChild
-            >
-              <a href={`${currentSrc}?download=1`} download>
-                <Download size={16} strokeWidth={1.75} aria-hidden="true" />
-              </a>
-            </Button>
-          </Hint>
-
           <Hint label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
             <Button
               variant="ghost"
               size="icon-sm"
               className="light-btn desktop-only"
-              aria-label="Fullscreen"
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
               onClick={() => void toggleFullscreen()}
             >
               {isFullscreen ? (
-                <Minimize2 size={16} strokeWidth={1.75} aria-hidden="true" />
+                <Minimize2 size={15} strokeWidth={1.5} aria-hidden="true" />
               ) : (
-                <Maximize2 size={16} strokeWidth={1.75} aria-hidden="true" />
+                <Maximize2 size={15} strokeWidth={1.5} aria-hidden="true" />
               )}
+            </Button>
+          </Hint>
+          <Hint label="Download original">
+            <Button
+              asChild
+              variant="ghost"
+              size="icon-sm"
+              className="light-btn"
+            >
+              <a
+                href={`${currentSrc}?download=1`}
+                download
+                aria-label="Download original"
+              >
+                <Download size={15} strokeWidth={1.5} aria-hidden="true" />
+              </a>
             </Button>
           </Hint>
 
           <span className="light-sep" aria-hidden="true" />
 
-          <Hint label="Close (Esc)">
+          <Hint label="Close viewer">
             <Button
               variant="ghost"
               size="icon-sm"
@@ -372,46 +473,38 @@ export function LightboxView({
               aria-label="Close"
               onClick={onClose}
             >
-              <X size={17} strokeWidth={1.75} aria-hidden="true" />
+              <X size={16} strokeWidth={1.75} aria-hidden="true" />
             </Button>
           </Hint>
         </div>
+
+        {state.playing && (
+          <div className="light-progress" aria-hidden="true">
+            <div style={{ width: `${state.progress}%` }} />
+          </div>
+        )}
       </div>
 
       {state.film && (
         <div className="filmstrip-dock">
           <div className="filmstrip">
-            {album.images.map((name, i) => (
+            {photos.map((item, i) => (
               <button
-                key={name}
+                key={item.id}
                 type="button"
+                aria-label={`Image ${i + 1}`}
+                aria-current={i === current}
                 className={i === current ? 'film-thumb selected' : 'film-thumb'}
-                aria-label={`Show image ${i + 1}`}
-                aria-current={i === current ? 'true' : undefined}
                 onClick={() => setState(vm.open(i, state.playing))}
               >
                 <img
                   loading="lazy"
-                  decoding="async"
-                  src={thumb(album.id, i, 120)}
+                  src={thumb(item.albumId, item.idx, 160)}
                   alt=""
                 />
               </button>
             ))}
           </div>
-        </div>
-      )}
-
-      {state.playing && (
-        <div
-          className="light-progress"
-          role="progressbar"
-          aria-label="Slideshow progress"
-          aria-valuenow={Math.round(state.progress)}
-          aria-valuemin={0}
-          aria-valuemax={100}
-        >
-          <span style={{ width: `${Math.min(100, state.progress)}%` }} />
         </div>
       )}
     </div>

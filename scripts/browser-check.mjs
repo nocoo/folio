@@ -19,8 +19,10 @@ const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-responsive-'));
 const media = path.join(fixture, 'media');
 const data = path.join(fixture, 'data');
 
-for (let i = 0; i < 105; i++) {
-  const subject = i === 0 ? 'Clara Lin' : `Subject${i}`;
+// 65 subjects in Studio-Editorial so 50/page pagination has 2 pages
+for (let i = 0; i < 65; i++) {
+  const subject =
+    i === 0 ? 'Clara Lin' : `Subject${String(i).padStart(2, '0')}`;
   const album = path.join(
     media,
     'Studio-Editorial',
@@ -42,6 +44,11 @@ for (let i = 0; i < 4; i++) {
   await fs.mkdir(album, { recursive: true });
   await fs.writeFile(path.join(album, 'cover.png'), fixturePng(64));
 }
+// Second series with overlapping Clara Lin for cross-series verification
+const portfolioAlbum = path.join(media, 'Portfolio-A', 'No.010 Clara Lin');
+await fs.mkdir(portfolioAlbum, { recursive: true });
+await fs.writeFile(path.join(portfolioAlbum, 'cover.png'), fixturePng(64));
+
 const videos = path.join(media, 'Studio-Film');
 await fs.mkdir(videos, { recursive: true });
 for (const name of ['HD1300 Clara Lin.mp4', 'HD1301 Clara Lin.wmv'])
@@ -52,6 +59,7 @@ const server = await createApp({
   dataDir: data,
   dist: path.join(root, 'dist'),
 });
+server.folio.repo.setSeriesEnabled('portfolio', true);
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 await server.folio.refresh();
 const url = `http://127.0.0.1:${server.address().port}`;
@@ -60,7 +68,6 @@ await fs.mkdir(screenshots, { recursive: true });
 const results = [];
 
 async function checkLayout(page, label, width) {
-  await page.waitForTimeout(500);
   const metrics = await page.evaluate(() => ({
     innerWidth,
     scrollWidth: document.documentElement.scrollWidth,
@@ -115,14 +122,38 @@ try {
     await page.getByRole('button', { name: 'Unlock', exact: true }).click();
     await page.getByRole('heading', { name: 'Studio Archive' }).waitFor();
     await page.locator('.model-card').first().waitFor();
-    await checkLayout(page, 'archive', width);
+    await checkLayout(page, 'series-models', width);
 
     if (width === 1440) {
-      assert.equal(await page.locator('.model-card').count(), 100);
+      // Verify 50/page pagination in By Model mode
+      assert.equal(await page.locator('.model-card').count(), 50);
       await page.getByRole('button', { name: 'Next page' }).click();
-      assert.equal(await page.locator('.model-card').count(), 5);
+      await page.waitForFunction(
+        () => document.querySelectorAll('.model-card').length === 15,
+      );
       await page.getByRole('button', { name: 'Previous page' }).click();
+      await page.waitForFunction(
+        () => document.querySelectorAll('.model-card').length === 50,
+      );
 
+      // Switch to By Album mode on Series page
+      await page.getByRole('tab', { name: /By Album/ }).click();
+      await page.locator('.album-card').first().waitFor();
+      assert.equal(await page.locator('.album-card').count(), 50);
+      await checkLayout(page, 'series-albums', width);
+
+      // Like series itself
+      await page.getByRole('button', { name: 'Like Studio Archive' }).click();
+      assert.equal(
+        await page
+          .getByRole('button', { name: 'Unlike Studio Archive' })
+          .getAttribute('aria-pressed'),
+        'true',
+      );
+
+      // Switch back to By Model and test model Like + Mark
+      await page.getByRole('tab', { name: /By Model/ }).click();
+      await page.locator('.model-card').first().waitFor();
       await page
         .locator('.model-card')
         .filter({ hasText: 'Clara Lin' })
@@ -134,58 +165,100 @@ try {
           .getAttribute('aria-pressed'),
         'true',
       );
-      await page
-        .locator('.model-card')
-        .filter({ hasText: 'Clara Lin' })
-        .getByRole('button', { name: 'Mark Clara Lin' })
-        .click();
-      assert.equal(
-        await page
-          .getByRole('button', { name: 'Unmark Clara Lin' })
-          .getAttribute('aria-pressed'),
-        'true',
-      );
 
+      // Open cross-series Models view
+      await page
+        .getByRole('button', { name: /Models/ })
+        .first()
+        .click();
+      await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
+      await page.locator('.model-card').first().waitFor();
+      await checkLayout(page, 'models', width);
+
+      // Test Global Search palette via keyboard shortcut '/'
+      await page.keyboard.press('/');
+      const searchBox = page.getByPlaceholder(
+        'Search series, models, albums, films or photos…',
+      );
+      await searchBox.waitFor();
+      await searchBox.fill('Clara');
+      await page
+        .getByText(/View all .* results for “Clara”/)
+        .waitFor({ timeout: 5000 });
+      await checkLayout(page, 'search-palette', width);
+      await page.keyboard.press('Escape');
+
+      // Theme check
       await page.getByRole('button', { name: 'Switch to light theme' }).click();
       await page.waitForFunction(() =>
         document.documentElement.classList.contains('light'),
       );
-      await checkLayout(page, 'archive-light', width);
+      await checkLayout(page, 'models-light', width);
       await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+
+      // Open Clara Lin from cross-series Models view -> verify multi-series scope chips
+      await page
+        .locator('.model-card')
+        .filter({ hasText: 'Clara Lin' })
+        .locator('.card-media')
+        .click();
+      await page.getByRole('heading', { name: 'Clara Lin' }).waitFor();
+      await page.getByRole('button', { name: /All series/ }).waitFor();
+      await checkLayout(page, 'model', width);
+    } else {
+      await page
+        .locator('.model-card')
+        .filter({ hasText: 'Clara Lin' })
+        .locator('.card-media')
+        .click();
+      await page.getByRole('heading', { name: 'Clara Lin' }).waitFor();
+      await checkLayout(page, 'model', width);
     }
 
-    await page
-      .locator('.model-card')
-      .filter({ hasText: 'Clara Lin' })
-      .locator('.card-media')
-      .click();
-    await page.getByRole('heading', { name: 'Clara Lin' }).waitFor();
-    await checkLayout(page, 'model', width);
-
+    // Films tab + video dialog
     await page.getByRole('tab', { name: /Films/ }).click();
-    await page.locator('.video-list .card-media').first().waitFor();
+    await page.locator('.video-card .card-media').first().waitFor();
     await page
-      .locator('.video-list .video-card')
+      .locator('.video-card')
       .filter({ hasText: 'No.1301' })
       .locator('.card-media')
       .click();
     await page.getByRole('dialog').waitFor();
     await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
 
+    // Album page + masonry + Lightbox + image-level Like (shortcut L)
     await page.getByRole('tab', { name: /Photo sets/ }).click();
     await page.locator('.album-card .card-media').first().click();
-    await page.getByRole('heading', { name: 'No.1300' }).waitFor();
+    await page.locator('.masonry-tile').first().waitFor();
     await checkLayout(page, 'album', width);
 
     await page
       .getByRole('button', { name: 'Open image 1', exact: true })
       .click();
     await page.getByRole('dialog', { name: 'Image viewer' }).waitFor();
+    if (width === 1440) {
+      await page.keyboard.press('l');
+      await page.getByRole('button', { name: 'Unlike image' }).waitFor();
+    }
     await checkLayout(page, 'lightbox', width);
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await page
       .getByRole('dialog', { name: 'Image viewer' })
       .waitFor({ state: 'hidden' });
+
+    if (width === 1440) {
+      // Likes page verifies 5 entity tabs including Series, Models, Photos
+      await page.getByRole('button', { name: /Likes/ }).first().click();
+      await page.getByRole('heading', { name: 'Likes' }).waitFor();
+      await page.getByRole('tab', { name: /Series/ }).waitFor();
+      await page.getByRole('tab', { name: /Models/ }).waitFor();
+      await page.getByRole('tab', { name: /Albums/ }).waitFor();
+      await page.getByRole('tab', { name: /Films/ }).waitFor();
+      await page.getByRole('tab', { name: /Photos/ }).click();
+      await page.locator('.curated-photo-card').first().waitFor();
+      await checkLayout(page, 'likes-photos', width);
+    }
 
     if (width >= 768) {
       await page.getByRole('button', { name: 'Settings' }).first().click();

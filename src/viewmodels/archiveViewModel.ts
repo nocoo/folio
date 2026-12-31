@@ -1,15 +1,106 @@
 import type { Client } from '../api/client';
-import type { Index, Model, Series } from '../api/types';
+import type { Series, SeriesPayload } from '../api/types';
+import { emptyCurationSummary } from './curationViewModel';
 
 export const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
-export const emptyIndex = (): Index => ({
-  scannedAt: null,
-  duration: 0,
-  series: {},
-  models: [],
-  ready: false,
+export type SortOption = {
+  value: string;
+  label: string;
+  sort: string;
+  order: 'asc' | 'desc';
+};
+
+export const SERIES_MODEL_SORTS: readonly SortOption[] = [
+  { value: 'albums:desc', label: 'Most sets', sort: 'albums', order: 'desc' },
+  { value: 'albums:asc', label: 'Fewest sets', sort: 'albums', order: 'asc' },
+  {
+    value: 'latest:desc',
+    label: 'Latest issue',
+    sort: 'latest',
+    order: 'desc',
+  },
+  { value: 'first:asc', label: 'Oldest issue', sort: 'first', order: 'asc' },
+  { value: 'images:desc', label: 'Most frames', sort: 'images', order: 'desc' },
+  { value: 'videos:desc', label: 'Most films', sort: 'videos', order: 'desc' },
+  { value: 'name:asc', label: 'Name A–Z', sort: 'name', order: 'asc' },
+  { value: 'name:desc', label: 'Name Z–A', sort: 'name', order: 'desc' },
+];
+
+export const GLOBAL_MODEL_SORTS: readonly SortOption[] = [
+  { value: 'albums:desc', label: 'Most sets', sort: 'albums', order: 'desc' },
+  { value: 'series:desc', label: 'Most series', sort: 'series', order: 'desc' },
+  { value: 'images:desc', label: 'Most frames', sort: 'images', order: 'desc' },
+  { value: 'videos:desc', label: 'Most films', sort: 'videos', order: 'desc' },
+  {
+    value: 'latest:desc',
+    label: 'Latest issue',
+    sort: 'latest',
+    order: 'desc',
+  },
+  { value: 'first:asc', label: 'Oldest issue', sort: 'first', order: 'asc' },
+  { value: 'name:asc', label: 'Name A–Z', sort: 'name', order: 'asc' },
+  { value: 'name:desc', label: 'Name Z–A', sort: 'name', order: 'desc' },
+];
+
+export const ALBUM_SORTS: readonly SortOption[] = [
+  {
+    value: 'latest:desc',
+    label: 'Latest issue',
+    sort: 'latest',
+    order: 'desc',
+  },
+  { value: 'oldest:asc', label: 'Oldest issue', sort: 'oldest', order: 'asc' },
+  { value: 'name:asc', label: 'Title A–Z', sort: 'name', order: 'asc' },
+  { value: 'name:desc', label: 'Title Z–A', sort: 'name', order: 'desc' },
+  { value: 'model:asc', label: 'Subject A–Z', sort: 'model', order: 'asc' },
+  { value: 'model:desc', label: 'Subject Z–A', sort: 'model', order: 'desc' },
+  { value: 'count:desc', label: 'Most frames', sort: 'count', order: 'desc' },
+  { value: 'count:asc', label: 'Fewest frames', sort: 'count', order: 'asc' },
+  { value: 'date:desc', label: 'Newest date', sort: 'date', order: 'desc' },
+];
+
+export const VIDEO_SORTS: readonly SortOption[] = [
+  {
+    value: 'latest:desc',
+    label: 'Latest issue',
+    sort: 'latest',
+    order: 'desc',
+  },
+  { value: 'oldest:asc', label: 'Oldest issue', sort: 'oldest', order: 'asc' },
+  { value: 'name:asc', label: 'Title A–Z', sort: 'name', order: 'asc' },
+  { value: 'name:desc', label: 'Title Z–A', sort: 'name', order: 'desc' },
+  { value: 'model:asc', label: 'Subject A–Z', sort: 'model', order: 'asc' },
+];
+
+export function parseSortValue(
+  value: string,
+  fallback: { sort: string; order: 'asc' | 'desc' } = {
+    sort: 'albums',
+    order: 'desc',
+  },
+): { sort: string; order: 'asc' | 'desc' } {
+  const [sort, order] = String(value || '').split(':');
+  if (!sort) return fallback;
+  return {
+    sort,
+    order: order === 'asc' || order === 'desc' ? order : fallback.order,
+  };
+}
+
+export const emptyArchive = (): SeriesPayload => ({
+  series: [],
+  stats: {
+    series: 0,
+    models: 0,
+    albums: 0,
+    videos: 0,
+    images: 0,
+    curations: emptyCurationSummary(),
+    lastScan: null,
+  },
   scanning: false,
+  ready: false,
 });
 
 export function seriesGroups(series?: Series): string[] {
@@ -24,64 +115,9 @@ export function seriesGroups(series?: Series): string[] {
   return [...seen];
 }
 
-export function archiveState(
-  index: Index,
-  series: string,
-  search: string,
-  dimension: string,
-  letter: string,
-  sort: string,
-  favoriteIds?: readonly string[],
-) {
-  const issue = search
-    .trim()
-    .replace(/^no\.?\s*/i, '')
-    .replace(/^#/, '');
-  const active = index.series[series];
-  const freeGroups = new Set(
-    (active?.sources || [])
-      .filter((s) => s.kind === 'free')
-      .map((s) => s.group),
-  );
-  const favSet = favoriteIds ? new Set(favoriteIds) : null;
-  const includeFree =
-    dimension === 'free' || freeGroups.has(dimension) || !!favSet;
-  const models = index.models.filter(
-    (m) =>
-      m.series === series &&
-      (includeFree || !m.free) &&
-      (!favSet || favSet.has(m.id)),
-  );
-  const filtered = models
-    .filter(
-      (m) =>
-        (!search ||
-          m.name.toLowerCase().includes(search.toLowerCase()) ||
-          String(m.latest ?? '').includes(issue) ||
-          String(m.first ?? '').includes(issue) ||
-          m.issues?.some((n) => String(n).includes(issue))) &&
-        (!letter || m.name[0]?.toUpperCase() === letter) &&
-        (dimension === 'all' ||
-          (dimension === 'photo' && m.albums.length > 0) ||
-          (dimension === 'video' && m.videos.length > 0) ||
-          (dimension === 'free' && !!m.free) ||
-          m.groups.includes(dimension)),
-    )
-    .sort((a, b) =>
-      sort === 'name'
-        ? a.name.localeCompare(b.name)
-        : sort === 'latest'
-          ? (b.latest ?? -1) - (a.latest ?? -1)
-          : sort === 'images'
-            ? b.images - a.images
-            : b.albums.length - a.albums.length,
-    );
-  return { active, models, filtered };
-}
-
 export function archiveViewModel(
   client: Client,
-  update: (data: Index) => void,
+  update: (data: SeriesPayload) => void,
   interval = 1200,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -97,7 +133,7 @@ export function archiveViewModel(
     if (running) return;
     running = true;
     try {
-      const data = await client.index();
+      const data = await client.series();
       update(data);
       if (data.scanning) schedule();
     } finally {
@@ -106,8 +142,8 @@ export function archiveViewModel(
   };
   return {
     refresh,
-    scan: async () => {
-      const data = await client.scan();
+    scan: async (seriesId?: string) => {
+      const data = await client.scan(seriesId);
       update(data);
       if (data.scanning) schedule();
       return data;
@@ -118,9 +154,3 @@ export function archiveViewModel(
     },
   };
 }
-
-export const modelSummary = (model: Model) => ({
-  albums: model.albums.length,
-  videos: model.videos.length,
-  images: model.images,
-});

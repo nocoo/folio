@@ -3,21 +3,18 @@ import { Button } from '@nocoo/basalt';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Image as ImageIcon, Play } from '@nocoo/basalt/icons';
 import { thumb } from '../api/client';
-import type { Album } from '../api/types';
+import type { AlbumDetail, AlbumImage } from '../api/types';
 import { albumCaption, computeMasonryAspect, plural } from '../viewmodels';
 import { MasonryGrid } from '../components/MasonryGrid';
+import { useCurationItem } from '../components/curation-context';
 import { Choice, CurationActions, issue } from '../components/ui';
 
 function MasonryPhotoTile({
-  albumId,
-  index,
-  name,
+  image,
   eager,
   onOpen,
 }: {
-  albumId: string;
-  index: number;
-  name: string;
+  image: AlbumImage;
   eager: boolean;
   onOpen: () => void;
 }) {
@@ -28,7 +25,13 @@ function MasonryPhotoTile({
   );
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  const src = thumb(albumId, index, 640);
+  const { liked, marked } = useCurationItem(
+    'image',
+    image.id,
+    image.liked,
+    image.marked,
+  );
+  const src = thumb(image.albumId, image.idx, 640);
 
   useEffect(() => {
     if (visible) return;
@@ -64,7 +67,7 @@ function MasonryPhotoTile({
         type="button"
         className="photo-tile-btn"
         onClick={onOpen}
-        aria-label={`Open image ${index + 1}`}
+        aria-label={`Open image ${image.idx + 1}`}
       >
         {!loaded && !failed && (
           <div className="cover-placeholder" aria-hidden="true" />
@@ -81,82 +84,122 @@ function MasonryPhotoTile({
               src={src}
               loading={eager ? 'eager' : 'lazy'}
               decoding="async"
+              alt={image.filename}
               onLoad={() => setLoaded(true)}
               onError={() => setFailed(true)}
-              alt={name}
             />
           )
         )}
       </button>
+      <div
+        className={
+          liked || marked
+            ? 'photo-curation-overlay pinned'
+            : 'photo-curation-overlay'
+        }
+      >
+        <CurationActions
+          kind="image"
+          id={image.id}
+          title={image.filename}
+          liked={image.liked}
+          marked={image.marked}
+          stopPropagation
+        />
+      </div>
     </div>
   );
 }
 
 export function AlbumView({
   album,
-  subject,
-  grid,
-  setGrid,
-  open,
+  columns,
+  setColumns,
+  openLight,
+  startSlide,
 }: {
-  album: Album;
-  subject?: string;
-  grid: number;
-  setGrid: (v: number) => void;
-  open: (i: number, playing?: boolean) => void;
+  album: AlbumDetail;
+  columns: number;
+  setColumns: (v: number) => void;
+  openLight: (index: number) => void;
+  startSlide: () => void;
 }) {
-  const getKey = useCallback(
-    (name: string, index: number) => `${album.id}:${index}:${name}`,
-    [album.id],
-  );
+  const title = album.number === null ? album.title : issue(album.number);
+  const caption = albumCaption(album.title, album.modelName || '');
 
   const getHeight = useCallback(
-    (_name: string, index: number, colWidth: number) => {
-      const dims = album.dimensions?.[index];
-      const ratio = computeMasonryAspect(dims?.[0], dims?.[1], 3 / 4);
-      return Math.round(colWidth / ratio);
+    (img: AlbumImage, idx: number, colWidth: number) => {
+      const dims = album.dimensions?.[idx];
+      const aspect = computeMasonryAspect(
+        img.width ?? dims?.[0],
+        img.height ?? dims?.[1],
+      );
+      return Math.max(80, Math.round(colWidth / aspect));
     },
     [album.dimensions],
   );
 
-  const title = album.number === null ? 'Editorial' : issue(album.number);
-  const description = [
-    albumCaption(album.title, subject || ''),
-    album.group,
-    plural(album.count, 'frame'),
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const renderTile = useCallback(
+    (image: AlbumImage, idx: number) => (
+      <MasonryPhotoTile
+        image={image}
+        eager={idx < 12}
+        onOpen={() => openLight(idx)}
+      />
+    ),
+    [openLight],
+  );
 
   return (
     <div className="page-stack view-enter">
       <PageHeader
         title={title}
-        description={description}
+        description={
+          <span className="stats-strip">
+            {[
+              album.modelName,
+              album.seriesName,
+              album.group,
+              caption,
+              album.date,
+              plural(album.images.length, 'frame'),
+            ]
+              .filter(Boolean)
+              .map((part, i) => (
+                <span key={`${part}-${i}`}>
+                  {i > 0 && <i aria-hidden="true">·</i>}
+                  {part}
+                </span>
+              ))}
+          </span>
+        }
         actions={
-          <div className="album-actions">
+          <div className="toolbar-controls">
             <CurationActions
               kind="album"
               id={album.id}
               title={title}
+              liked={album.liked}
+              marked={album.marked}
               variant="outline"
             />
             <Choice
-              label="Grid"
+              label="Columns"
               size="sm"
-              className="grid-select"
-              value={String(grid)}
-              change={(value) => setGrid(Number(value))}
+              className="density-select"
+              value={String(columns)}
+              change={(value) => setColumns(Number(value))}
               options={[2, 3, 4, 5, 6].map((n) => ({
                 value: String(n),
                 label: `${n} cols`,
               }))}
             />
             <Button
+              variant="secondary"
               size="sm"
-              className="nowrap-btn"
-              icon={<Play size={15} strokeWidth={1.5} aria-hidden="true" />}
-              onClick={() => open(0, true)}
+              icon={<Play size={14} strokeWidth={1.5} aria-hidden="true" />}
+              disabled={!album.images.length}
+              onClick={startSlide}
             >
               Slideshow
             </Button>
@@ -165,22 +208,12 @@ export function AlbumView({
       />
 
       <MasonryGrid
-        className="photo-grid"
         items={album.images}
-        columns={grid}
+        columns={columns}
         gapPx={12}
-        minCardWidth={160}
-        getKey={getKey}
+        getKey={(img) => img.id}
         getHeight={getHeight}
-        renderItem={(name, i) => (
-          <MasonryPhotoTile
-            albumId={album.id}
-            index={i}
-            name={name}
-            eager={i < 8}
-            onOpen={() => open(i)}
-          />
-        )}
+        renderItem={renderTile}
       />
     </div>
   );

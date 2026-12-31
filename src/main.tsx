@@ -18,6 +18,7 @@ import {
   SidebarItem,
   SidebarNav,
   SidebarProvider,
+  SidebarSearch,
   SidebarToggle,
   SidebarUser,
   ThemeProvider,
@@ -43,7 +44,9 @@ import {
   Camera,
   Heart,
   RefreshCw,
+  Search,
   Settings as SettingsIcon,
+  Users,
 } from '@nocoo/basalt/icons';
 import { AccentProvider } from '@nocoo/basalt/providers/accent';
 import '@nocoo/basalt/fonts.css';
@@ -51,42 +54,59 @@ import '@nocoo/basalt/styles/standalone';
 import './style.css';
 import { ApiError, createClient } from './api/client';
 import type {
-  Album,
+  AlbumDetail,
+  AlbumSummary,
   AuthUser,
-  Index,
+  ImageItem,
+  LightboxPhoto,
   Model,
+  ModelDetailResponse,
+  SeriesPayload,
   Settings,
   Video,
 } from './api/types';
 import {
   type Route,
   albumColumns,
+  albumToLightboxPhotos,
   albumViewModel,
   archiveViewModel,
   authViewModel,
-  countBucket,
-  emptyIndex,
+  curationViewModel,
+  emptyArchive,
   formatRoute,
-  modelDetailViewModel,
+  imagesToLightboxPhotos,
+  isGlobalSearchShortcut,
   parseRoute,
   settingsViewModel,
-  useCurationStore,
 } from './viewmodels';
-import { AlbumSkeleton, Loading, ModelSkeleton, issue } from './components/ui';
+import {
+  CurationProvider,
+  useCurationSummary,
+} from './components/curation-context';
+import { GlobalSearch } from './components/GlobalSearch';
+import {
+  AlbumSkeleton,
+  CurationActions,
+  Loading,
+  issue,
+} from './components/ui';
 import { VideoPlayer } from './components/video-player';
 import { PinView } from './views/PinView';
 import { ArchiveView } from './views/ArchiveView';
+import { ModelsView } from './views/ModelsView';
 import { CurationView } from './views/CurationView';
 import { ModelView } from './views/ModelView';
 import { AlbumView } from './views/AlbumView';
 import { LightboxView } from './views/LightboxView';
+import { SearchView } from './views/SearchView';
 import { SettingsView } from './views/SettingsView';
 
 const client = createClient();
 const auth = authViewModel(client);
-const detail = modelDetailViewModel(client);
 const albums = albumViewModel(client);
 const preferences = settingsViewModel(client);
+const curationController = curationViewModel(client);
 
 function userInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -148,20 +168,41 @@ function ScrollTopFab({
   );
 }
 
+type LightboxSession = {
+  photos: LightboxPhoto[];
+  index: number;
+  playing: boolean;
+  allowOpenAlbum?: boolean;
+};
+
 function App() {
   const isMobile = useIsMobile();
   const [locked, setLocked] = useState<boolean | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [data, setData] = useState<Index>(emptyIndex);
+  const [archiveData, setArchiveData] = useState<SeriesPayload>(emptyArchive);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [route, setRoute] = useState<Route>(() =>
     parseRoute(window.location.hash),
   );
-  const [loadingRoute, setLoadingRoute] = useState(false);
+  const [loadingAlbum, setLoadingAlbum] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const mobileTriggerRef = useRef<HTMLButtonElement>(null);
   const islandFrameRef = useRef<HTMLDivElement>(null);
+
+  const [loadedModel, setLoadedModel] = useState<ModelDetailResponse | null>(
+    null,
+  );
+  const [album, setAlbum] = useState<AlbumDetail | null>(null);
+  const [video, setVideo] = useState<Video | null>(null);
+  const [lightbox, setLightbox] = useState<LightboxSession | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [grid, setGrid] = useState(albumColumns(4, window.innerWidth));
+  const [fallback, setFallback] = useState(false);
+
+  const curationSummary = useCurationSummary();
+
   const scrollIslandTop = useCallback(
     (behavior: ScrollBehavior = 'instant') => {
       islandFrameRef.current
@@ -170,28 +211,14 @@ function App() {
     },
     [],
   );
-  const [series, setSeries] = useState('studio');
-  const [search, setSearch] = useState('');
-  const [dimension, setDimension] = useState('all');
-  const [letter, setLetter] = useState('');
-  const [sort, setSort] = useState('albums');
-  const [model, setModel] = useState<Model | null>(null);
-  const [album, setAlbum] = useState<Album | null>(null);
-  const [video, setVideo] = useState<Video | null>(null);
-  const [light, setLight] = useState<number | null>(null);
-  const [slidePlaying, setSlidePlaying] = useState(false);
-  const [tab, setTab] = useState('albums');
-  const [scanning, setScanning] = useState(false);
-  const [grid, setGrid] = useState(albumColumns(4, window.innerWidth));
-  const [group, setGroup] = useState('all');
-  const [detailSort, setDetailSort] = useState('latest');
-  const [fallback, setFallback] = useState(false);
-  const curation = useCurationStore();
 
   const [archive] = useState(() =>
     archiveViewModel(client, (value) => {
-      setData(value);
+      setArchiveData(value);
       setScanning(!!value.scanning);
+      if (value.stats?.curations) {
+        curationController.setSummary(value.stats.curations);
+      }
     }),
   );
 
@@ -218,6 +245,19 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (locked !== false) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (lightbox || video) return;
+      if (isGlobalSearchShortcut(e)) {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [locked, lightbox, video]);
+
+  useEffect(() => {
     void auth
       .status()
       .then((s) => {
@@ -230,6 +270,7 @@ function App() {
   useEffect(() => {
     if (locked === false) {
       void archive.refresh().catch(handleError);
+      void curationController.loadSummary().catch(handleError);
       void preferences
         .load()
         .then((s) => {
@@ -249,49 +290,54 @@ function App() {
   }, [settings?.gridColumns]);
 
   useEffect(() => {
-    if (!data.series[series]) {
-      const active = Object.values(data.series).find((s) => s.enabled);
-      if (active) setSeries(active.id);
-    }
-  }, [data, series]);
-
-  useEffect(() => {
     if (locked !== false) return;
-    if (route.page === 'model') {
-      if (model?.id === route.id) return;
-      setLoadingRoute(true);
-      void detail
-        .load(route.id)
-        .then((value) => {
-          setModel(value);
-          setAlbum(null);
-          setTab('albums');
-          setGroup('all');
-        })
-        .catch((e) => {
-          navigate({ page: 'list' });
-          handleError(e);
-        })
-        .finally(() => setLoadingRoute(false));
-    } else if (route.page === 'album') {
-      if (album?.id === route.id) return;
-      setLoadingRoute(true);
-      void albums
-        .load(route.id)
-        .then((value) => setAlbum(value))
-        .catch((e) => {
-          navigate(model ? { page: 'model', id: model.id } : { page: 'list' });
-          handleError(e);
-        })
-        .finally(() => setLoadingRoute(false));
+    if (route.page !== 'album') return;
+    if (album?.id === route.id) {
+      if (route.photo !== undefined) {
+        setLightbox({
+          photos: albumToLightboxPhotos(album),
+          index: route.photo,
+          playing: false,
+        });
+      }
+      return;
     }
-  }, [locked, route, model, album, navigate, handleError]);
+    let cancelled = false;
+    setLoadingAlbum(true);
+    void albums
+      .load(route.id)
+      .then((value) => {
+        if (cancelled) return;
+        setAlbum(value);
+        if (route.photo !== undefined) {
+          setLightbox({
+            photos: albumToLightboxPhotos(value),
+            index: route.photo,
+            playing: false,
+          });
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        navigate({ page: 'models' });
+        handleError(e);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingAlbum(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [locked, route, album, navigate, handleError]);
 
   const scan = () => {
     setScanning(true);
     void archive
       .scan()
-      .then(() => toast.success('Index updated'))
+      .then(() => {
+        curationController.clearOverrides();
+        toast.success('Index updated');
+      })
       .catch(handleError)
       .finally(() => setScanning(false));
   };
@@ -301,9 +347,10 @@ function App() {
       .lock()
       .then(() => {
         setLocked(true);
-        setLight(null);
+        setLightbox(null);
         setVideo(null);
-        navigate({ page: 'list' });
+        setSearchOpen(false);
+        navigate({ page: 'series', id: '', view: 'models' });
       })
       .catch(handleError);
   };
@@ -320,16 +367,34 @@ function App() {
       .catch(handleError);
   };
 
-  const openModel = (m: Model) => {
-    setModel(null);
-    setAlbum(null);
-    navigate({ page: 'model', id: m.id });
-  };
+  const openModel = useCallback(
+    (m: Model, seriesScope?: string) => {
+      navigate({
+        page: 'model',
+        id: m.id,
+        ...(seriesScope ? { series: seriesScope } : {}),
+      });
+    },
+    [navigate],
+  );
 
-  const openAlbum = (a: Album) => {
-    setAlbum(null);
-    navigate({ page: 'album', id: a.id });
-  };
+  const openAlbum = useCallback(
+    (a: AlbumSummary | string) => {
+      const id = typeof a === 'string' ? a : a.id;
+      setAlbum(null);
+      navigate({ page: 'album', id });
+    },
+    [navigate],
+  );
+
+  const openImageList = useCallback((img: ImageItem, list: ImageItem[]) => {
+    const photos = imagesToLightboxPhotos(list);
+    const idx = Math.max(
+      0,
+      list.findIndex((item) => item.id === img.id),
+    );
+    setLightbox({ photos, index: idx, playing: false, allowOpenAlbum: true });
+  }, []);
 
   if (locked === null) {
     return (
@@ -352,41 +417,65 @@ function App() {
     return <PinView client={client} onUnlock={() => setLocked(false)} />;
   }
 
-  const enabledSeries = Object.values(data.series).filter((s) => s.enabled);
-  const activeSeries = data.series[series];
-  const albumOwner =
-    album &&
-    (model?.albums.some((a) => (typeof a === 'string' ? a : a.id) === album.id)
-      ? model
-      : data.models.find((m) =>
-          m.albums.some((a) => (typeof a === 'string' ? a : a.id) === album.id),
-        ));
+  const enabledSeries = archiveData.series.filter((s) => s.enabled);
+  const defaultSeriesId = enabledSeries[0]?.id || 'studio';
+  const activeSeriesId =
+    route.page === 'series'
+      ? route.id || defaultSeriesId
+      : route.page === 'model' && route.series
+        ? route.series
+        : route.page === 'album' && album
+          ? album.series
+          : '';
+  const activeSeries = enabledSeries.find((s) => s.id === activeSeriesId);
 
-  const trail: { href?: string; label: string }[] = [
-    {
-      label: activeSeries?.name || 'Archive',
-      href: formatRoute({ page: 'list' }),
-    },
-  ];
-  if (route.page === 'likes') {
+  const trail: { href?: string; label: string }[] = [];
+  if (route.page === 'models') {
+    trail.push({ label: 'Models' });
+  } else if (route.page === 'series') {
+    trail.push({ label: activeSeries?.name || 'Archive' });
+  } else if (route.page === 'model') {
+    if (route.series && activeSeries) {
+      trail.push({
+        label: activeSeries.name,
+        href: formatRoute({
+          page: 'series',
+          id: activeSeries.id,
+          view: 'models',
+        }),
+      });
+    } else {
+      trail.push({ label: 'Models', href: formatRoute({ page: 'models' }) });
+    }
+    if (loadedModel?.model.id === route.id) {
+      trail.push({ label: loadedModel.model.name });
+    }
+  } else if (route.page === 'album' && album) {
+    trail.push({
+      label: album.seriesName,
+      href: formatRoute({ page: 'series', id: album.series, view: 'models' }),
+    });
+    trail.push({
+      label: album.modelName,
+      href: formatRoute({
+        page: 'model',
+        id: album.model,
+        series: album.series,
+      }),
+    });
+    trail.push({
+      label: album.number === null ? album.title : issue(album.number),
+    });
+  } else if (route.page === 'likes') {
     trail.push({ label: 'Likes' });
   } else if (route.page === 'marks') {
     trail.push({ label: 'Marks' });
+  } else if (route.page === 'search') {
+    trail.push({ label: 'Search' });
   } else if (route.page === 'settings') {
     trail.push({ label: 'Settings' });
-  } else if (route.page === 'model' && model) {
-    trail.push({ label: model.name });
-  } else if (route.page === 'album' && album) {
-    if (albumOwner) {
-      trail.push({
-        label: albumOwner.name,
-        href: formatRoute({ page: 'model', id: albumOwner.id }),
-      });
-    }
-    trail.push({
-      label: album.number === null ? 'Editorial' : issue(album.number),
-    });
   }
+
   const currentTrail = trail[trail.length - 1];
   const ancestorTrail = trail.slice(0, -1);
 
@@ -428,8 +517,31 @@ function App() {
         />
       </SidebarHeader>
 
+      <div className="sidebar-search-wrap">
+        <SidebarSearch
+          shortcut="⌘K"
+          aria-label="Global search"
+          onClick={() => {
+            setDrawerOpen(false);
+            setSearchOpen(true);
+          }}
+        >
+          Search archive…
+        </SidebarSearch>
+      </div>
+
       <SidebarNav aria-label="Studio navigation">
         <SidebarGroup label="Library">
+          <SidebarItem
+            icon={<Users size={16} strokeWidth={1.5} aria-hidden="true" />}
+            label="Models"
+            count={archiveData.stats.models}
+            active={
+              route.page === 'models' ||
+              (route.page === 'model' && !route.series)
+            }
+            onClick={() => navigate({ page: 'models' })}
+          />
           {enabledSeries.map((item) => (
             <SidebarItem
               key={item.id}
@@ -437,17 +549,14 @@ function App() {
               label={item.name}
               count={item.models}
               active={
-                series === item.id &&
-                (route.page === 'list' ||
+                activeSeriesId === item.id &&
+                (route.page === 'series' ||
                   route.page === 'model' ||
                   route.page === 'album')
               }
-              onClick={() => {
-                setSeries(item.id);
-                setDimension('all');
-                setLetter('');
-                navigate({ page: 'list' });
-              }}
+              onClick={() =>
+                navigate({ page: 'series', id: item.id, view: 'models' })
+              }
             />
           ))}
         </SidebarGroup>
@@ -456,16 +565,22 @@ function App() {
           <SidebarItem
             icon={<Heart size={16} strokeWidth={1.5} aria-hidden="true" />}
             label="Likes"
-            count={countBucket(curation.likes)}
+            count={curationSummary.likes.total}
             active={route.page === 'likes'}
             onClick={() => navigate({ page: 'likes' })}
           />
           <SidebarItem
             icon={<Bookmark size={16} strokeWidth={1.5} aria-hidden="true" />}
             label="Marks"
-            count={countBucket(curation.marks)}
+            count={curationSummary.marks.total}
             active={route.page === 'marks'}
             onClick={() => navigate({ page: 'marks' })}
+          />
+          <SidebarItem
+            icon={<Search size={16} strokeWidth={1.5} aria-hidden="true" />}
+            label="Search"
+            active={route.page === 'search'}
+            onClick={() => navigate({ page: 'search', q: '' })}
           />
           <SidebarItem
             icon={
@@ -533,6 +648,12 @@ function App() {
             title={currentTrail?.label}
             actions={
               <>
+                <HeaderAction
+                  label="Global search (⌘K)"
+                  onClick={() => setSearchOpen(true)}
+                >
+                  <Search size={16} strokeWidth={1.5} aria-hidden="true" />
+                </HeaderAction>
                 <HeaderAction label="Refresh index" onClick={scan}>
                   <RefreshCw
                     size={16}
@@ -548,82 +669,126 @@ function App() {
 
           <div ref={islandFrameRef} className="island-frame">
             <ContentIsland className="folio-island">
-              {loadingRoute ? (
-                route.page === 'model' ? (
-                  <ModelSkeleton />
-                ) : route.page === 'album' ? (
+              {route.page === 'series' ? (
+                <ArchiveView
+                  client={client}
+                  archive={archiveData}
+                  seriesId={route.id || defaultSeriesId}
+                  viewMode={route.view}
+                  onChangeViewMode={(view) =>
+                    navigate({
+                      page: 'series',
+                      id: route.id || defaultSeriesId,
+                      view,
+                    })
+                  }
+                  onOpenModel={openModel}
+                  onOpenAlbum={openAlbum}
+                  onScan={scan}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'models' ? (
+                <ModelsView
+                  client={client}
+                  archive={archiveData}
+                  onOpenModel={(m) => openModel(m)}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'model' ? (
+                <ModelView
+                  client={client}
+                  modelId={route.id}
+                  initialSeries={route.series}
+                  onChangeSeriesScope={(nextSeries) =>
+                    navigate({
+                      page: 'model',
+                      id: route.id,
+                      ...(nextSeries ? { series: nextSeries } : {}),
+                    })
+                  }
+                  onOpenAlbum={openAlbum}
+                  onOpenVideo={(v) => {
+                    setVideo(v);
+                    setFallback(false);
+                  }}
+                  onModelLoaded={setLoadedModel}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'album' ? (
+                loadingAlbum || !album || album.id !== route.id ? (
                   <AlbumSkeleton columns={grid} />
                 ) : (
-                  <Loading />
+                  <AlbumView
+                    album={album}
+                    columns={grid}
+                    setColumns={setGrid}
+                    openLight={(idx) =>
+                      setLightbox({
+                        photos: albumToLightboxPhotos(album),
+                        index: idx,
+                        playing: false,
+                      })
+                    }
+                    startSlide={() =>
+                      setLightbox({
+                        photos: albumToLightboxPhotos(album),
+                        index: 0,
+                        playing: true,
+                      })
+                    }
+                  />
                 )
-              ) : route.page === 'list' ? (
-                <ArchiveView
-                  data={data}
-                  series={series}
-                  search={search}
-                  setSearch={setSearch}
-                  dimension={dimension}
-                  setDimension={setDimension}
-                  letter={letter}
-                  setLetter={setLetter}
-                  sort={sort}
-                  setSort={setSort}
-                  open={openModel}
-                  scan={scan}
-                />
               ) : route.page === 'likes' || route.page === 'marks' ? (
                 <CurationView
                   key={route.page}
                   action={route.page === 'likes' ? 'like' : 'mark'}
-                  data={data}
-                  store={curation}
                   client={client}
-                  openModel={openModel}
-                  openAlbum={openAlbum}
-                  openVideo={(v) => {
+                  onOpenSeries={(s) =>
+                    navigate({ page: 'series', id: s.id, view: 'models' })
+                  }
+                  onOpenModel={(m) => openModel(m)}
+                  onOpenAlbum={openAlbum}
+                  onOpenVideo={(v) => {
                     setVideo(v);
                     setFallback(false);
                   }}
+                  onOpenImage={openImageList}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'search' ? (
+                <SearchView
+                  client={client}
+                  query={route.q}
+                  initialType={route.type}
+                  onUpdateRoute={(q, type) =>
+                    navigate({ page: 'search', q, ...(type ? { type } : {}) })
+                  }
+                  onOpenSeries={(s) =>
+                    navigate({ page: 'series', id: s.id, view: 'models' })
+                  }
+                  onOpenModel={(m) => openModel(m)}
+                  onOpenAlbum={openAlbum}
+                  onOpenVideo={(v) => {
+                    setVideo(v);
+                    setFallback(false);
+                  }}
+                  onOpenImage={openImageList}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
                 />
               ) : route.page === 'settings' ? (
                 <SettingsView
                   settings={settings}
-                  data={data}
+                  data={archiveData}
                   scanning={scanning}
                   save={save}
                   scan={scan}
                   lock={lock}
                 />
-              ) : route.page === 'model' && model ? (
-                <ModelView
-                  model={model}
-                  tab={tab}
-                  setTab={setTab}
-                  group={group}
-                  setGroup={setGroup}
-                  sort={detailSort}
-                  setSort={setDetailSort}
-                  openAlbum={openAlbum}
-                  openVideo={(v) => {
-                    setVideo(v);
-                    setFallback(false);
-                  }}
-                />
-              ) : route.page === 'album' && album ? (
-                <AlbumView
-                  album={album}
-                  subject={albumOwner?.name}
-                  grid={grid}
-                  setGrid={setGrid}
-                  open={(i, playing = false) => {
-                    setLight(i);
-                    setSlidePlaying(playing);
-                  }}
-                />
-              ) : route.page === 'model' ? (
-                <ModelSkeleton />
-              ) : route.page === 'album' ? (
-                <AlbumSkeleton columns={grid} />
               ) : (
                 <Loading />
               )}
@@ -633,18 +798,47 @@ function App() {
         </AppMain>
       </AppShell>
 
+      <GlobalSearch
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        client={client}
+        onSelectSeries={(s) =>
+          navigate({ page: 'series', id: s.id, view: 'models' })
+        }
+        onSelectModel={(m) => openModel(m)}
+        onSelectAlbum={openAlbum}
+        onSelectVideo={(v) => {
+          setVideo(v);
+          setFallback(false);
+        }}
+        onSelectImage={openImageList}
+        onViewAll={(q) => navigate({ page: 'search', q })}
+      />
+
       <Dialog
         open={!!video}
         onOpenChange={(open) => {
           if (!open) setVideo(null);
         }}
       >
-        <DialogContent size="xl">
-          <DialogTitle>{video?.title || 'Film'}</DialogTitle>
+        <DialogContent size="xl" onOpenAutoFocus={(e) => e.preventDefault()}>
+          <div className="video-dialog-header">
+            <DialogTitle>{video?.title || 'Film'}</DialogTitle>
+            {video && (
+              <CurationActions
+                kind="video"
+                id={video.id}
+                title={video.title}
+                liked={video.liked}
+                marked={video.marked}
+                variant="outline"
+              />
+            )}
+          </div>
           {video && (
             <VideoPlayer
               video={video}
-              transcode={data.capabilities?.videoTranscode}
+              transcode={archiveData.capabilities?.videoTranscode}
               fallback={fallback}
               onError={() => setFallback(true)}
             />
@@ -652,14 +846,15 @@ function App() {
         </DialogContent>
       </Dialog>
 
-      {light !== null && album && (
+      {lightbox && (
         <LightboxView
-          album={album}
-          index={light}
-          playing={slidePlaying}
+          photos={lightbox.photos}
+          index={lightbox.index}
+          playing={lightbox.playing}
           interval={settings?.slideInterval || 3}
+          onOpenAlbum={lightbox.allowOpenAlbum ? openAlbum : undefined}
           onClose={() => {
-            setLight(null);
+            setLightbox(null);
             if (document.fullscreenElement)
               void document.exitFullscreen().catch(() => {});
           }}
@@ -680,7 +875,9 @@ createRoot(document.getElementById('root')!).render(
     >
       <LinkProvider>
         <TooltipProvider delayDuration={0}>
-          <App />
+          <CurationProvider controller={curationController}>
+            <App />
+          </CurationProvider>
         </TooltipProvider>
       </LinkProvider>
     </AccentProvider>

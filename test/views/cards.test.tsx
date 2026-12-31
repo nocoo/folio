@@ -32,13 +32,13 @@ test('gallery cards expose Basalt structure and accessible favorite actions', ()
 
 test('pagination and skeletons render accessible Basalt states', () => {
   const value = paginate(
-    Array.from({ length: 205 }, (_, i) => i),
+    Array.from({ length: 125 }, (_, i) => i),
     2,
   );
   const html = renderToStaticMarkup(
     <PageBar value={value} change={() => {}} />,
   );
-  expect(html).toContain('Showing 101–200 of 205');
+  expect(html).toContain('Showing 51–100 of 125');
   expect(html).toContain('aria-live="polite"');
   expect(html).toContain('data-slot="pagination"');
   expect(html).toContain('aria-label="Previous page"');

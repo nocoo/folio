@@ -1,165 +1,112 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Bookmark, Heart } from '@nocoo/basalt/icons';
-import type { Client } from '../api/client';
-import type { Album, Index, Model, Video } from '../api/types';
+import { type Client, thumb } from '../api/client';
+import type {
+  AlbumSummary,
+  CurationAction,
+  EntityType,
+  ImageItem,
+  Model,
+  PageResult,
+  Series,
+  Video,
+} from '../api/types';
 import {
-  type CurationAction,
-  type CurationStore,
+  CURATION_TABS,
+  PAGE_SIZE,
   albumCaption,
-  firstNonEmptyTab,
+  emptyPage,
+  firstNonEmptyCurationTab,
   issueRange,
+  parseSortValue,
   plural,
 } from '../viewmodels';
-import { GalleryCard, Loading, issue } from '../components/ui';
+import { useCurationSummary } from '../components/curation-context';
+import {
+  Choice,
+  CurationActions,
+  GalleryCard,
+  Loading,
+  PageBar,
+  issue,
+} from '../components/ui';
 
-type ResolvedAlbum = { album: Album; subjectName: string };
-type ResolvedVideo = { video: Video; subjectName: string };
+const CURATION_SORTS = [
+  { value: 'recent:desc', label: 'Recently added' },
+  { value: 'recent:asc', label: 'Oldest added' },
+  { value: 'name:asc', label: 'Name A–Z' },
+  { value: 'name:desc', label: 'Name Z–A' },
+];
 
 export function CurationView({
   action,
-  data,
-  store,
   client,
-  openModel,
-  openAlbum,
-  openVideo,
+  onOpenSeries,
+  onOpenModel,
+  onOpenAlbum,
+  onOpenVideo,
+  onOpenImage,
+  onError,
+  onScrollTop,
 }: {
   action: CurationAction;
-  data: Index;
-  store: CurationStore;
   client: Client;
-  openModel: (m: Model) => void;
-  openAlbum: (a: Album) => void;
-  openVideo: (v: Video) => void;
+  onOpenSeries: (s: Series) => void;
+  onOpenModel: (m: Model) => void;
+  onOpenAlbum: (a: AlbumSummary) => void;
+  onOpenVideo: (v: Video) => void;
+  onOpenImage: (img: ImageItem, list: ImageItem[]) => void;
+  onError: (e: unknown) => void;
+  onScrollTop: () => void;
 }) {
-  const bucket = action === 'like' ? store.likes : store.marks;
-  const [tab, setTab] = useState<'models' | 'albums' | 'videos'>(() =>
-    firstNonEmptyTab(bucket),
+  const summary = useCurationSummary();
+  const counts = action === 'like' ? summary.likes : summary.marks;
+  const [tab, setTab] = useState<EntityType>(() =>
+    firstNonEmptyCurationTab(counts),
   );
-  const [resolvedAlbums, setResolvedAlbums] = useState<
-    Record<string, ResolvedAlbum>
-  >({});
-  const [resolvedVideos, setResolvedVideos] = useState<
-    Record<string, ResolvedVideo>
-  >({});
-  const [loadingAlbums, setLoadingAlbums] = useState(false);
-  const [loadingVideos, setLoadingVideos] = useState(false);
-
-  const modelSet = useMemo(() => new Set(bucket.models), [bucket.models]);
-  const models = useMemo(
-    () => data.models.filter((m) => modelSet.has(m.id)),
-    [data.models, modelSet],
-  );
-
-  const albumOwner = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const m of data.models) {
-      for (const a of m.albums) {
-        map.set(typeof a === 'string' ? a : a.id, m.name);
-      }
-    }
-    return map;
-  }, [data.models]);
-
-  const videoOwnerModel = useMemo(() => {
-    const map = new Map<string, Model>();
-    for (const m of data.models) {
-      for (const v of m.videos) {
-        map.set(typeof v === 'string' ? v : v.id, m);
-      }
-    }
-    return map;
-  }, [data.models]);
+  const [sort, setSort] = useState('recent:desc');
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState<{
+    tab: EntityType;
+    data: PageResult<unknown>;
+  }>(() => ({ tab, data: emptyPage<unknown>(PAGE_SIZE) }));
 
   useEffect(() => {
-    const missing = bucket.albums.filter((id) => !resolvedAlbums[id]);
-    if (!missing.length) return;
+    setPage(1);
+  }, [action, tab, sort]);
+
+  useEffect(() => {
     let cancelled = false;
-    setLoadingAlbums(true);
-    void Promise.all(
-      missing.map(async (id) => {
-        try {
-          const album = await client.album(id);
-          return [
-            id,
-            { album, subjectName: albumOwner.get(id) || 'Studio' },
-          ] as const;
-        } catch {
-          return null;
-        }
-      }),
-    )
-      .then((entries) => {
-        if (cancelled) return;
-        setResolvedAlbums((prev) => {
-          const next = { ...prev };
-          for (const entry of entries) {
-            if (entry) next[entry[0]] = entry[1];
-          }
-          return next;
-        });
+    setLoading(true);
+    const parsed = parseSortValue(sort, { sort: 'recent', order: 'desc' });
+    void client
+      .curationList(action, tab, {
+        sort: parsed.sort,
+        order: parsed.order,
+        page,
+        pageSize: PAGE_SIZE,
+      })
+      .then((res) => {
+        if (!cancelled) setLoaded({ tab, data: res });
+      })
+      .catch((err) => {
+        if (!cancelled) onError(err);
       })
       .finally(() => {
-        if (!cancelled) setLoadingAlbums(false);
+        if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [bucket.albums, client, albumOwner, resolvedAlbums]);
+  }, [client, action, tab, sort, page, counts.total, onError]);
 
-  useEffect(() => {
-    const missing = bucket.videos.filter((id) => !resolvedVideos[id]);
-    if (!missing.length) return;
-    const ownerIds = new Set<string>();
-    for (const id of missing) {
-      const owner = videoOwnerModel.get(id);
-      if (owner) ownerIds.add(owner.id);
-    }
-    if (!ownerIds.size) return;
-    let cancelled = false;
-    setLoadingVideos(true);
-    void Promise.all(
-      [...ownerIds].map(async (modelId) => {
-        try {
-          return await client.model(modelId);
-        } catch {
-          return null;
-        }
-      }),
-    )
-      .then((loadedModels) => {
-        if (cancelled) return;
-        setResolvedVideos((prev) => {
-          const next = { ...prev };
-          for (const m of loadedModels) {
-            if (!m) continue;
-            for (const v of m.videos as Video[]) {
-              if (typeof v !== 'string') {
-                next[v.id] = { video: v, subjectName: m.name };
-              }
-            }
-          }
-          return next;
-        });
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingVideos(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [bucket.videos, client, videoOwnerModel, resolvedVideos]);
-
-  const albums = bucket.albums
-    .map((id) => resolvedAlbums[id])
-    .filter((item): item is ResolvedAlbum => !!item);
-
-  const videos = bucket.videos
-    .map((id) => resolvedVideos[id])
-    .filter((item): item is ResolvedVideo => !!item);
+  const result =
+    loaded.tab === tab ? loaded.data : emptyPage<unknown>(PAGE_SIZE);
+  const isTabLoading = loading || loaded.tab !== tab;
 
   const isLike = action === 'like';
   const title = isLike ? 'Likes' : 'Marks';
@@ -176,107 +123,175 @@ export function CurationView({
     />
   );
 
+  const seriesItems = (tab === 'series' ? result.items : []) as Series[];
+  const modelItems = (tab === 'model' ? result.items : []) as Model[];
+  const albumItems = (tab === 'album' ? result.items : []) as AlbumSummary[];
+  const videoItems = (tab === 'video' ? result.items : []) as Video[];
+  const imageItems = (tab === 'image' ? result.items : []) as ImageItem[];
+
   return (
     <div className="page-stack view-enter">
-      <PageHeader title={title} />
+      <PageHeader
+        title={title}
+        description={
+          <span className="stats-strip">
+            {[
+              plural(counts.series, 'series'),
+              plural(counts.model, 'model'),
+              plural(counts.album, 'set'),
+              plural(counts.video, 'film'),
+              plural(counts.image, 'photo'),
+            ].map((item, i) => (
+              <span key={item}>
+                {i > 0 && <i aria-hidden="true">·</i>}
+                {item}
+              </span>
+            ))}
+          </span>
+        }
+      />
 
-      <Tabs
-        value={tab}
-        onValueChange={(v) => setTab(v as 'models' | 'albums' | 'videos')}
-      >
+      <Tabs value={tab} onValueChange={(v) => setTab(v as EntityType)}>
         <div className="tabs-toolbar">
           <TabsList>
-            <TabsTrigger value="models">
-              Subjects <Badge>{models.length}</Badge>
-            </TabsTrigger>
-            <TabsTrigger value="albums">
-              Photo sets <Badge>{bucket.albums.length}</Badge>
-            </TabsTrigger>
-            <TabsTrigger value="videos">
-              Films <Badge>{bucket.videos.length}</Badge>
-            </TabsTrigger>
+            {CURATION_TABS.map((t) => (
+              <TabsTrigger key={t.value} value={t.value}>
+                {t.label} <Badge>{counts[t.value]}</Badge>
+              </TabsTrigger>
+            ))}
           </TabsList>
+
+          <div className="toolbar-controls">
+            <Choice
+              label="Sort curated items"
+              size="sm"
+              value={sort}
+              change={setSort}
+              options={CURATION_SORTS}
+            />
+          </div>
         </div>
 
-        <TabsContent value="models">
-          {tab === 'models' &&
-            (models.length ? (
+        <TabsContent value="series">
+          {tab === 'series' &&
+            (isTabLoading && !seriesItems.length ? (
+              <Loading />
+            ) : seriesItems.length ? (
               <div className="model-grid">
-                {models.map((m, idx) => (
+                {seriesItems.map((s, idx) => (
+                  <GalleryCard
+                    key={s.id}
+                    id={s.id}
+                    kind="series"
+                    title={s.name}
+                    album={s.cover}
+                    index={s.coverIndex || 0}
+                    eager={idx < 8}
+                    liked={s.liked}
+                    marked={s.marked}
+                    badge="Series"
+                    chips={[
+                      plural(s.models, 'model'),
+                      plural(s.albums, 'set'),
+                      plural(s.images, 'frame'),
+                    ]}
+                    open={() => onOpenSeries(s)}
+                  />
+                ))}
+              </div>
+            ) : (
+              empty('series')
+            ))}
+        </TabsContent>
+
+        <TabsContent value="model">
+          {tab === 'model' &&
+            (isTabLoading && !modelItems.length ? (
+              <Loading />
+            ) : modelItems.length ? (
+              <div className="model-grid">
+                {modelItems.map((m, idx) => (
                   <GalleryCard
                     key={m.id}
                     id={m.id}
                     kind="model"
                     title={m.name}
+                    subtitle={m.seriesList.map((s) => s.name).join(' · ')}
                     album={m.cover}
                     index={m.coverIndex || 0}
                     eager={idx < 8}
-                    badge={issueRange(m.first, m.latest)}
+                    liked={m.liked}
+                    marked={m.marked}
+                    badge={
+                      m.seriesCount > 1
+                        ? `${m.seriesCount} series`
+                        : issueRange(m.first, m.latest)
+                    }
                     chips={[
-                      plural(m.albums.length, 'set'),
-                      plural(m.images, 'frame'),
+                      plural(m.albumCount, 'set'),
+                      plural(m.imageCount, 'frame'),
                     ]}
-                    open={() => openModel(m)}
+                    open={() => onOpenModel(m)}
                   />
                 ))}
               </div>
             ) : (
-              empty('subjects')
+              empty('models')
             ))}
         </TabsContent>
 
-        <TabsContent value="albums">
-          {tab === 'albums' &&
-            (loadingAlbums && !albums.length ? (
+        <TabsContent value="album">
+          {tab === 'album' &&
+            (isTabLoading && !albumItems.length ? (
               <Loading />
-            ) : albums.length ? (
+            ) : albumItems.length ? (
               <div className="album-grid">
-                {albums.map(({ album, subjectName }, idx) => (
+                {albumItems.map((a, idx) => (
                   <GalleryCard
-                    key={album.id}
-                    id={album.id}
+                    key={a.id}
+                    id={a.id}
                     kind="album"
-                    title={
-                      album.number === null ? 'Editorial' : issue(album.number)
-                    }
-                    subtitle={subjectName}
-                    badge={album.group}
-                    album={album.id}
-                    index={album.coverIndex || 0}
+                    title={a.number === null ? a.title : issue(a.number)}
+                    subtitle={`${a.modelName} · ${a.seriesName}`}
+                    badge={a.group}
+                    album={a.id}
+                    index={a.coverIndex || 0}
                     eager={idx < 8}
-                    chips={[plural(album.count, 'frame')]}
-                    open={() => openAlbum(album)}
+                    liked={a.liked}
+                    marked={a.marked}
+                    chips={[plural(a.count, 'frame')]}
+                    open={() => onOpenAlbum(a)}
                   />
                 ))}
               </div>
             ) : (
-              empty('photo sets')
+              empty('albums')
             ))}
         </TabsContent>
 
-        <TabsContent value="videos">
-          {tab === 'videos' &&
-            (loadingVideos && !videos.length ? (
+        <TabsContent value="video">
+          {tab === 'video' &&
+            (isTabLoading && !videoItems.length ? (
               <Loading />
-            ) : videos.length ? (
-              <div className="video-list album-grid">
-                {videos.map(({ video, subjectName }) => (
+            ) : videoItems.length ? (
+              <div className="album-grid">
+                {videoItems.map((v) => (
                   <GalleryCard
-                    key={video.id}
-                    id={video.id}
+                    key={v.id}
+                    id={v.id}
                     kind="video"
-                    title={
-                      video.number === null
-                        ? albumCaption(video.title, subjectName) || video.title
-                        : issue(video.number)
+                    title={v.number === null ? v.title : issue(v.number)}
+                    subtitle={
+                      [v.modelName, albumCaption(v.title, v.modelName || '')]
+                        .filter(Boolean)
+                        .join(' · ') || undefined
                     }
-                    subtitle={subjectName}
-                    badge={video.group}
-                    chips={[
-                      video.name.split('.').pop()?.toUpperCase() || 'Video',
-                    ]}
+                    badge={v.group}
                     video
-                    open={() => openVideo(video)}
+                    liked={v.liked}
+                    marked={v.marked}
+                    chips={[v.name.split('.').pop()?.toUpperCase() || '']}
+                    open={() => onOpenVideo(v)}
                   />
                 ))}
               </div>
@@ -284,7 +299,62 @@ export function CurationView({
               empty('films')
             ))}
         </TabsContent>
+
+        <TabsContent value="image">
+          {tab === 'image' &&
+            (isTabLoading && !imageItems.length ? (
+              <Loading />
+            ) : imageItems.length ? (
+              <div className="curated-photo-grid">
+                {imageItems.map((img, idx) => (
+                  <div key={img.id} className="curated-photo-card">
+                    <button
+                      type="button"
+                      className="curated-photo-btn"
+                      aria-label={`Open ${img.filename}`}
+                      onClick={() => onOpenImage(img, imageItems)}
+                    >
+                      <img
+                        src={thumb(img.albumId, img.idx, 480)}
+                        alt={img.filename}
+                        loading={idx < 10 ? 'eager' : 'lazy'}
+                        decoding="async"
+                      />
+                      <span className="curated-photo-caption">
+                        <strong>{img.modelName}</strong>
+                        <span>
+                          {img.albumNumber !== null
+                            ? issue(img.albumNumber)
+                            : img.albumTitle}
+                        </span>
+                      </span>
+                    </button>
+                    <div className="photo-curation-overlay pinned">
+                      <CurationActions
+                        kind="image"
+                        id={img.id}
+                        title={img.filename}
+                        liked={img.liked}
+                        marked={img.marked}
+                        stopPropagation
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              empty('photos')
+            ))}
+        </TabsContent>
       </Tabs>
+
+      <PageBar
+        value={result}
+        change={(next) => {
+          setPage(next);
+          onScrollTop();
+        }}
+      />
     </div>
   );
 }

@@ -16,7 +16,7 @@ const photoCacheDir = path.resolve(
 );
 const mediaRoot = path.join(fixtureRoot, 'media');
 const dataDir = path.join(fixtureRoot, 'data');
-const markerFile = path.join(fixtureRoot, '.ready-studio-v4');
+const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v5');
 const port = Number(process.env.PORT || 7074);
 const host = process.env.HOST || '127.0.0.1';
 const shouldReset = process.argv.includes('--reset');
@@ -429,12 +429,16 @@ async function seedFixture() {
   );
   await fs.writeFile(path.join(videoDir, 'Maya09024.wmv'), 'mock-wmv-data');
 
-  // Second series (Portfolio Series) sessions.
+  // Second series (Portfolio Series) sessions — overlapping cross-series models + dedicated studies.
   for (const [group, no, name] of [
-    ['Portfolio-A', 5102, 'Series Study 01'],
-    ['Portfolio-A', 5118, 'Series Study 02'],
-    ['Portfolio-B', 5144, 'Series Study 03'],
-    ['Portfolio-B', 5162, 'Series Study 04'],
+    ['Portfolio-A', 5102, 'Clara Lin'],
+    ['Portfolio-A', 5110, 'Clara Lin'],
+    ['Portfolio-A', 5118, 'Hannah Park'],
+    ['Portfolio-A', 5126, 'Audrey Bell'],
+    ['Portfolio-B', 5134, 'Elena Vance'],
+    ['Portfolio-B', 5144, 'Maya Chen'],
+    ['Portfolio-B', 5152, 'Series Study 01'],
+    ['Portfolio-B', 5162, 'Series Study 02'],
   ]) {
     const dir = path.join(mediaRoot, group, `No.${no} ${name}`);
     await fs.mkdir(dir, { recursive: true });
@@ -469,6 +473,10 @@ const server = await createApp({
       process.env.DEV_USER_AVATAR || 'https://picsum.photos/id/64/160/160',
   },
 });
+server.folio.repo.setSeriesEnabled('portfolio', true);
+if (seeded || server.folio.repo.listAlbums().total === 0) {
+  await server.folio.refresh();
+}
 await new Promise((resolve) => server.listen(port, host, resolve));
 console.log(
   `Folio local dev listening on http://${host}:${port} (Caddy: https://folio.dev.hexly.ai, fixture: ${fixtureRoot})`,

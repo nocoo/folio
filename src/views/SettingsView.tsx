@@ -1,16 +1,18 @@
 import { Badge, Button, Input, LayerCard, Switch } from '@nocoo/basalt';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Lock, RefreshCw } from '@nocoo/basalt/icons';
-import type { Settings, Index } from '../api/types';
+import type { SeriesPayload, Settings } from '../api/types';
 import { Choice } from '../components/ui';
 
-const scannedLabel = (data: Index) =>
-  data.scannedAt
-    ? `Indexed ${new Date(data.scannedAt).toLocaleString(undefined, {
+const scannedLabel = (data: SeriesPayload) => {
+  const last = data.stats.lastScan;
+  return last?.finishedAt
+    ? `Indexed ${new Date(last.finishedAt).toLocaleString(undefined, {
         dateStyle: 'medium',
         timeStyle: 'short',
-      })} · ${data.duration} ms`
+      })} · ${last.duration} ms`
     : 'Not indexed yet';
+};
 
 export function SettingsView({
   settings,
@@ -21,7 +23,7 @@ export function SettingsView({
   lock,
 }: {
   settings: Settings | null;
-  data: Index;
+  data: SeriesPayload;
   scanning: boolean;
   save: (patch: Partial<Settings>) => void;
   scan: () => void;

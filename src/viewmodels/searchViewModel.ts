@@ -1,0 +1,88 @@
+import type { Client } from '../api/client';
+import type { CurationCounts, EntityType, SearchResponse } from '../api/types';
+import { CURATION_TABS, emptyCurationCounts } from './curationViewModel';
+
+export function emptySearchResponse(query = ''): SearchResponse {
+  return {
+    query,
+    counts: emptyCurationCounts(),
+    series: [],
+    models: [],
+    albums: [],
+    videos: [],
+    images: [],
+  };
+}
+
+export function firstNonEmptySearchTab(counts: CurationCounts): EntityType {
+  for (const tab of CURATION_TABS) {
+    if (counts[tab.value] > 0) return tab.value;
+  }
+  return 'model';
+}
+
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    getAttribute?: (name: string) => string | null;
+  };
+  if (el.isContentEditable) return true;
+  const tag = (el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+export function isGlobalSearchShortcut(event: {
+  key: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  isComposing?: boolean;
+  target?: EventTarget | null;
+}): boolean {
+  if (event.isComposing || event.altKey) return false;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    return true;
+  }
+  if (
+    !event.metaKey &&
+    !event.ctrlKey &&
+    event.key === '/' &&
+    !isEditableTarget(event.target ?? null)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function searchViewModel(client: Client) {
+  let seq = 0;
+  return {
+    async queryPalette(q: string, limit = 6): Promise<SearchResponse | null> {
+      const clean = q.trim();
+      const id = ++seq;
+      if (!clean) return emptySearchResponse('');
+      const res = await client.search({ q: clean, mode: 'palette', limit });
+      return id === seq ? res : null;
+    },
+    async queryPage(
+      q: string,
+      type: EntityType,
+      page = 1,
+      pageSize = 50,
+    ): Promise<SearchResponse | null> {
+      const clean = q.trim();
+      const id = ++seq;
+      if (!clean) return emptySearchResponse('');
+      const res = await client.search({
+        q: clean,
+        type,
+        mode: 'page',
+        page,
+        pageSize,
+      });
+      return id === seq ? res : null;
+    },
+  };
+}

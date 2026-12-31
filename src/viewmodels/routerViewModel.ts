@@ -1,37 +1,103 @@
+import type { EntityType } from '../api/types';
+
+export type SeriesViewMode = 'models' | 'albums';
+
 export type Route =
-  | { page: 'list' }
+  | { page: 'series'; id: string; view: SeriesViewMode }
+  | { page: 'models' }
+  | { page: 'model'; id: string; series?: string }
+  | { page: 'album'; id: string; photo?: number }
   | { page: 'likes' }
   | { page: 'marks' }
-  | { page: 'model'; id: string }
-  | { page: 'album'; id: string }
+  | { page: 'search'; q: string; type?: EntityType }
   | { page: 'settings' };
 
+const VALID_TYPES = new Set<EntityType>([
+  'series',
+  'model',
+  'album',
+  'video',
+  'image',
+]);
+
 export function parseRoute(hash: string): Route {
-  const cleaned = hash.replace(/^#/, '').replace(/^\/+/, '');
-  if (!cleaned) return { page: 'list' };
-  const parts = cleaned.split('/').map((part) => decodeURIComponent(part));
-  if (parts[0] === 'likes' || parts[0] === 'favorites')
-    return { page: 'likes' };
+  const cleaned = hash.replace(/^#/, '');
+  const [rawPath, rawQuery = ''] = cleaned.split('?');
+  const trimmed = rawPath.replace(/^\/+/, '');
+  const params = new URLSearchParams(rawQuery);
+  if (!trimmed) return { page: 'series', id: '', view: 'models' };
+  const parts = trimmed.split('/').map((part) => decodeURIComponent(part));
+
+  if (parts[0] === 'series' && parts[1]) {
+    const view: SeriesViewMode =
+      params.get('view') === 'albums' ? 'albums' : 'models';
+    return { page: 'series', id: parts[1], view };
+  }
+  if (parts[0] === 'models') {
+    if (parts[1]) {
+      const series = params.get('series') || undefined;
+      return { page: 'model', id: parts[1], ...(series ? { series } : {}) };
+    }
+    return { page: 'models' };
+  }
+  if (parts[0] === 'albums' && parts[1]) {
+    const photoParam = params.get('photo');
+    const photo =
+      photoParam !== null && /^\d+$/.test(photoParam)
+        ? Number(photoParam)
+        : undefined;
+    return {
+      page: 'album',
+      id: parts[1],
+      ...(photo !== undefined ? { photo } : {}),
+    };
+  }
+  if (parts[0] === 'likes') return { page: 'likes' };
   if (parts[0] === 'marks') return { page: 'marks' };
+  if (parts[0] === 'search') {
+    const rawType = params.get('type') as EntityType | null;
+    const type = rawType && VALID_TYPES.has(rawType) ? rawType : undefined;
+    return {
+      page: 'search',
+      q: params.get('q') || '',
+      ...(type ? { type } : {}),
+    };
+  }
   if (parts[0] === 'settings') return { page: 'settings' };
-  if (parts[0] === 'models' && parts[1]) return { page: 'model', id: parts[1] };
-  if (parts[0] === 'albums' && parts[1]) return { page: 'album', id: parts[1] };
-  return { page: 'list' };
+  return { page: 'series', id: '', view: 'models' };
 }
 
 export function formatRoute(route: Route): string {
   switch (route.page) {
-    case 'list':
-      return '#/';
+    case 'series': {
+      if (!route.id) return '#/';
+      const base = `#/series/${encodeURIComponent(route.id)}`;
+      return route.view === 'albums' ? `${base}?view=albums` : base;
+    }
+    case 'models':
+      return '#/models';
+    case 'model': {
+      const base = `#/models/${encodeURIComponent(route.id)}`;
+      return route.series
+        ? `${base}?series=${encodeURIComponent(route.series)}`
+        : base;
+    }
+    case 'album': {
+      const base = `#/albums/${encodeURIComponent(route.id)}`;
+      return route.photo !== undefined ? `${base}?photo=${route.photo}` : base;
+    }
     case 'likes':
       return '#/likes';
     case 'marks':
       return '#/marks';
+    case 'search': {
+      const params = new URLSearchParams();
+      if (route.q) params.set('q', route.q);
+      if (route.type) params.set('type', route.type);
+      const qs = params.toString();
+      return qs ? `#/search?${qs}` : '#/search';
+    }
     case 'settings':
       return '#/settings';
-    case 'model':
-      return `#/models/${encodeURIComponent(route.id)}`;
-    case 'album':
-      return `#/albums/${encodeURIComponent(route.id)}`;
   }
 }

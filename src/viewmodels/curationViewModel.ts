@@ -1,203 +1,113 @@
-import { useCallback, useEffect, useState } from 'react';
+import type { Client } from '../api/client';
+import type {
+  CurationAction,
+  CurationCounts,
+  CurationSummary,
+  EntityType,
+} from '../api/types';
 
-export type CurationKind = 'model' | 'album' | 'video';
-export type CurationAction = 'like' | 'mark';
+export const CURATION_TABS: readonly { value: EntityType; label: string }[] = [
+  { value: 'series', label: 'Series' },
+  { value: 'model', label: 'Models' },
+  { value: 'album', label: 'Albums' },
+  { value: 'video', label: 'Films' },
+  { value: 'image', label: 'Photos' },
+];
 
-export type CurationBucket = {
-  models: string[];
-  albums: string[];
-  videos: string[];
-};
-
-export type CurationStore = {
-  likes: CurationBucket;
-  marks: CurationBucket;
-};
-
-const storageName = 'folio-curation-v1';
-const legacyStorageName = 'folio-favorites';
-const CHANGE_EVENT = 'folio-curation-change';
-
-const BUCKET_FIELD: Record<CurationKind, keyof CurationBucket> = {
-  model: 'models',
-  album: 'albums',
-  video: 'videos',
-};
-
-export function emptyBucket(): CurationBucket {
-  return { models: [], albums: [], videos: [] };
+export function emptyCurationCounts(): CurationCounts {
+  return { series: 0, model: 0, album: 0, video: 0, image: 0, total: 0 };
 }
 
-export function emptyCuration(): CurationStore {
-  return { likes: emptyBucket(), marks: emptyBucket() };
+export function emptyCurationSummary(): CurationSummary {
+  return { likes: emptyCurationCounts(), marks: emptyCurationCounts() };
 }
 
-function uniqueStrings(input: unknown): string[] {
-  if (!Array.isArray(input)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of input) {
-    if (typeof item === 'string' && item && !seen.has(item)) {
-      seen.add(item);
-      out.push(item);
-    }
+export function curationKey(
+  action: CurationAction,
+  entityType: EntityType,
+  entityId: string,
+): string {
+  return `${action}:${entityType}:${entityId}`;
+}
+
+export function firstNonEmptyCurationTab(counts: CurationCounts): EntityType {
+  for (const tab of CURATION_TABS) {
+    if (counts[tab.value] > 0) return tab.value;
   }
-  return out;
+  return 'model';
 }
 
-function normalizeBucket(raw: unknown): CurationBucket {
-  if (!raw || typeof raw !== 'object') return emptyBucket();
-  const obj = raw as Record<string, unknown>;
-  return {
-    models: uniqueStrings(obj.models),
-    albums: uniqueStrings(obj.albums),
-    videos: uniqueStrings(obj.videos),
+export type CurationController = ReturnType<typeof curationViewModel>;
+
+export function curationViewModel(client: Client) {
+  let summary = emptyCurationSummary();
+  const overrides = new Map<string, boolean>();
+  const listeners = new Set<() => void>();
+
+  const notify = () => {
+    for (const fn of listeners) fn();
   };
-}
 
-export function readCuration(
-  storage: Pick<Storage, 'getItem'> | null,
-): CurationStore {
-  if (!storage) return emptyCuration();
-  try {
-    const raw = storage.getItem(storageName);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      return {
-        likes: normalizeBucket(parsed.likes),
-        marks: normalizeBucket(parsed.marks),
+  return {
+    get summary() {
+      return summary;
+    },
+    subscribe(fn: () => void) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
       };
-    }
-    // Migrate legacy flat favorite IDs into likes.models if present.
-    const legacy = storage.getItem(legacyStorageName);
-    if (legacy) {
-      const ids = uniqueStrings(JSON.parse(legacy));
-      return {
-        likes: { models: ids, albums: [], videos: [] },
-        marks: emptyBucket(),
-      };
-    }
-  } catch {
-    return emptyCuration();
-  }
-  return emptyCuration();
-}
-
-export function hasCuration(
-  store: CurationStore,
-  action: CurationAction,
-  kind: CurationKind,
-  id: string,
-): boolean {
-  const bucket = action === 'like' ? store.likes : store.marks;
-  return bucket[BUCKET_FIELD[kind]].includes(id);
-}
-
-export function countBucket(bucket: CurationBucket): number {
-  return bucket.models.length + bucket.albums.length + bucket.videos.length;
-}
-
-export function firstNonEmptyTab(
-  bucket: CurationBucket,
-): 'models' | 'albums' | 'videos' {
-  if (bucket.models.length > 0) return 'models';
-  if (bucket.albums.length > 0) return 'albums';
-  if (bucket.videos.length > 0) return 'videos';
-  return 'models';
-}
-
-export function toggleCuration(
-  action: CurationAction,
-  kind: CurationKind,
-  id: string,
-  storage: Pick<Storage, 'getItem' | 'setItem'> | null,
-): CurationStore {
-  const current = readCuration(storage);
-  const key = action === 'like' ? 'likes' : 'marks';
-  const field = BUCKET_FIELD[kind];
-  const list = current[key][field];
-  const nextList = list.includes(id)
-    ? list.filter((value) => value !== id)
-    : [...list, id];
-  const next: CurationStore = {
-    ...current,
-    [key]: {
-      ...current[key],
-      [field]: nextList,
+    },
+    setSummary(next: CurationSummary) {
+      summary = next;
+      notify();
+    },
+    async loadSummary() {
+      const next = await client.curations();
+      summary = next;
+      notify();
+      return next;
+    },
+    isActive(
+      action: CurationAction,
+      entityType: EntityType,
+      entityId: string,
+      serverValue = false,
+    ) {
+      const key = curationKey(action, entityType, entityId);
+      return overrides.has(key) ? (overrides.get(key) as boolean) : serverValue;
+    },
+    async toggle(
+      action: CurationAction,
+      entityType: EntityType,
+      entityId: string,
+      currentValue: boolean,
+    ) {
+      const key = curationKey(action, entityType, entityId);
+      const nextValue = !currentValue;
+      const hadOverride = overrides.has(key);
+      const prevOverride = overrides.get(key);
+      overrides.set(key, nextValue);
+      notify();
+      try {
+        const res = nextValue
+          ? await client.setCuration(action, entityType, entityId)
+          : await client.removeCuration(action, entityType, entityId);
+        summary = res.summary;
+        overrides.set(key, res.active);
+        notify();
+        return res;
+      } catch (error) {
+        if (hadOverride && prevOverride !== undefined)
+          overrides.set(key, prevOverride);
+        else overrides.delete(key);
+        notify();
+        throw error;
+      }
+    },
+    clearOverrides() {
+      overrides.clear();
+      notify();
     },
   };
-  try {
-    storage?.setItem(storageName, JSON.stringify(next));
-  } catch {
-    return next;
-  }
-  return next;
-}
-
-function browserStorage() {
-  try {
-    return typeof window === 'undefined' ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
-export function useCurationStore(): CurationStore {
-  const [store, setStore] = useState<CurationStore>(() =>
-    readCuration(browserStorage()),
-  );
-  useEffect(() => {
-    const sync = () => setStore(readCuration(browserStorage()));
-    sync();
-    if (typeof window === 'undefined') return;
-    window.addEventListener(CHANGE_EVENT, sync);
-    window.addEventListener('storage', sync);
-    return () => {
-      window.removeEventListener(CHANGE_EVENT, sync);
-      window.removeEventListener('storage', sync);
-    };
-  }, []);
-  return store;
-}
-
-export function useCurationItem(kind: CurationKind, id: string) {
-  const read = useCallback(() => {
-    const store = readCuration(browserStorage());
-    return {
-      liked: hasCuration(store, 'like', kind, id),
-      marked: hasCuration(store, 'mark', kind, id),
-    };
-  }, [kind, id]);
-
-  const [state, setState] = useState(read);
-
-  useEffect(() => {
-    const sync = () => setState(read());
-    sync();
-    if (typeof window === 'undefined') return;
-    window.addEventListener(CHANGE_EVENT, sync);
-    return () => window.removeEventListener(CHANGE_EVENT, sync);
-  }, [read]);
-
-  const toggleLike = useCallback(() => {
-    const next = toggleCuration('like', kind, id, browserStorage());
-    setState({
-      liked: hasCuration(next, 'like', kind, id),
-      marked: hasCuration(next, 'mark', kind, id),
-    });
-    if (typeof window !== 'undefined')
-      window.dispatchEvent(new Event(CHANGE_EVENT));
-  }, [kind, id]);
-
-  const toggleMark = useCallback(() => {
-    const next = toggleCuration('mark', kind, id, browserStorage());
-    setState({
-      liked: hasCuration(next, 'like', kind, id),
-      marked: hasCuration(next, 'mark', kind, id),
-    });
-    if (typeof window !== 'undefined')
-      window.dispatchEvent(new Event(CHANGE_EVENT));
-  }, [kind, id]);
-
-  return { ...state, toggleLike, toggleMark };
 }

@@ -1,0 +1,270 @@
+import { useEffect, useState } from 'react';
+import {
+  Badge,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandItemMeta,
+  CommandItemTrailing,
+  CommandList,
+  CommandPalette,
+  CommandSeparator,
+  Spinner,
+} from '@nocoo/basalt';
+import {
+  ArrowRight,
+  Camera,
+  Film,
+  FolderOpen,
+  Image as ImageIcon,
+  Search,
+  Users,
+} from '@nocoo/basalt/icons';
+import { type Client, thumb } from '../api/client';
+import type {
+  AlbumSummary,
+  ImageItem,
+  Model,
+  SearchResponse,
+  Series,
+  Video,
+} from '../api/types';
+import { emptySearchResponse, plural, searchViewModel } from '../viewmodels';
+import { issue } from './ui';
+
+export function GlobalSearch({
+  open,
+  onOpenChange,
+  client,
+  onSelectSeries,
+  onSelectModel,
+  onSelectAlbum,
+  onSelectVideo,
+  onSelectImage,
+  onViewAll,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  client: Client;
+  onSelectSeries: (s: Series) => void;
+  onSelectModel: (m: Model) => void;
+  onSelectAlbum: (a: AlbumSummary) => void;
+  onSelectVideo: (v: Video) => void;
+  onSelectImage: (img: ImageItem, list: ImageItem[]) => void;
+  onViewAll: (query: string) => void;
+}) {
+  const [vm] = useState(() => searchViewModel(client));
+  const [query, setQuery] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<SearchResponse>(() =>
+    emptySearchResponse(''),
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setResult(emptySearchResponse(''));
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    const timer = setTimeout(() => {
+      void vm
+        .queryPalette(trimmed, 5)
+        .then((next) => {
+          if (next) setResult(next);
+        })
+        .finally(() => setLoading(false));
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [open, query, vm]);
+
+  const closeAnd = (fn: () => void) => {
+    onOpenChange(false);
+    fn();
+  };
+
+  const hasQuery = query.trim().length > 0;
+  const hasResults = result.counts.total > 0;
+
+  return (
+    <CommandPalette
+      open={open}
+      onOpenChange={onOpenChange}
+      shouldFilter={false}
+      size="lg"
+      className="folio-search-palette"
+    >
+      <CommandInput
+        value={query}
+        onValueChange={setQuery}
+        placeholder="Search series, models, albums, films or photos…"
+        trailing={loading ? <Spinner size="sm" /> : null}
+      />
+      <CommandList label="Global search results">
+        {!hasQuery ? (
+          <div className="search-palette-hint">
+            <Search size={18} strokeWidth={1.5} aria-hidden="true" />
+            <span>
+              Type a name, issue number, alias or filename to search every layer
+              of Folio.
+            </span>
+          </div>
+        ) : !loading && !hasResults ? (
+          <CommandEmpty>No matches for “{query.trim()}”.</CommandEmpty>
+        ) : null}
+
+        {result.series.length > 0 && (
+          <CommandGroup heading={`Series · ${result.counts.series}`}>
+            {result.series.map((s) => (
+              <CommandItem
+                key={`series:${s.id}`}
+                value={`series:${s.id}`}
+                onSelect={() => closeAnd(() => onSelectSeries(s))}
+              >
+                <Camera size={15} strokeWidth={1.5} aria-hidden="true" />
+                <span className="search-item-label">{s.name}</span>
+                <CommandItemMeta>
+                  {plural(s.models, 'model')} · {plural(s.albums, 'set')}
+                </CommandItemMeta>
+                <CommandItemTrailing>
+                  <Badge variant="outline">Series</Badge>
+                </CommandItemTrailing>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+
+        {result.models.length > 0 && (
+          <CommandGroup heading={`Models · ${result.counts.model}`}>
+            {result.models.map((m) => (
+              <CommandItem
+                key={`model:${m.id}`}
+                value={`model:${m.id}`}
+                onSelect={() => closeAnd(() => onSelectModel(m))}
+              >
+                {m.cover ? (
+                  <img
+                    src={thumb(m.cover, m.coverIndex, 96)}
+                    alt=""
+                    className="search-item-thumb"
+                  />
+                ) : (
+                  <Users size={15} strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span className="search-item-label">{m.name}</span>
+                <CommandItemMeta>
+                  {plural(m.albumCount, 'set')}
+                  {m.seriesCount > 1 ? ` · ${m.seriesCount} series` : ''}
+                </CommandItemMeta>
+                <CommandItemTrailing>
+                  <Badge variant="outline">Model</Badge>
+                </CommandItemTrailing>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+
+        {result.albums.length > 0 && (
+          <CommandGroup heading={`Albums · ${result.counts.album}`}>
+            {result.albums.map((a) => (
+              <CommandItem
+                key={`album:${a.id}`}
+                value={`album:${a.id}`}
+                onSelect={() => closeAnd(() => onSelectAlbum(a))}
+              >
+                {a.cover ? (
+                  <img
+                    src={thumb(a.id, a.coverIndex, 96)}
+                    alt=""
+                    className="search-item-thumb"
+                  />
+                ) : (
+                  <FolderOpen size={15} strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span className="search-item-label">{a.title}</span>
+                <CommandItemMeta>
+                  {a.modelName} · {a.seriesName}
+                </CommandItemMeta>
+                <CommandItemTrailing>
+                  <Badge variant="outline">{plural(a.count, 'frame')}</Badge>
+                </CommandItemTrailing>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+
+        {result.videos.length > 0 && (
+          <CommandGroup heading={`Films · ${result.counts.video}`}>
+            {result.videos.map((v) => (
+              <CommandItem
+                key={`video:${v.id}`}
+                value={`video:${v.id}`}
+                onSelect={() => closeAnd(() => onSelectVideo(v))}
+              >
+                <Film size={15} strokeWidth={1.5} aria-hidden="true" />
+                <span className="search-item-label">{v.title}</span>
+                <CommandItemMeta>
+                  {v.modelName} · {v.group}
+                </CommandItemMeta>
+                <CommandItemTrailing>
+                  <Badge variant="outline">Film</Badge>
+                </CommandItemTrailing>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+
+        {result.images.length > 0 && (
+          <CommandGroup heading={`Photos · ${result.counts.image}`}>
+            {result.images.map((img) => (
+              <CommandItem
+                key={`image:${img.id}`}
+                value={`image:${img.id}`}
+                onSelect={() =>
+                  closeAnd(() => onSelectImage(img, result.images))
+                }
+              >
+                <img
+                  src={thumb(img.albumId, img.idx, 96)}
+                  alt=""
+                  className="search-item-thumb"
+                />
+                <span className="search-item-label">{img.filename}</span>
+                <CommandItemMeta>
+                  {img.modelName} ·{' '}
+                  {img.albumNumber !== null
+                    ? issue(img.albumNumber)
+                    : img.albumTitle}
+                </CommandItemMeta>
+                <CommandItemTrailing>
+                  <ImageIcon size={14} strokeWidth={1.5} aria-hidden="true" />
+                </CommandItemTrailing>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+
+        {hasQuery && hasResults && (
+          <>
+            <CommandSeparator alwaysRender />
+            <CommandGroup heading="Full search">
+              <CommandItem
+                value={`view-all:${query.trim()}`}
+                onSelect={() => closeAnd(() => onViewAll(query.trim()))}
+              >
+                <ArrowRight size={15} strokeWidth={1.5} aria-hidden="true" />
+                <span className="search-item-label">
+                  View all {result.counts.total.toLocaleString('en-US')} results
+                  for “{query.trim()}”
+                </span>
+              </CommandItem>
+            </CommandGroup>
+          </>
+        )}
+      </CommandList>
+    </CommandPalette>
+  );
+}
