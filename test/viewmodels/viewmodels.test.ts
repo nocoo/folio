@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { createClient, ApiError, thumb, full } from '../../src/api/client';
 import type { Album, Index, Model, Settings } from '../../src/api/types';
 import {
+  albumCaption,
   albumViewModel,
   archiveState,
   archiveViewModel,
@@ -17,6 +18,8 @@ import {
   firstNonEmptyTab,
   formatRoute,
   hasCuration,
+  issueRange,
+  plural,
   lightboxState,
   lightboxViewModel,
   modelDetailViewModel,
@@ -490,4 +493,22 @@ test('masonry aspect, column resolution and shortest-column placement', () => {
   expect(layout.placements[2].column).toBe(1);
   expect(layout.placements[3].column).toBe(1);
   expect(layout.totalHeight).toBe(324);
+});
+
+test('display helpers pluralize, compact issue ranges and trim captions', () => {
+  expect(plural(1, 'set')).toBe('1 set');
+  expect(plural(1200, 'frame')).toBe('1,200 frames');
+  expect(issueRange(null, null)).toBeNull();
+  expect(issueRange(7, 7)).toBe('No.007');
+  expect(issueRange(null, 1300)).toBe('No.1300');
+  expect(issueRange(1000, 1300)).toBe('No.1000–1300');
+  expect(issueRange(1300, 1000)).toBe('No.1000–1300');
+  expect(albumCaption('No.1300 Clara Lin', 'Clara Lin')).toBe('');
+  expect(albumCaption('No.1300 Clara Lin 2026-01-02 Beach', 'Clara Lin')).toBe(
+    'Beach',
+  );
+  expect(albumCaption('HD1301 Clara Lin [4K] - Rooftop', 'Clara Lin')).toBe(
+    'Rooftop',
+  );
+  expect(albumCaption('Outdoor Session', '')).toBe('Outdoor Session');
 });
