@@ -352,7 +352,7 @@ test('client routes, URL helpers, viewmodel loaders and error branches', async (
     return new Response(
       JSON.stringify(
         url === '/api/health'
-          ? { ok: true, version: '0.3.0', scanning: false, ready: true }
+          ? { ok: true, version: '0.3.1', scanning: false, ready: true }
           : url.startsWith('/api/models/')
             ? model
             : url.startsWith('/api/albums/')
