@@ -28,7 +28,7 @@ PIN defaults on at `0000`; strictly read-only media; persistent index; natural c
 
 ## Brand Commitments
 
-Folio — Personal Photography Studio Archive. Built on `@nocoo/basalt` matte surface hierarchy (L0–L3) with a restrained copper accent and top-aligned portrait framing.
+Folio — Personal Photography Studio Archive. Built on `@nocoo/basalt` matte surface hierarchy (L0–L3) with a restrained crown-red accent drawn from the Red-crowned Crane mark and top-aligned portrait framing.
 
 ## Product Principles
 

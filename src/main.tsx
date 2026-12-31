@@ -675,7 +675,7 @@ createRoot(document.getElementById('root')!).render(
   <ThemeProvider>
     <AccentProvider
       paletteOverrides={{
-        primary: { light: '23 43% 38%', dark: '28 57% 73%' },
+        primary: { light: '358 74% 46%', dark: '358 85% 66%' },
       }}
     >
       <LinkProvider>
