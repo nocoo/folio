@@ -2,16 +2,18 @@ import { useEffect, useMemo, useState } from 'react';
 import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
-import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import { Bookmark, Heart } from '@nocoo/basalt/icons';
 import type { Client } from '../api/client';
 import type { Album, Index, Model, Video } from '../api/types';
 import {
   type CurationAction,
   type CurationStore,
+  albumCaption,
   firstNonEmptyTab,
+  issueRange,
+  plural,
 } from '../viewmodels';
-import { GalleryCard, Loading, format, issue } from '../components/ui';
+import { GalleryCard, Loading, issue } from '../components/ui';
 
 type ResolvedAlbum = { album: Album; subjectName: string };
 type ResolvedVideo = { video: Video; subjectName: string };
@@ -52,7 +54,6 @@ export function CurationView({
     [data.models, modelSet],
   );
 
-  // Map album/video IDs back to their owning subject name from the loaded index.
   const albumOwner = useMemo(() => {
     const map = new Map<string, string>();
     for (const m of data.models) {
@@ -167,31 +168,17 @@ export function CurationView({
   ) : (
     <Bookmark size={32} strokeWidth={1.5} aria-hidden="true" />
   );
+  const empty = (label: string) => (
+    <Empty
+      className="empty"
+      icon={emptyIcon}
+      title={`No ${isLike ? 'liked' : 'marked'} ${label}`}
+    />
+  );
 
   return (
     <div className="page-stack view-enter">
-      <PageHeader
-        title={title}
-        description={
-          isLike
-            ? 'Curated favorite subjects, photo sets, and studio films.'
-            : 'Marked items queued for review, selection, or follow-up.'
-        }
-      />
-
-      <div className="stats-strip" aria-label={`${title} summary`}>
-        <span>
-          <strong>{format(models.length)}</strong> subjects
-        </span>
-        <i aria-hidden="true">·</i>
-        <span>
-          <strong>{format(bucket.albums.length)}</strong> photo sets
-        </span>
-        <i aria-hidden="true">·</i>
-        <span>
-          <strong>{format(bucket.videos.length)}</strong> films
-        </span>
-      </div>
+      <PageHeader title={title} />
 
       <Tabs
         value={tab}
@@ -211,147 +198,92 @@ export function CurationView({
           </TabsList>
         </div>
 
-        <div className="gallery-section">
-          <TabsContent value="models">
-            {tab === 'models' && (
-              <>
-                <SectionRule title={`${models.length} Subjects`} />
-                {models.length > 0 ? (
-                  <div className="model-grid">
-                    {models.map((m, idx) => (
-                      <GalleryCard
-                        key={m.id}
-                        id={m.id}
-                        kind="model"
-                        title={m.name}
-                        subtitle={data.series[m.series]?.name || m.series}
-                        album={m.cover}
-                        index={m.coverIndex || 0}
-                        eager={idx < 8}
-                        badge={m.latest !== null ? issue(m.latest) : 'STUDIO'}
-                        chips={[
-                          `${m.albums.length} sets`,
-                          `${format(m.images)} frames`,
-                        ]}
-                        open={() => openModel(m)}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <Empty
-                    className="empty"
-                    icon={emptyIcon}
-                    title={
-                      isLike
-                        ? 'No liked subjects yet.'
-                        : 'No marked subjects yet.'
-                    }
-                    description={
-                      isLike
-                        ? 'Click the heart on any subject card or profile header.'
-                        : 'Click the bookmark icon on any subject to mark it here.'
-                    }
+        <TabsContent value="models">
+          {tab === 'models' &&
+            (models.length ? (
+              <div className="model-grid">
+                {models.map((m, idx) => (
+                  <GalleryCard
+                    key={m.id}
+                    id={m.id}
+                    kind="model"
+                    title={m.name}
+                    album={m.cover}
+                    index={m.coverIndex || 0}
+                    eager={idx < 8}
+                    badge={issueRange(m.first, m.latest)}
+                    chips={[
+                      plural(m.albums.length, 'set'),
+                      plural(m.images, 'frame'),
+                    ]}
+                    open={() => openModel(m)}
                   />
-                )}
-              </>
-            )}
-          </TabsContent>
+                ))}
+              </div>
+            ) : (
+              empty('subjects')
+            ))}
+        </TabsContent>
 
-          <TabsContent value="albums">
-            {tab === 'albums' && (
-              <>
-                <SectionRule title={`${bucket.albums.length} Photo sets`} />
-                {loadingAlbums && !albums.length ? (
-                  <Loading />
-                ) : albums.length > 0 ? (
-                  <div className="album-grid">
-                    {albums.map(({ album, subjectName }, idx) => (
-                      <GalleryCard
-                        key={album.id}
-                        id={album.id}
-                        kind="album"
-                        title={
-                          album.number === null
-                            ? 'Editorial'
-                            : issue(album.number)
-                        }
-                        subtitle={album.title}
-                        badge={album.group}
-                        album={album.id}
-                        index={album.coverIndex || 0}
-                        eager={idx < 8}
-                        chips={[`${album.count} frames`, subjectName]}
-                        open={() => openAlbum(album)}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <Empty
-                    className="empty"
-                    icon={emptyIcon}
+        <TabsContent value="albums">
+          {tab === 'albums' &&
+            (loadingAlbums && !albums.length ? (
+              <Loading />
+            ) : albums.length ? (
+              <div className="album-grid">
+                {albums.map(({ album, subjectName }, idx) => (
+                  <GalleryCard
+                    key={album.id}
+                    id={album.id}
+                    kind="album"
                     title={
-                      isLike
-                        ? 'No liked photo sets yet.'
-                        : 'No marked photo sets yet.'
+                      album.number === null ? 'Editorial' : issue(album.number)
                     }
-                    description={
-                      isLike
-                        ? 'Like individual photo sets inside a subject page or album header.'
-                        : 'Bookmark photo sets to review or curate them here.'
-                    }
+                    subtitle={subjectName}
+                    badge={album.group}
+                    album={album.id}
+                    index={album.coverIndex || 0}
+                    eager={idx < 8}
+                    chips={[plural(album.count, 'frame')]}
+                    open={() => openAlbum(album)}
                   />
-                )}
-              </>
-            )}
-          </TabsContent>
+                ))}
+              </div>
+            ) : (
+              empty('photo sets')
+            ))}
+        </TabsContent>
 
-          <TabsContent value="videos">
-            {tab === 'videos' && (
-              <>
-                <SectionRule title={`${bucket.videos.length} Films`} />
-                {loadingVideos && !videos.length ? (
-                  <Loading />
-                ) : videos.length > 0 ? (
-                  <div className="video-list album-grid">
-                    {videos.map(({ video, subjectName }) => (
-                      <GalleryCard
-                        key={video.id}
-                        id={video.id}
-                        kind="video"
-                        title={video.title}
-                        subtitle={subjectName}
-                        badge={
-                          video.number === null
-                            ? video.group
-                            : issue(video.number)
-                        }
-                        chips={[
-                          video.group,
-                          video.name.split('.').pop()?.toUpperCase() || 'Video',
-                        ]}
-                        video
-                        open={() => openVideo(video)}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <Empty
-                    className="empty"
-                    icon={emptyIcon}
+        <TabsContent value="videos">
+          {tab === 'videos' &&
+            (loadingVideos && !videos.length ? (
+              <Loading />
+            ) : videos.length ? (
+              <div className="video-list album-grid">
+                {videos.map(({ video, subjectName }) => (
+                  <GalleryCard
+                    key={video.id}
+                    id={video.id}
+                    kind="video"
                     title={
-                      isLike ? 'No liked films yet.' : 'No marked films yet.'
+                      video.number === null
+                        ? albumCaption(video.title, subjectName) || video.title
+                        : issue(video.number)
                     }
-                    description={
-                      isLike
-                        ? 'Click the heart on any film card to save it here.'
-                        : 'Click the bookmark icon on any film card to mark it.'
-                    }
+                    subtitle={subjectName}
+                    badge={video.group}
+                    chips={[
+                      video.name.split('.').pop()?.toUpperCase() || 'Video',
+                    ]}
+                    video
+                    open={() => openVideo(video)}
                   />
-                )}
-              </>
-            )}
-          </TabsContent>
-        </div>
+                ))}
+              </div>
+            ) : (
+              empty('films')
+            ))}
+        </TabsContent>
       </Tabs>
     </div>
   );

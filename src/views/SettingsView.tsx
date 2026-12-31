@@ -1,9 +1,16 @@
 import { Badge, Button, Input, LayerCard, Switch } from '@nocoo/basalt';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
-import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import { Lock, RefreshCw } from '@nocoo/basalt/icons';
 import type { Settings, Index } from '../api/types';
 import { Choice } from '../components/ui';
+
+const scannedLabel = (data: Index) =>
+  data.scannedAt
+    ? `Indexed ${new Date(data.scannedAt).toLocaleString(undefined, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      })} · ${data.duration} ms`
+    : 'Not indexed yet';
 
 export function SettingsView({
   settings,
@@ -20,155 +27,138 @@ export function SettingsView({
   scan: () => void;
   lock: () => void;
 }) {
-  return (
-    <div className="page-stack settings-stack">
-      <PageHeader
-        title="Settings"
-        description="Access control, media directories, and studio browsing preferences."
-      />
+  const sources =
+    settings?.series
+      ?.filter((s) => s.enabled)
+      .flatMap((s) => s.sources.map((source) => ({ id: s.id, ...source }))) ??
+    [];
 
-      <SectionRule title="Access & privacy" />
+  return (
+    <div className="page-stack settings-stack view-enter">
+      <PageHeader title="Settings" />
+
       <LayerCard>
         <LayerCard.Header divided>
-          <LayerCard.Title>Session protection</LayerCard.Title>
-          <LayerCard.Description>
-            PIN settings are stored locally in DATA_DIR/settings.json.
-          </LayerCard.Description>
+          <LayerCard.Title>Access</LayerCard.Title>
         </LayerCard.Header>
         <LayerCard.Body className="settings-body">
-          <label className="setting-row">
-            <span>PIN protection</span>
+          <label className="setting-row inline">
+            <span>PIN lock</span>
             <Switch
-              aria-label="PIN protection"
+              aria-label="PIN lock"
               checked={settings?.pinEnabled ?? true}
               onCheckedChange={(pinEnabled) => save({ pinEnabled })}
             />
           </label>
           <label className="setting-row">
-            <span>PIN (plain text)</span>
+            <span>PIN</span>
             <Input
               key={settings?.pin || 'pin'}
-              aria-label="PIN (plain text)"
+              aria-label="PIN"
+              inputMode="numeric"
+              autoComplete="off"
               defaultValue={settings?.pin || ''}
               maxLength={8}
               className="setting-input"
+              disabled={settings ? !settings.pinEnabled : false}
               onBlur={(e) => {
                 if (e.target.value !== settings?.pin)
                   save({ pin: e.target.value });
               }}
             />
           </label>
-          <div className="setting-actions">
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Lock size={15} strokeWidth={1.5} aria-hidden="true" />}
-              onClick={lock}
-            >
-              Lock immediately
-            </Button>
-          </div>
         </LayerCard.Body>
+        <LayerCard.Footer className="setting-footer">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<Lock size={15} strokeWidth={1.5} aria-hidden="true" />}
+            onClick={lock}
+          >
+            Lock now
+          </Button>
+        </LayerCard.Footer>
       </LayerCard>
 
-      <SectionRule title="Media library" />
       <LayerCard>
         <LayerCard.Header divided>
-          <LayerCard.Title>Read-only archive root</LayerCard.Title>
-          <LayerCard.Description>
-            Last scan:{' '}
-            {data.scannedAt
-              ? new Date(data.scannedAt).toLocaleString()
-              : 'Never'}{' '}
-            · {data.duration} ms
-          </LayerCard.Description>
+          <LayerCard.Title>Library</LayerCard.Title>
         </LayerCard.Header>
         <LayerCard.Body className="settings-body">
           <label className="setting-row">
             <span>Media root</span>
             <Input
               key={settings?.mediaRoot || 'root'}
+              aria-label="Media root"
+              spellCheck={false}
               defaultValue={settings?.mediaRoot || ''}
-              className="setting-input"
+              className="setting-input mono-input"
               onBlur={(e) => {
                 if (e.target.value !== settings?.mediaRoot)
                   save({ mediaRoot: e.target.value });
               }}
             />
           </label>
-          <div className="source-list">
-            {settings?.series
-              ?.filter((s) => s.enabled)
-              .flatMap((s) =>
-                s.sources.map((source) => (
-                  <div key={`${s.id}:${source.dir}`} className="source-row">
-                    <span>{source.dir}</span>
-                    <Badge variant="outline">
-                      {source.group} · {source.kind}
-                    </Badge>
-                  </div>
-                )),
-              )}
-          </div>
-          <div className="setting-actions">
-            <Button
-              variant="outline"
-              size="sm"
-              loading={scanning}
-              icon={
-                <RefreshCw size={15} strokeWidth={1.5} aria-hidden="true" />
-              }
-              onClick={scan}
-            >
-              {scanning ? 'Scanning…' : 'Rescan index'}
-            </Button>
-          </div>
+          {sources.length > 0 && (
+            <LayerCard.Well className="source-list">
+              {sources.map((source) => (
+                <div key={`${source.id}:${source.dir}`} className="source-row">
+                  <span className="source-dir" title={source.dir}>
+                    {source.dir}
+                  </span>
+                  <Badge variant="outline">
+                    {source.group} · {source.kind}
+                  </Badge>
+                </div>
+              ))}
+            </LayerCard.Well>
+          )}
         </LayerCard.Body>
+        <LayerCard.Footer className="setting-footer">
+          <span className="setting-meta">{scannedLabel(data)}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            loading={scanning}
+            icon={<RefreshCw size={15} strokeWidth={1.5} aria-hidden="true" />}
+            onClick={scan}
+          >
+            Rescan
+          </Button>
+        </LayerCard.Footer>
       </LayerCard>
 
-      <SectionRule title="Browsing preferences" />
       <LayerCard>
+        <LayerCard.Header divided>
+          <LayerCard.Title>Viewing</LayerCard.Title>
+        </LayerCard.Header>
         <LayerCard.Body className="settings-body">
-          <label className="setting-row">
+          <div className="setting-row inline">
             <span>Slideshow interval</span>
             <Choice
               label="Slideshow interval"
+              className="setting-select"
               value={String(settings?.slideInterval || 3)}
               change={(value) => save({ slideInterval: Number(value) })}
               options={[2, 3, 5].map((n) => ({
                 value: String(n),
-                label: `${n} seconds`,
+                label: `${n} s`,
               }))}
             />
-          </label>
-          <label className="setting-row">
-            <span>Grid columns</span>
+          </div>
+          <div className="setting-row inline">
+            <span>Photo columns</span>
             <Choice
-              label="Grid columns"
+              label="Photo columns"
+              className="setting-select"
               value={String(settings?.gridColumns || 4)}
               change={(value) => save({ gridColumns: Number(value) })}
               options={[2, 3, 4, 5, 6].map((n) => ({
                 value: String(n),
-                label: `${n} columns`,
+                label: String(n),
               }))}
             />
-          </label>
-        </LayerCard.Body>
-      </LayerCard>
-
-      <SectionRule title="Series configuration" />
-      <LayerCard>
-        <LayerCard.Header divided>
-          <LayerCard.Title>Adapter registry preview</LayerCard.Title>
-          <LayerCard.Description>
-            Defaults live in server/domain/series/defaults.json;
-            DATA_DIR/series.json overrides them on restart.
-          </LayerCard.Description>
-        </LayerCard.Header>
-        <LayerCard.Body>
-          <pre className="config-pre">
-            {JSON.stringify(settings?.series || [], null, 2)}
-          </pre>
+          </div>
         </LayerCard.Body>
       </LayerCard>
     </div>

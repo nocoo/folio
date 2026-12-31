@@ -60,6 +60,7 @@ await fs.mkdir(screenshots, { recursive: true });
 const results = [];
 
 async function checkLayout(page, label, width) {
+  await page.waitForTimeout(500);
   const metrics = await page.evaluate(() => ({
     innerWidth,
     scrollWidth: document.documentElement.scrollWidth,
@@ -101,7 +102,7 @@ try {
     });
 
     await page.goto(url);
-    await page.getByRole('heading', { name: 'Private by design.' }).waitFor();
+    await page.getByRole('heading', { name: 'Enter PIN' }).waitFor();
     const pinFocused = await page.evaluate(
       () =>
         document.activeElement ===
@@ -111,7 +112,7 @@ try {
     await checkLayout(page, 'pin', width);
 
     await page.getByRole('textbox', { name: 'PIN' }).fill('0000');
-    await page.getByRole('button', { name: 'Unlock archive' }).click();
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click();
     await page.getByRole('heading', { name: 'Studio Archive' }).waitFor();
     await page.locator('.model-card').first().waitFor();
     await checkLayout(page, 'archive', width);
@@ -165,7 +166,7 @@ try {
     await page.locator('.video-list .card-media').first().waitFor();
     await page
       .locator('.video-list .video-card')
-      .filter({ hasText: 'HD1301' })
+      .filter({ hasText: 'No.1301' })
       .locator('.card-media')
       .click();
     await page.getByRole('dialog').waitFor();

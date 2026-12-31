@@ -2,23 +2,24 @@ import { Button, Input, Skeleton, Spinner } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@nocoo/basalt/components/select';
-import { Image as ImageIcon, RefreshCw, Search } from '@nocoo/basalt/icons';
+import { Image as ImageIcon, Search, X } from '@nocoo/basalt/icons';
 import type { Index, Model } from '../api/types';
 import {
   archiveState,
+  issueRange,
   letters,
   paginationKey,
+  plural,
   seriesGroups,
   usePagination,
 } from '../viewmodels';
-import { GalleryCard, Loading, PageBar, format, issue } from '../components/ui';
+import {
+  Choice,
+  GalleryCard,
+  Loading,
+  PageBar,
+  format,
+} from '../components/ui';
 
 export function ArchiveView({
   data,
@@ -31,8 +32,6 @@ export function ArchiveView({
   setLetter,
   sort,
   setSort,
-  favoritesOnly = false,
-  favoriteIds,
   open,
   scan,
 }: {
@@ -46,8 +45,6 @@ export function ArchiveView({
   setLetter: (v: string) => void;
   sort: string;
   setSort: (v: string) => void;
-  favoritesOnly?: boolean;
-  favoriteIds?: readonly string[];
   open: (v: Model) => void;
   scan: () => void;
 }) {
@@ -58,156 +55,143 @@ export function ArchiveView({
     dimension,
     letter,
     sort,
-    favoritesOnly ? favoriteIds : undefined,
   );
   const groups = seriesGroups(active);
   const pagination = usePagination(
     filtered,
-    paginationKey(
-      series,
-      favoritesOnly ? 'fav' : 'all',
-      search,
-      dimension,
-      letter,
-      sort,
-    ),
+    paginationKey(series, 'all', search, dimension, letter, sort),
+  );
+  const indexing =
+    (data.scanning && !data.ready) || !Object.keys(data.series).length;
+  const filtering = !!search || dimension !== 'all' || !!letter;
+  const clear = () => {
+    setSearch('');
+    setDimension('all');
+    setLetter('');
+  };
+
+  const summary = indexing ? (
+    <Skeleton height={14} width={240} />
+  ) : (
+    <span className="stats-strip">
+      {[
+        plural(active?.models || 0, 'subject'),
+        plural(active?.albums || 0, 'set'),
+        plural(active?.images || 0, 'frame'),
+        ...(active?.videos ? [plural(active.videos, 'film')] : []),
+      ].map((item, i) => (
+        <span key={item}>
+          {i > 0 && <i aria-hidden="true">·</i>}
+          {item}
+        </span>
+      ))}
+    </span>
   );
 
   return (
     <div className="page-stack view-enter">
       <PageHeader
-        title={favoritesOnly ? 'Favorites' : active?.name || 'Studio Archive'}
-        description={
-          data.scannedAt
-            ? `Personal photography studio archive · Indexed ${new Date(data.scannedAt).toLocaleString()}`
-            : 'Personal photography studio archive · Ready to scan'
-        }
-        actions={
-          <Button
-            variant="outline"
-            size="sm"
-            className="nowrap-btn desktop-only-action"
-            loading={data.scanning}
-            icon={<RefreshCw size={15} strokeWidth={1.5} aria-hidden="true" />}
-            onClick={scan}
-          >
-            {data.scanning ? 'Scanning…' : 'Refresh index'}
-          </Button>
-        }
+        title={active?.name || 'Archive'}
+        description={summary}
         filters={
-          <div className="filters-row">
-            <div className="search-field">
-              <Search
-                size={15}
-                strokeWidth={1.5}
-                className="search-icon"
-                aria-hidden="true"
+          <div className="archive-filters">
+            <div className="filters-row">
+              <div className="search-field">
+                <Search
+                  size={15}
+                  strokeWidth={1.5}
+                  className="search-icon"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  aria-label="Search subjects or issue"
+                  placeholder="Search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                {search && (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="search-clear"
+                    aria-label="Clear search"
+                    onClick={() => setSearch('')}
+                  >
+                    <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+              <Choice
+                label="Filter category"
+                value={dimension}
+                change={setDimension}
+                options={[
+                  { value: 'all', label: 'All categories' },
+                  { value: 'photo', label: 'Photo sets' },
+                  { value: 'video', label: 'Films' },
+                  ...groups.map((g) => ({
+                    value: g,
+                    label: `${g} · ${format(active?.groups[g] || 0)}`,
+                  })),
+                ]}
               />
-              <Input
-                aria-label="Search subjects or issue"
-                placeholder="Search subjects or issue…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+              <Choice
+                label="Sort"
+                value={sort}
+                change={setSort}
+                options={[
+                  { value: 'albums', label: 'Most sets' },
+                  { value: 'latest', label: 'Latest issue' },
+                  { value: 'name', label: 'Name A–Z' },
+                  { value: 'images', label: 'Most frames' },
+                ]}
               />
             </div>
-            <Select value={dimension} onValueChange={setDimension}>
-              <SelectTrigger aria-label="Filter category">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All categories</SelectItem>
-                <SelectItem value="photo">Photo sets</SelectItem>
-                <SelectItem value="video">Films</SelectItem>
-                {groups.map((g) => (
-                  <SelectItem key={g} value={g}>
-                    {g} ({format(active?.groups[g] || 0)})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={sort} onValueChange={setSort}>
-              <SelectTrigger aria-label="Sort">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="albums">Most photo sets</SelectItem>
-                <SelectItem value="latest">Latest issue</SelectItem>
-                <SelectItem value="name">Name A–Z</SelectItem>
-                <SelectItem value="images">Most frames</SelectItem>
-              </SelectContent>
-            </Select>
+            <div
+              className="alphabet"
+              role="group"
+              aria-label="Filter by letter"
+            >
+              <Button
+                variant={!letter ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={!letter}
+                onClick={() => setLetter('')}
+              >
+                All
+              </Button>
+              {letters.map((l) => (
+                <Button
+                  key={l}
+                  size="sm"
+                  variant={letter === l ? 'secondary' : 'ghost'}
+                  aria-pressed={letter === l}
+                  onClick={() => setLetter(letter === l ? '' : l)}
+                >
+                  {l}
+                </Button>
+              ))}
+            </div>
           </div>
         }
       />
 
-      <div className="archive-controls">
-        {!favoritesOnly && (
-          <div className="stats-strip" aria-label="Archive summary">
-            {data.scanning && !data.ready ? (
-              <Skeleton height={16} width={280} />
-            ) : (
-              <>
-                <span>
-                  <strong>{format(active?.models || 0)}</strong> subjects
-                </span>
-                <i aria-hidden="true">·</i>
-                <span>
-                  <strong>{format(active?.albums || 0)}</strong> sets
-                </span>
-                <i aria-hidden="true">·</i>
-                <span>
-                  <strong>{format(active?.images || 0)}</strong> frames
-                </span>
-                <i aria-hidden="true">·</i>
-                <span>
-                  <strong>{format(active?.videos || 0)}</strong> films
-                </span>
-              </>
-            )}
-          </div>
-        )}
-
-        <div className="alphabet" role="group" aria-label="Filter by letter">
-          <Button
-            variant={!letter ? 'secondary' : 'ghost'}
-            size="sm"
-            onClick={() => setLetter('')}
-          >
-            ALL
-          </Button>
-          {letters.map((l) => (
-            <Button
-              key={l}
-              size="sm"
-              variant={letter === l ? 'secondary' : 'ghost'}
-              onClick={() => setLetter(letter === l ? '' : l)}
-            >
-              {l}
-            </Button>
-          ))}
-        </div>
-      </div>
-
       <section className="gallery-section">
         <SectionRule
-          title={`${filtered.length} ${filtered.length === 1 ? 'Subject' : 'Subjects'}`}
+          title={indexing ? 'Subjects' : plural(filtered.length, 'subject')}
           actions={
             data.scanning && data.ready ? (
               <span className="scan-status" role="status">
-                <Spinner size="sm" /> Updating archive…
+                <Spinner size="sm" /> Updating
               </span>
             ) : null
           }
         />
 
-        {(data.scanning && !data.ready) || !Object.keys(data.series).length ? (
-          <>
-            <p role="status" className="muted-caption">
-              Indexing your studio archive…
-            </p>
-            <Loading />
-          </>
-        ) : (
+        {indexing ? (
+          <Loading />
+        ) : filtered.length ? (
           <div className="model-grid">
             {pagination.items.map((m, idx) => (
               <GalleryCard
@@ -218,47 +202,37 @@ export function ArchiveView({
                 album={m.cover}
                 index={m.coverIndex || 0}
                 eager={idx < 10}
-                badge={
-                  m.first !== null && m.latest !== null && m.first !== m.latest
-                    ? `${issue(m.first)} – ${issue(m.latest)}`
-                    : m.latest !== null
-                      ? issue(m.latest)
-                      : 'STUDIO'
-                }
+                badge={issueRange(m.first, m.latest)}
                 chips={[
-                  `${m.albums.length} sets`,
-                  ...(m.videos.length ? [`${m.videos.length} films`] : []),
-                  `${format(m.images)} frames`,
+                  plural(m.albums.length, 'set'),
+                  ...(m.videos.length ? [plural(m.videos.length, 'film')] : []),
+                  plural(m.images, 'frame'),
                 ]}
                 open={() => open(m)}
               />
             ))}
           </div>
-        )}
-      </section>
-
-      {!filtered.length &&
-        !data.scanning &&
-        !!Object.keys(data.series).length && (
+        ) : (
           <Empty
             className="empty"
-            icon={<ImageIcon size={36} strokeWidth={1.5} aria-hidden="true" />}
-            title={
-              favoritesOnly ? 'No favorites yet.' : 'No matching subjects.'
-            }
-            description={
-              favoritesOnly
-                ? 'Mark subjects with the heart icon to collect them here.'
-                : data.scannedAt
-                  ? 'Try another filter or search query.'
-                  : 'Refresh the index to discover your studio collection.'
+            icon={<ImageIcon size={32} strokeWidth={1.5} aria-hidden="true" />}
+            title={filtering ? 'No matches' : 'Archive is empty'}
+            action={
+              filtering ? (
+                <Button variant="outline" size="sm" onClick={clear}>
+                  Clear filters
+                </Button>
+              ) : data.scannedAt ? null : (
+                <Button variant="outline" size="sm" onClick={scan}>
+                  Scan library
+                </Button>
+              )
             }
           />
         )}
+      </section>
 
-      {filtered.length > 0 && (
-        <PageBar value={pagination} change={pagination.change} />
-      )}
+      <PageBar value={pagination} change={pagination.change} />
     </div>
   );
 }

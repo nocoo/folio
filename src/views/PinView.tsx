@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Input, ThemeToggle } from '@nocoo/basalt';
 import { LoginBadge, LoginScreen } from '@nocoo/basalt/components/login-badge';
-import { Delete, CornerDownLeft } from '@nocoo/basalt/icons';
+import { Delete } from '@nocoo/basalt/icons';
 import { authViewModel } from '../viewmodels';
 import type { Client } from '../api/client';
 
@@ -65,10 +65,8 @@ export function PinView({
           />
         }
         mark={null}
-        title="Private by design."
-        subtitle="Enter your studio PIN to continue."
+        title="Enter PIN"
         error={error || undefined}
-        status="Local Archive · Read-only"
       >
         <div className="pin-form">
           <Input
@@ -80,7 +78,7 @@ export function PinView({
             autoComplete="current-password"
             value={pin}
             maxLength={8}
-            placeholder="••••"
+            className="pin-input"
             onChange={(e) => {
               vm.clear();
               for (const c of e.target.value) vm.input(c);
@@ -89,36 +87,29 @@ export function PinView({
             }}
           />
           <div className="keypad">
-            {['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', '↵'].map(
-              (key) => (
-                <Button
-                  key={key}
-                  variant="outline"
-                  size="sm"
-                  aria-label={
-                    key === '⌫' ? 'Backspace' : key === '↵' ? 'Unlock' : key
-                  }
-                  disabled={busy}
-                  onClick={() => {
-                    setError('');
-                    if (key === '⌫') setPin(vm.backspace());
-                    else if (key === '↵') void submit();
-                    else setPin(vm.input(key));
-                  }}
-                >
-                  {key === '⌫' ? (
-                    <Delete size={15} strokeWidth={1.5} aria-hidden="true" />
-                  ) : key === '↵' ? (
-                    <CornerDownLeft
-                      size={15}
-                      strokeWidth={1.5}
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    key
-                  )}
-                </Button>
-              ),
+            {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map(
+              (key, i) =>
+                key ? (
+                  <Button
+                    key={key}
+                    variant={key === '⌫' ? 'ghost' : 'outline'}
+                    className="keypad-key"
+                    aria-label={key === '⌫' ? 'Backspace' : key}
+                    disabled={busy}
+                    onClick={() => {
+                      setError('');
+                      setPin(key === '⌫' ? vm.backspace() : vm.input(key));
+                    }}
+                  >
+                    {key === '⌫' ? (
+                      <Delete size={16} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      key
+                    )}
+                  </Button>
+                ) : (
+                  <span key={`gap-${i}`} aria-hidden="true" />
+                ),
             )}
           </div>
           <Button
@@ -127,7 +118,7 @@ export function PinView({
             loading={busy}
             onClick={() => void submit()}
           >
-            Unlock archive
+            Unlock
           </Button>
         </div>
       </LoginBadge>

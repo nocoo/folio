@@ -41,7 +41,6 @@ import {
   ArrowUp,
   Bookmark,
   Camera,
-  FolderOpen,
   Heart,
   RefreshCw,
   Settings as SettingsIcon,
@@ -127,12 +126,13 @@ function ScrollTopFab({
     return () => island.removeEventListener('scroll', onScroll);
   }, [containerRef]);
 
-  if (!visible) return null;
   return (
     <button
       type="button"
-      className="scroll-top-btn"
+      className={visible ? 'scroll-top-btn visible' : 'scroll-top-btn'}
       aria-label="Back to top"
+      aria-hidden={!visible}
+      tabIndex={visible ? 0 : -1}
       onClick={() =>
         containerRef.current?.querySelector('.folio-island')?.scrollTo({
           top: 0,
@@ -291,7 +291,7 @@ function App() {
     setScanning(true);
     void archive
       .scan()
-      .then(() => toast('Index refreshed'))
+      .then(() => toast.success('Index updated'))
       .catch(handleError)
       .finally(() => setScanning(false));
   };
@@ -315,11 +315,7 @@ function App() {
         setSettings(s);
         if (patch.gridColumns !== undefined)
           setGrid(albumColumns(s.gridColumns, window.innerWidth));
-        toast(
-          patch.pin || patch.pinEnabled !== undefined
-            ? 'Settings saved; current session kept'
-            : 'Settings saved',
-        );
+        toast.success('Saved');
       })
       .catch(handleError);
   };
@@ -338,13 +334,13 @@ function App() {
   if (locked === null) {
     return (
       <LoadingScreen
-        label="Loading studio archive…"
+        label="Loading Folio"
         mark={
           <img
             src="/logo-mark.png?v=0.3.2"
-            alt="Folio"
-            width={64}
-            height={64}
+            alt=""
+            width={80}
+            height={80}
             className="loading-mark"
           />
         }
@@ -358,6 +354,13 @@ function App() {
 
   const enabledSeries = Object.values(data.series).filter((s) => s.enabled);
   const activeSeries = data.series[series];
+  const albumOwner =
+    album &&
+    (model?.albums.some((a) => (typeof a === 'string' ? a : a.id) === album.id)
+      ? model
+      : data.models.find((m) =>
+          m.albums.some((a) => (typeof a === 'string' ? a : a.id) === album.id),
+        ));
 
   const trail: { href?: string; label: string }[] = [
     {
@@ -374,10 +377,10 @@ function App() {
   } else if (route.page === 'model' && model) {
     trail.push({ label: model.name });
   } else if (route.page === 'album' && album) {
-    if (model) {
+    if (albumOwner) {
       trail.push({
-        label: model.name,
-        href: formatRoute({ page: 'model', id: model.id }),
+        label: albumOwner.name,
+        href: formatRoute({ page: 'model', id: albumOwner.id }),
       });
     }
     trail.push({
@@ -426,7 +429,7 @@ function App() {
       </SidebarHeader>
 
       <SidebarNav aria-label="Studio navigation">
-        <SidebarGroup label="Collections">
+        <SidebarGroup label="Library">
           {enabledSeries.map((item) => (
             <SidebarItem
               key={item.id}
@@ -450,12 +453,6 @@ function App() {
         </SidebarGroup>
 
         <SidebarGroup label="Studio">
-          <SidebarItem
-            icon={<FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />}
-            label="All subjects"
-            active={route.page === 'list'}
-            onClick={() => navigate({ page: 'list' })}
-          />
           <SidebarItem
             icon={<Heart size={16} strokeWidth={1.5} aria-hidden="true" />}
             label="Likes"
@@ -615,6 +612,7 @@ function App() {
               ) : route.page === 'album' && album ? (
                 <AlbumView
                   album={album}
+                  subject={albumOwner?.name}
                   grid={grid}
                   setGrid={setGrid}
                   open={(i, playing = false) => {
@@ -641,7 +639,7 @@ function App() {
           if (!open) setVideo(null);
         }}
       >
-        <DialogContent>
+        <DialogContent size="xl">
           <DialogTitle>{video?.title || 'Film'}</DialogTitle>
           {video && (
             <VideoPlayer

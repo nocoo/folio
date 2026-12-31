@@ -45,6 +45,7 @@ export function LightboxView({
   );
   const touch = useRef<number | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  const [idle, setIdle] = useState(false);
   const current = state.index ?? 0;
   const currentSrc = full(album.id, current);
   const isImageReady = loadedSrc === currentSrc;
@@ -65,6 +66,36 @@ export function LightboxView({
   }, [vm, album, onClose]);
 
   useEffect(() => {
+    const node = box.current;
+    if (!node) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (node.querySelector('.light-hud:hover, .filmstrip-dock:hover'))
+          arm();
+        else setIdle(true);
+      }, 2800);
+    };
+    const wake = () => {
+      setIdle(false);
+      arm();
+    };
+    arm();
+    node.addEventListener('pointermove', wake, { passive: true });
+    node.addEventListener('pointerdown', wake, { passive: true });
+    node.addEventListener('focusin', wake);
+    window.addEventListener('keydown', wake);
+    return () => {
+      clearTimeout(timer);
+      node.removeEventListener('pointermove', wake);
+      node.removeEventListener('pointerdown', wake);
+      node.removeEventListener('focusin', wake);
+      window.removeEventListener('keydown', wake);
+    };
+  }, []);
+
+  useEffect(() => {
     const onFs = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
@@ -83,6 +114,17 @@ export function LightboxView({
     }
   }, [album, current]);
 
+  useEffect(() => {
+    if (!state.film) return;
+    box.current?.querySelector('.film-thumb.selected')?.scrollIntoView({
+      block: 'nearest',
+      inline: 'center',
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'instant'
+        : 'smooth',
+    });
+  }, [state.film, current]);
+
   const toggleFullscreen = async () => {
     if (document.fullscreenElement) await document.exitFullscreen();
     else await box.current?.requestFullscreen?.().catch(() => {});
@@ -98,13 +140,12 @@ export function LightboxView({
 
   return (
     <div
-      className="lightbox"
+      className={idle ? 'lightbox idle' : 'lightbox'}
       ref={box}
       role="dialog"
       aria-modal="true"
       aria-label="Image viewer"
     >
-      {/* Full-viewport photo canvas */}
       <div
         className={`light-stage ${state.film ? 'with-filmstrip' : ''}`}
         onWheel={(e) => setState(vm.zoom(e.deltaY < 0 ? 0.12 : -0.12))}
@@ -147,17 +188,31 @@ export function LightboxView({
           drag.current = null;
         }}
       >
-        <img
-          key={currentSrc}
-          draggable={false}
-          src={currentSrc}
-          className={`light-photo ${isImageReady ? 'ready' : ''}`}
+        <div
+          className="light-canvas"
           style={{
             transform: `translate(${state.pan.x}px,${state.pan.y}px) scale(${state.zoom})`,
           }}
-          onLoad={() => setLoadedSrc(currentSrc)}
-          alt={album.images[current]}
-        />
+        >
+          {!isImageReady && (
+            <img
+              key={`preview:${current}`}
+              aria-hidden="true"
+              alt=""
+              draggable={false}
+              src={thumb(album.id, current, 640)}
+              className="light-preview"
+            />
+          )}
+          <img
+            key={currentSrc}
+            draggable={false}
+            src={currentSrc}
+            className={`light-photo ${isImageReady ? 'ready' : ''}`}
+            onLoad={() => setLoadedSrc(currentSrc)}
+            alt={album.images[current]}
+          />
+        </div>
 
         <button
           type="button"
@@ -177,7 +232,6 @@ export function LightboxView({
         </button>
       </div>
 
-      {/* Unified floating top HUD: title/counter left + consolidated toolbar right */}
       <div className="light-hud">
         <div className="light-meta">
           <span className="light-title">
@@ -324,7 +378,6 @@ export function LightboxView({
         </div>
       </div>
 
-      {/* Floating translucent filmstrip drawer */}
       {state.film && (
         <div className="filmstrip-dock">
           <div className="filmstrip">
@@ -333,13 +386,15 @@ export function LightboxView({
                 key={name}
                 type="button"
                 className={i === current ? 'film-thumb selected' : 'film-thumb'}
+                aria-label={`Show image ${i + 1}`}
+                aria-current={i === current ? 'true' : undefined}
                 onClick={() => setState(vm.open(i, state.playing))}
               >
                 <img
                   loading="lazy"
                   decoding="async"
                   src={thumb(album.id, i, 120)}
-                  alt={`Image ${i + 1}`}
+                  alt=""
                 />
               </button>
             ))}
@@ -347,7 +402,6 @@ export function LightboxView({
         </div>
       )}
 
-      {/* Minimal 2px bottom progress line when slideshow is active */}
       {state.playing && (
         <div
           className="light-progress"

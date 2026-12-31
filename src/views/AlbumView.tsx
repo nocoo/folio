@@ -4,7 +4,7 @@ import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Image as ImageIcon, Play } from '@nocoo/basalt/icons';
 import { thumb } from '../api/client';
 import type { Album } from '../api/types';
-import { computeMasonryAspect } from '../viewmodels';
+import { albumCaption, computeMasonryAspect, plural } from '../viewmodels';
 import { MasonryGrid } from '../components/MasonryGrid';
 import { Choice, CurationActions, issue } from '../components/ui';
 
@@ -67,18 +67,11 @@ function MasonryPhotoTile({
         aria-label={`Open image ${index + 1}`}
       >
         {!loaded && !failed && (
-          <div className="cover-placeholder" aria-hidden="true">
-            <ImageIcon
-              size={22}
-              strokeWidth={1.5}
-              className="cover-placeholder-icon"
-            />
-          </div>
+          <div className="cover-placeholder" aria-hidden="true" />
         )}
         {failed ? (
           <div className="cover-media placeholder">
-            <ImageIcon size={24} strokeWidth={1.5} aria-hidden="true" />
-            <span>FOLIO</span>
+            <ImageIcon size={22} strokeWidth={1.5} aria-hidden="true" />
           </div>
         ) : (
           visible && (
@@ -94,9 +87,6 @@ function MasonryPhotoTile({
             />
           )
         )}
-        <span className="photo-index">
-          {String(index + 1).padStart(2, '0')}
-        </span>
       </button>
     </div>
   );
@@ -104,11 +94,13 @@ function MasonryPhotoTile({
 
 export function AlbumView({
   album,
+  subject,
   grid,
   setGrid,
   open,
 }: {
   album: Album;
+  subject?: string;
   grid: number;
   setGrid: (v: number) => void;
   open: (i: number, playing?: boolean) => void;
@@ -127,27 +119,31 @@ export function AlbumView({
     [album.dimensions],
   );
 
+  const title = album.number === null ? 'Editorial' : issue(album.number);
+  const description = [
+    albumCaption(album.title, subject || ''),
+    album.group,
+    plural(album.count, 'frame'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <div className="page-stack view-enter">
       <PageHeader
-        title={
-          album.number === null ? 'Editorial Session' : issue(album.number)
-        }
-        description={`${album.title} · ${album.group} · ${album.count} frames`}
+        title={title}
+        description={description}
         actions={
           <div className="album-actions">
             <CurationActions
               kind="album"
               id={album.id}
-              title={
-                album.number === null
-                  ? 'Editorial Session'
-                  : issue(album.number)
-              }
+              title={title}
               variant="outline"
             />
             <Choice
               label="Grid"
+              size="sm"
               className="grid-select"
               value={String(grid)}
               change={(value) => setGrid(Number(value))}

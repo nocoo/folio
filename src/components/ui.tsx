@@ -15,14 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@nocoo/basalt/components/select';
-import {
-  ArrowRight,
-  Bookmark,
-  Film,
-  Heart,
-  Image as ImageIcon,
-  Play,
-} from '@nocoo/basalt/icons';
+import { Bookmark, Heart, Image as ImageIcon, Play } from '@nocoo/basalt/icons';
 import {
   type CurationKind,
   useCurationItem,
@@ -30,7 +23,6 @@ import {
 import type { paginate } from '../viewmodels/paginationViewModel';
 import { thumb } from '../api/client';
 
-// Viewport-aware progressive cover with visible shimmer placeholder and zero layout shift.
 export function Cover({
   album,
   index = 0,
@@ -84,23 +76,14 @@ export function Cover({
   if (!album || isFailed) {
     return (
       <div className={`cover-media placeholder ${className}`}>
-        <ImageIcon size={24} strokeWidth={1.5} aria-hidden="true" />
-        <span>FOLIO</span>
+        <ImageIcon size={22} strokeWidth={1.5} aria-hidden="true" />
       </div>
     );
   }
 
   return (
     <div ref={hostRef} className={`cover-media ${className}`}>
-      {!isLoaded && (
-        <div className="cover-placeholder" aria-hidden="true">
-          <ImageIcon
-            size={22}
-            strokeWidth={1.5}
-            className="cover-placeholder-icon"
-          />
-        </div>
-      )}
+      {!isLoaded && <div className="cover-placeholder" aria-hidden="true" />}
       {visible && (
         <img
           ref={imgRef}
@@ -162,16 +145,16 @@ export function ModelSkeleton() {
     <div className="page-stack" role="status" aria-label="Loading subject">
       <div className="skeleton-header">
         <Skeleton height={26} width={180} />
-        <Skeleton height={14} width={220} />
+        <Skeleton height={14} width={120} />
       </div>
-      <LayerCard>
+      <LayerCard className="profile-card">
         <div className="profile-layout">
           <Skeleton variant="block" className="profile-cover" />
           <div className="profile-stats">
             {Array.from({ length: 4 }, (_, i) => (
               <div key={i} className="profile-stat">
-                <Skeleton height={22} width={64} />
-                <Skeleton height={12} width={52} />
+                <Skeleton height={11} width={40} />
+                <Skeleton height={20} width={56} />
               </div>
             ))}
           </div>
@@ -182,22 +165,25 @@ export function ModelSkeleton() {
   );
 }
 
+const SKELETON_RATIOS = ['3 / 4', '2 / 3', '4 / 5', '3 / 4', '1 / 1', '2 / 3'];
+
 export function AlbumSkeleton({ columns = 4 }: { columns?: number }) {
   return (
     <div className="page-stack" role="status" aria-label="Loading photo set">
       <div className="skeleton-header">
         <Skeleton height={26} width={140} />
-        <Skeleton height={14} width={260} />
+        <Skeleton height={14} width={200} />
       </div>
       <div
-        className="photo-grid"
+        className="photo-skeleton"
         style={{ '--photo-columns': columns } as React.CSSProperties}
       >
         {Array.from({ length: 12 }, (_, i) => (
           <Skeleton
             key={i}
             variant="block"
-            className="skeleton-cover photo-tile-skeleton"
+            className="photo-tile-skeleton"
+            style={{ aspectRatio: SKELETON_RATIOS[i % SKELETON_RATIOS.length] }}
           />
         ))}
       </div>
@@ -283,7 +269,7 @@ export function GalleryCard({
   title: string;
   subtitle?: string;
   date?: string | null;
-  badge: string;
+  badge?: string | null;
   album?: string | null;
   index?: number;
   chips: string[];
@@ -303,21 +289,15 @@ export function GalleryCard({
         >
           <div className="cover">
             {video ? (
-              <div className="placeholder">
-                <Film size={26} strokeWidth={1.5} aria-hidden="true" />
-                <span>FILM</span>
+              <div className="placeholder film-placeholder">
+                <span className="film-play" aria-hidden="true">
+                  <Play size={18} strokeWidth={1.5} fill="currentColor" />
+                </span>
               </div>
             ) : (
               <Cover album={album || null} index={index} eager={eager} />
             )}
-            <span className="card-index">{badge}</span>
-            <span className="card-arrow" aria-hidden="true">
-              {video ? (
-                <Play size={15} strokeWidth={1.5} />
-              ) : (
-                <ArrowRight size={15} strokeWidth={1.5} />
-              )}
-            </span>
+            {badge && <span className="card-index">{badge}</span>}
           </div>
         </button>
         <div className="model-info">
@@ -325,16 +305,17 @@ export function GalleryCard({
             <h2>{title}</h2>
           </button>
           {subtitle && <p className="card-subtitle">{subtitle}</p>}
-          {date && (
-            <span className="card-date" aria-label={`Date ${date}`}>
-              {date}
-            </span>
-          )}
+          {date && <time className="card-date">{date}</time>}
         </div>
       </LayerCard.Body>
       <LayerCard.Footer className="gallery-card-footer">
         <span className="card-meta" title={chips.join(' · ')}>
-          {chips.join(' · ')}
+          {chips.map((chip, i) => (
+            <span key={chip} className="card-chip">
+              {i > 0 && ' · '}
+              {chip}
+            </span>
+          ))}
         </span>
         <CurationActions kind={kind} id={id} title={title} />
       </LayerCard.Footer>
@@ -348,16 +329,18 @@ export function Choice({
   options,
   change,
   className = '',
+  size,
 }: {
   label: string;
   value: string;
   options: { value: string; label: string }[];
   change: (value: string) => void;
   className?: string;
+  size?: 'sm' | 'md';
 }) {
   return (
     <Select value={value} onValueChange={change}>
-      <SelectTrigger aria-label={label} className={className}>
+      <SelectTrigger aria-label={label} className={className} size={size}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -378,6 +361,7 @@ export function PageBar({
   value: ReturnType<typeof paginate>;
   change: (page: number) => void;
 }) {
+  if (value.pages <= 1) return null;
   return (
     <div className="pagination-bar">
       <span aria-live="polite" className="pagination-summary">

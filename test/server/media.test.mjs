@@ -234,11 +234,11 @@ test('video UI shows an actionable fallback without mounting unsupported formats
   for (const name of ['Dora.wmv', 'Dora.AVI']) {
     const html = render(name, false);
     expect(html).not.toContain('<video');
-    expect(html).toContain('Download to play this video.');
+    expect(html).toContain('Download to play');
     expect(html).toContain('libx264 and aac');
     expect(html).toContain('/api/video/video?download=1');
     expect(render(name, true)).toContain('<video');
   }
   expect(render('Dora.MP4', false)).toContain('<video');
-  expect(render('Dora.MP4', false, true)).toContain('Playback unavailable');
+  expect(render('Dora.MP4', false, true)).toContain('Download to play');
 });
