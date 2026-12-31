@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 const root = fileURLToPath(new URL('../', import.meta.url));
 export const dsmSizes = [16, 24, 32, 48, 64, 72, 256];
 export const webSizes = {
@@ -91,53 +92,201 @@ function roundedCoverage(x, y, size) {
   const dy = Math.max(radius - y, 0, y - edge);
   return dx * dx + dy * dy <= radius * radius;
 }
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  return pb <= pc ? b : c;
+}
+function decodePng(data) {
+  if (
+    data.length < 8 ||
+    data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a'
+  )
+    throw new Error('Invalid PNG signature');
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let headerSeen = false;
+  const idats = [];
+  while (offset < data.length) {
+    if (offset + 12 > data.length) throw new Error('Truncated PNG chunk');
+    const length = data.readUInt32BE(offset);
+    const type = data.toString('ascii', offset + 4, offset + 8);
+    const bodyStart = offset + 8;
+    const bodyEnd = bodyStart + length;
+    if (bodyEnd + 4 > data.length) throw new Error('Truncated PNG chunk body');
+    const body = data.subarray(bodyStart, bodyEnd);
+    if (type === 'IHDR') {
+      if (length !== 13) throw new Error('Invalid PNG IHDR chunk');
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      const bitDepth = body[8];
+      const colorType = body[9];
+      const compression = body[10];
+      const filter = body[11];
+      const interlace = body[12];
+      if (
+        width === 0 ||
+        height === 0 ||
+        bitDepth !== 8 ||
+        colorType !== 6 ||
+        compression !== 0 ||
+        filter !== 0 ||
+        interlace !== 0
+      )
+        throw new Error('Unsupported PNG format (expected 8-bit RGBA)');
+      headerSeen = true;
+    } else if (type === 'IDAT') {
+      idats.push(body);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = bodyEnd + 4;
+  }
+  if (!headerSeen || idats.length === 0) throw new Error('Incomplete PNG data');
+  const stride = width * 4;
+  const raw = inflateSync(Buffer.concat(idats));
+  if (raw.length !== height * (stride + 1))
+    throw new Error('Invalid PNG raster length');
+  const pixels = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (stride + 1);
+    const filter = raw[rowStart];
+    const outRow = y * stride;
+    for (let x = 0; x < stride; x++) {
+      const value = raw[rowStart + 1 + x];
+      const a = x >= 4 ? pixels[outRow + x - 4] : 0;
+      const b = y > 0 ? pixels[outRow - stride + x] : 0;
+      const c = y > 0 && x >= 4 ? pixels[outRow - stride + x - 4] : 0;
+      let decoded = value;
+      if (filter === 1) decoded = (value + a) & 255;
+      else if (filter === 2) decoded = (value + b) & 255;
+      else if (filter === 3) decoded = (value + ((a + b) >> 1)) & 255;
+      else if (filter === 4) decoded = (value + paeth(a, b, c)) & 255;
+      else if (filter !== 0)
+        throw new Error(`Unsupported PNG filter: ${filter}`);
+      pixels[outRow + x] = decoded;
+    }
+  }
+  return { width, height, pixels };
+}
+function sinc(x) {
+  if (x === 0) return 1;
+  const px = Math.PI * x;
+  return Math.sin(px) / px;
+}
+function lanczos(x, lobes = 3) {
+  if (Math.abs(x) >= lobes) return 0;
+  return sinc(x) * sinc(x / lobes);
+}
+function buildLanczosFilters(srcSize, dstSize, lobes = 3) {
+  const scale = Math.max(1, srcSize / dstSize);
+  const radius = lobes * scale;
+  const filters = new Array(dstSize);
+  for (let d = 0; d < dstSize; d++) {
+    const center = ((d + 0.5) * srcSize) / dstSize - 0.5;
+    const start = Math.max(0, Math.floor(center - radius));
+    const end = Math.min(srcSize - 1, Math.ceil(center + radius));
+    const weights = new Float64Array(end - start + 1);
+    let sum = 0;
+    for (let s = start; s <= end; s++) {
+      const weight = lanczos((s - center) / scale, lobes);
+      weights[s - start] = weight;
+      sum += weight;
+    }
+    for (let i = 0; i < weights.length; i++) weights[i] /= sum;
+    filters[d] = { start, weights };
+  }
+  return filters;
+}
+function compositeBackground(pixels, width, height) {
+  const rgb = new Float64Array(width * height * 3);
+  for (let i = 0, j = 0; i < pixels.length; i += 4, j += 3) {
+    const alpha = pixels[i + 3] / 255;
+    const inv = 1 - alpha;
+    rgb[j] = pixels[i] * alpha + background[0] * inv;
+    rgb[j + 1] = pixels[i + 1] * alpha + background[1] * inv;
+    rgb[j + 2] = pixels[i + 2] * alpha + background[2] * inv;
+  }
+  return rgb;
+}
+function resizeRgbLanczos(rgb, srcW, srcH, dstW, dstH) {
+  const xFilters = buildLanczosFilters(srcW, dstW);
+  const yFilters =
+    srcW === srcH && dstW === dstH ? xFilters : buildLanczosFilters(srcH, dstH);
+  const horizontal = new Float64Array(srcH * dstW * 3);
+  for (let y = 0; y < srcH; y++) {
+    const srcRow = y * srcW * 3;
+    const tmpRow = y * dstW * 3;
+    for (let x = 0; x < dstW; x++) {
+      const { start, weights } = xFilters[x];
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let k = 0; k < weights.length; k++) {
+        const w = weights[k];
+        const idx = srcRow + (start + k) * 3;
+        r += rgb[idx] * w;
+        g += rgb[idx + 1] * w;
+        b += rgb[idx + 2] * w;
+      }
+      const out = tmpRow + x * 3;
+      horizontal[out] = r;
+      horizontal[out + 1] = g;
+      horizontal[out + 2] = b;
+    }
+  }
+  const pixels = Buffer.alloc(dstW * dstH * 4);
+  for (let y = 0; y < dstH; y++) {
+    const { start, weights } = yFilters[y];
+    for (let x = 0; x < dstW; x++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let k = 0; k < weights.length; k++) {
+        const w = weights[k];
+        const idx = ((start + k) * dstW + x) * 3;
+        r += horizontal[idx] * w;
+        g += horizontal[idx + 1] * w;
+        b += horizontal[idx + 2] * w;
+      }
+      const out = (y * dstW + x) * 4;
+      pixels[out] = Math.max(0, Math.min(255, Math.round(r)));
+      pixels[out + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      pixels[out + 2] = Math.max(0, Math.min(255, Math.round(b)));
+      pixels[out + 3] = 255;
+    }
+  }
+  return pixels;
+}
 export async function craneIcon(size, base = root, rounded = false) {
   const source = path.join(base, 'assets/logo-crane-original.png');
-  await fs.access(source);
-  const result = spawnSync(
-    'ffmpeg',
-    [
-      '-nostdin',
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-i',
-      source,
-      '-vf',
-      `scale=${size}:${size}:flags=lanczos,format=rgba`,
-      '-frames:v',
-      '1',
-      '-f',
-      'rawvideo',
-      '-pix_fmt',
-      'rgba',
-      'pipe:1',
-    ],
-    { maxBuffer: size * size * 4 + 1024 },
+  const decoded = decodePng(await fs.readFile(source));
+  const composited = compositeBackground(
+    decoded.pixels,
+    decoded.width,
+    decoded.height,
   );
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(result.stderr.toString());
-  const pixels = result.stdout;
-  if (pixels.length !== size * size * 4)
-    throw new Error(`Invalid icon raster: ${size}`);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const i = (y * size + x) * 4;
-      const alpha = pixels[i + 3] / 255;
-      for (let c = 0; c < 3; c++)
-        pixels[i + c] = Math.round(
-          pixels[i + c] * alpha + background[c] * (1 - alpha),
-        );
-      let coverage = 1;
-      if (rounded) {
+  const pixels = resizeRgbLanczos(
+    composited,
+    decoded.width,
+    decoded.height,
+    size,
+    size,
+  );
+  if (rounded) {
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
         let inside = 0;
         for (let sy = 0; sy < 4; sy++)
           for (let sx = 0; sx < 4; sx++)
             if (roundedCoverage(x + (sx + 0.5) / 4, y + (sy + 0.5) / 4, size))
               inside++;
-        coverage = inside / 16;
+        pixels[(y * size + x) * 4 + 3] = Math.round((inside / 16) * 255);
       }
-      pixels[i + 3] = Math.round(coverage * 255);
     }
   }
   return encode(size, pixels);

@@ -7,7 +7,7 @@ Docs: [README](README.md) · [Product](PRODUCT.md) · [Design](DESIGN.md) · [Re
 
 - Local dev runs at `https://folio.dev.hexly.ai` (`127.0.0.1:7074`) via `bun run dev:local` with synthetic fixtures under `.local/`.
 - Run `bun run check`, `bun run test:unit:coverage && bun run check:coverage`, `bun run test:integration`, `bun run test:browser`, and `bun run test:package`.
-- `bun run build` runs `scripts/icons.mjs` (requires `ffmpeg`) before `vite build`; `vite dev` alone does not proxy the API.
+- `bun run build` runs `scripts/icons.mjs` before `vite build`; `vite dev` alone does not proxy the API.
 - Activate repo hooks once per clone via `git config core.hooksPath .githooks`.
 
 ## Invariants
