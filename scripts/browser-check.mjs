@@ -92,6 +92,10 @@ try {
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
+    page.on('response', (res) => {
+      if (res.status() >= 400 && !res.url().includes('/api/video/'))
+        errors.push(`HTTP ${res.status()} ${res.url()}`);
+    });
     page.on('console', (message) => {
       if (message.type() === 'error') errors.push(message.text());
     });

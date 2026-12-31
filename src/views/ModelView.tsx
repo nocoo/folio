@@ -56,7 +56,7 @@ export function ModelView({
   );
 
   return (
-    <div className="page-stack">
+    <div className="page-stack view-enter">
       <PageHeader
         title={model.name}
         description={`${model.series} · ${model.groups.join(' · ')}`}
@@ -106,7 +106,10 @@ export function ModelView({
           </TabsList>
           <div className="inline-filters">
             <Select value={group} onValueChange={setGroup}>
-              <SelectTrigger aria-label="Filter group">
+              <SelectTrigger
+                aria-label="Filter group"
+                className="compact-select"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -119,7 +122,10 @@ export function ModelView({
               </SelectContent>
             </Select>
             <Select value={sort} onValueChange={setSort}>
-              <SelectTrigger aria-label="Sort issues">
+              <SelectTrigger
+                aria-label="Sort issues"
+                className="compact-select"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -131,69 +137,80 @@ export function ModelView({
           </div>
         </div>
 
-        <SectionRule
-          title={
-            tab === 'videos'
-              ? `${items.length} Films`
-              : `${items.length} Photo sets`
-          }
-        />
+        <div className="gallery-section">
+          <SectionRule
+            title={
+              tab === 'videos'
+                ? `${items.length} Films`
+                : `${items.length} Photo sets`
+            }
+          />
 
-        <TabsContent value="albums">
-          <div className="album-grid">
-            {(pagination.items as Album[]).map((a) => (
-              <GalleryCard
-                key={a.id}
-                id={a.id}
-                kind="album"
-                title={a.number === null ? 'Editorial' : issue(a.number)}
-                subtitle={a.title}
-                date={dateOf(a)}
-                badge={a.group}
-                album={a.id}
-                index={a.coverIndex || 0}
-                chips={[`${a.count} frames`, model.name]}
-                open={() => openAlbum(a)}
-              />
-            ))}
-          </div>
-          {!items.length && (
-            <Empty
-              className="empty"
-              title="No photo sets yet."
-              description="Try another group or refresh the index."
-            />
-          )}
-        </TabsContent>
+          <TabsContent value="albums">
+            {tab === 'albums' && (
+              <>
+                <div className="album-grid">
+                  {(pagination.items as Album[]).map((a, idx) => (
+                    <GalleryCard
+                      key={a.id}
+                      id={a.id}
+                      kind="album"
+                      title={a.number === null ? 'Editorial' : issue(a.number)}
+                      subtitle={a.title}
+                      date={dateOf(a)}
+                      badge={a.group}
+                      album={a.id}
+                      index={a.coverIndex || 0}
+                      eager={idx < 10}
+                      chips={[`${a.count} frames`, model.name]}
+                      open={() => openAlbum(a)}
+                    />
+                  ))}
+                </div>
+                {!items.length && (
+                  <Empty
+                    className="empty"
+                    title="No photo sets yet."
+                    description="Try another group or refresh the index."
+                  />
+                )}
+              </>
+            )}
+          </TabsContent>
 
-        <TabsContent value="videos">
-          <div className="video-list album-grid">
-            {(pagination.items as Video[]).map((v) => (
-              <GalleryCard
-                key={v.id}
-                id={v.id}
-                kind="video"
-                title={v.title}
-                subtitle={model.name}
-                date={dateOf(v)}
-                badge={v.number === null ? v.group : issue(v.number)}
-                chips={[
-                  v.group,
-                  v.name.split('.').pop()?.toUpperCase() || 'Video',
-                ]}
-                video
-                open={() => openVideo(v)}
-              />
-            ))}
-          </div>
-          {!items.length && (
-            <Empty
-              className="empty"
-              title="No films yet."
-              description="Try another group or refresh the index."
-            />
-          )}
-        </TabsContent>
+          <TabsContent value="videos">
+            {tab === 'videos' && (
+              <>
+                <div className="video-list album-grid">
+                  {(pagination.items as Video[]).map((v) => (
+                    <GalleryCard
+                      key={v.id}
+                      id={v.id}
+                      kind="video"
+                      title={v.title}
+                      subtitle={model.name}
+                      date={dateOf(v)}
+                      badge={v.number === null ? v.group : issue(v.number)}
+                      chips={[
+                        v.group,
+                        v.name.split('.').pop()?.toUpperCase() || 'Video',
+                      ]}
+                      video
+                      open={() => openVideo(v)}
+                    />
+                  ))}
+                </div>
+                {!items.length && (
+                  <Empty
+                    className="empty"
+                    title="No films yet."
+                    description="Try another group or refresh the index."
+                  />
+                )}
+              </>
+            )}
+          </TabsContent>
+        </div>
       </Tabs>
 
       {items.length > 0 && (

@@ -60,7 +60,7 @@ export function PinView({
         }
         mark={null}
         title="Private by design."
-        subtitle="Enter your studio PIN to open the archive."
+        subtitle="Enter your studio PIN to continue."
         error={error || undefined}
         status="Local Archive · Read-only"
       >

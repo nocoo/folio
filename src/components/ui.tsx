@@ -1,6 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  Badge,
   Button,
   LayerCard,
   Pagination,
@@ -27,31 +26,71 @@ import { useFavorite } from '../viewmodels/favoritesViewModel';
 import type { paginate } from '../viewmodels/paginationViewModel';
 import { thumb } from '../api/client';
 
+// Viewport-aware progressive cover with shimmer placeholder and smooth decode reveal.
 export function Cover({
   album,
   index = 0,
   className = '',
+  eager = false,
 }: {
   album: string | null;
   index?: number;
   className?: string;
+  eager?: boolean;
 }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(
+    () => eager || typeof IntersectionObserver === 'undefined',
+  );
   const [failed, setFailed] = useState('');
   const [loaded, setLoaded] = useState('');
   const key = `${album}:${index}`;
-  return album && failed !== key ? (
-    <img
-      className={`${className} gallery-image ${loaded === key ? 'loaded' : ''}`}
-      src={thumb(album, index)}
-      loading="lazy"
-      onLoad={() => setLoaded(key)}
-      onError={() => setFailed(key)}
-      alt=""
-    />
-  ) : (
-    <div className={`placeholder ${className}`}>
-      <ImageIcon size={28} strokeWidth={1.5} aria-hidden="true" />
-      <span>FOLIO</span>
+  const isLoaded = loaded === key;
+  const isFailed = failed === key;
+
+  useEffect(() => {
+    if (visible || !album) return;
+    const node = hostRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '320px 0px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible, album]);
+
+  if (!album || isFailed) {
+    return (
+      <div className={`placeholder ${className}`}>
+        <ImageIcon size={26} strokeWidth={1.5} aria-hidden="true" />
+        <span>FOLIO</span>
+      </div>
+    );
+  }
+
+  return (
+    <div ref={hostRef} className={`cover-media ${className}`}>
+      {!isLoaded && <div className="cover-shimmer" aria-hidden="true" />}
+      {visible && (
+        <img
+          className={`gallery-image ${isLoaded ? 'loaded' : ''}`}
+          src={thumb(album, index)}
+          loading={eager ? 'eager' : 'lazy'}
+          decoding="async"
+          onLoad={() => setLoaded(key)}
+          onError={() => setFailed(key)}
+          alt=""
+        />
+      )}
     </div>
   );
 }
@@ -86,12 +125,60 @@ export function Loading() {
           aria-hidden="true"
         >
           <Skeleton variant="block" className="skeleton-cover" />
-          <LayerCard.Body>
-            <Skeleton height={16} />
-            <Skeleton height={12} width="65%" />
+          <LayerCard.Body className="skeleton-body">
+            <Skeleton height={15} width="72%" />
+            <Skeleton height={11} width="52%" />
           </LayerCard.Body>
         </LayerCard>
       ))}
+    </div>
+  );
+}
+
+export function ModelSkeleton() {
+  return (
+    <div className="page-stack" role="status" aria-label="Loading subject">
+      <div className="skeleton-header">
+        <Skeleton height={26} width={180} />
+        <Skeleton height={14} width={220} />
+      </div>
+      <LayerCard>
+        <div className="profile-layout">
+          <Skeleton variant="block" className="profile-cover" />
+          <div className="profile-stats">
+            {Array.from({ length: 4 }, (_, i) => (
+              <div key={i} className="profile-stat">
+                <Skeleton height={22} width={64} />
+                <Skeleton height={12} width={52} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </LayerCard>
+      <Loading />
+    </div>
+  );
+}
+
+export function AlbumSkeleton({ columns = 4 }: { columns?: number }) {
+  return (
+    <div className="page-stack" role="status" aria-label="Loading photo set">
+      <div className="skeleton-header">
+        <Skeleton height={26} width={140} />
+        <Skeleton height={14} width={260} />
+      </div>
+      <div
+        className="photo-grid"
+        style={{ '--photo-columns': columns } as React.CSSProperties}
+      >
+        {Array.from({ length: 12 }, (_, i) => (
+          <Skeleton
+            key={i}
+            variant="block"
+            className="skeleton-cover photo-tile-skeleton"
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -108,6 +195,7 @@ export function GalleryCard({
   open,
   kind = 'album',
   video = false,
+  eager = false,
 }: {
   id: string;
   title: string;
@@ -120,6 +208,7 @@ export function GalleryCard({
   open: () => void;
   kind?: 'model' | 'album' | 'video';
   video?: boolean;
+  eager?: boolean;
 }) {
   const favorite = useFavorite(id);
   return (
@@ -134,18 +223,18 @@ export function GalleryCard({
           <div className="cover">
             {video ? (
               <div className="placeholder">
-                <Film size={28} strokeWidth={1.5} aria-hidden="true" />
+                <Film size={26} strokeWidth={1.5} aria-hidden="true" />
                 <span>FILM</span>
               </div>
             ) : (
-              <Cover album={album || null} index={index} />
+              <Cover album={album || null} index={index} eager={eager} />
             )}
-            <Badge className="card-index">{badge}</Badge>
+            <span className="card-index">{badge}</span>
             <span className="card-arrow" aria-hidden="true">
               {video ? (
-                <Play size={16} strokeWidth={1.5} />
+                <Play size={15} strokeWidth={1.5} />
               ) : (
-                <ArrowRight size={16} strokeWidth={1.5} />
+                <ArrowRight size={15} strokeWidth={1.5} />
               )}
             </span>
           </div>
@@ -163,13 +252,9 @@ export function GalleryCard({
         </div>
       </LayerCard.Body>
       <LayerCard.Footer className="gallery-card-footer">
-        <div className="card-chips">
-          {chips.map((chip) => (
-            <Badge key={chip} variant="outline">
-              {chip}
-            </Badge>
-          ))}
-        </div>
+        <span className="card-meta" title={chips.join(' · ')}>
+          {chips.join(' · ')}
+        </span>
         <Hint label={favorite.active ? 'Remove favorite' : 'Add to favorites'}>
           <Button
             size="icon-sm"
@@ -201,15 +286,17 @@ export function Choice({
   value,
   options,
   change,
+  className = '',
 }: {
   label: string;
   value: string;
   options: { value: string; label: string }[];
   change: (value: string) => void;
+  className?: string;
 }) {
   return (
     <Select value={value} onValueChange={change}>
-      <SelectTrigger aria-label={label}>
+      <SelectTrigger aria-label={label} className={className}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

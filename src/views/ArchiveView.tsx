@@ -75,7 +75,7 @@ export function ArchiveView({
   );
 
   return (
-    <div className="page-stack">
+    <div className="page-stack view-enter">
       <PageHeader
         title={favoritesOnly ? 'Favorites' : active?.name || 'Studio Archive'}
         description={
@@ -140,89 +140,94 @@ export function ArchiveView({
         }
       />
 
-      {!favoritesOnly && (
-        <StatGrid columns={4}>
-          {[
-            ['Subjects', active?.models],
-            ['Photo sets', active?.albums],
-            ['Frames', active?.images],
-            ['Films', active?.videos],
-          ].map(([label, value]) => (
-            <StatCard
-              key={String(label)}
-              title={String(label)}
-              value={Number(value || 0)}
-              loading={data.scanning && !data.ready}
-            />
-          ))}
-        </StatGrid>
-      )}
+      <div className="archive-controls">
+        {!favoritesOnly && (
+          <StatGrid columns={4}>
+            {[
+              ['Subjects', active?.models],
+              ['Photo sets', active?.albums],
+              ['Frames', active?.images],
+              ['Films', active?.videos],
+            ].map(([label, value]) => (
+              <StatCard
+                key={String(label)}
+                title={String(label)}
+                value={Number(value || 0)}
+                loading={data.scanning && !data.ready}
+              />
+            ))}
+          </StatGrid>
+        )}
 
-      <div className="alphabet" role="group" aria-label="Filter by letter">
-        <Button
-          variant={!letter ? 'secondary' : 'ghost'}
-          size="sm"
-          onClick={() => setLetter('')}
-        >
-          ALL
-        </Button>
-        {letters.map((l) => (
+        <div className="alphabet" role="group" aria-label="Filter by letter">
           <Button
-            key={l}
+            variant={!letter ? 'secondary' : 'ghost'}
             size="sm"
-            variant={letter === l ? 'secondary' : 'ghost'}
-            onClick={() => setLetter(letter === l ? '' : l)}
+            onClick={() => setLetter('')}
           >
-            {l}
+            ALL
           </Button>
-        ))}
-      </div>
-
-      <SectionRule
-        title={`${filtered.length} ${filtered.length === 1 ? 'Subject' : 'Subjects'}`}
-        actions={
-          data.scanning && data.ready ? (
-            <span className="scan-status" role="status">
-              <Spinner size="sm" /> Updating archive…
-            </span>
-          ) : null
-        }
-      />
-
-      {(data.scanning && !data.ready) || !Object.keys(data.series).length ? (
-        <>
-          <p role="status" className="muted-caption">
-            Indexing your studio archive…
-          </p>
-          <Loading />
-        </>
-      ) : (
-        <div className="model-grid">
-          {pagination.items.map((m) => (
-            <GalleryCard
-              key={m.id}
-              id={m.id}
-              kind="model"
-              title={m.name}
-              album={m.cover}
-              index={m.coverIndex || 0}
-              badge={
-                m.first !== null && m.latest !== null && m.first !== m.latest
-                  ? `${issue(m.first)} – ${issue(m.latest)}`
-                  : m.latest !== null
-                    ? issue(m.latest)
-                    : 'STUDIO'
-              }
-              chips={[
-                `${m.albums.length} sets`,
-                ...(m.videos.length ? [`${m.videos.length} films`] : []),
-                `${format(m.images)} frames`,
-              ]}
-              open={() => open(m)}
-            />
+          {letters.map((l) => (
+            <Button
+              key={l}
+              size="sm"
+              variant={letter === l ? 'secondary' : 'ghost'}
+              onClick={() => setLetter(letter === l ? '' : l)}
+            >
+              {l}
+            </Button>
           ))}
         </div>
-      )}
+      </div>
+
+      <section className="gallery-section">
+        <SectionRule
+          title={`${filtered.length} ${filtered.length === 1 ? 'Subject' : 'Subjects'}`}
+          actions={
+            data.scanning && data.ready ? (
+              <span className="scan-status" role="status">
+                <Spinner size="sm" /> Updating archive…
+              </span>
+            ) : null
+          }
+        />
+
+        {(data.scanning && !data.ready) || !Object.keys(data.series).length ? (
+          <>
+            <p role="status" className="muted-caption">
+              Indexing your studio archive…
+            </p>
+            <Loading />
+          </>
+        ) : (
+          <div className="model-grid">
+            {pagination.items.map((m, idx) => (
+              <GalleryCard
+                key={m.id}
+                id={m.id}
+                kind="model"
+                title={m.name}
+                album={m.cover}
+                index={m.coverIndex || 0}
+                eager={idx < 10}
+                badge={
+                  m.first !== null && m.latest !== null && m.first !== m.latest
+                    ? `${issue(m.first)} – ${issue(m.latest)}`
+                    : m.latest !== null
+                      ? issue(m.latest)
+                      : 'STUDIO'
+                }
+                chips={[
+                  `${m.albums.length} sets`,
+                  ...(m.videos.length ? [`${m.videos.length} films`] : []),
+                  `${format(m.images)} frames`,
+                ]}
+                open={() => open(m)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
 
       {!filtered.length &&
         !data.scanning &&

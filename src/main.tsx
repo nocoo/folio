@@ -38,6 +38,7 @@ import {
 } from '@nocoo/basalt/components/app-shell';
 import { LoadingScreen } from '@nocoo/basalt/components/loading-screen';
 import {
+  ArrowUp,
   Camera,
   FolderOpen,
   Heart,
@@ -70,7 +71,7 @@ import {
   parseRoute,
   settingsViewModel,
 } from './viewmodels';
-import { Loading, issue } from './components/ui';
+import { AlbumSkeleton, Loading, ModelSkeleton, issue } from './components/ui';
 import { VideoPlayer } from './components/video-player';
 import { PinView } from './views/PinView';
 import { ArchiveView } from './views/ArchiveView';
@@ -130,7 +131,17 @@ function App() {
   const [loadingRoute, setLoadingRoute] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [showTop, setShowTop] = useState(false);
   const mobileTriggerRef = useRef<HTMLButtonElement>(null);
+  const islandFrameRef = useRef<HTMLDivElement>(null);
+  const scrollIslandTop = useCallback(
+    (behavior: ScrollBehavior = 'instant') => {
+      islandFrameRef.current
+        ?.querySelector('.folio-island')
+        ?.scrollTo({ top: 0, behavior });
+    },
+    [],
+  );
   const [series, setSeries] = useState('studio');
   const [search, setSearch] = useState('');
   const [dimension, setDimension] = useState('all');
@@ -161,12 +172,16 @@ function App() {
     else toast((e as Error).message);
   }, []);
 
-  const navigate = useCallback((next: Route) => {
-    const hash = formatRoute(next);
-    if (window.location.hash !== hash) window.location.hash = hash;
-    setRoute(next);
-    setDrawerOpen(false);
-  }, []);
+  const navigate = useCallback(
+    (next: Route) => {
+      const hash = formatRoute(next);
+      if (window.location.hash !== hash) window.location.hash = hash;
+      setRoute(next);
+      setDrawerOpen(false);
+      scrollIslandTop('instant');
+    },
+    [scrollIslandTop],
+  );
 
   useEffect(() => {
     const onHash = () => setRoute(parseRoute(window.location.hash));
@@ -491,17 +506,31 @@ function App() {
             actions={
               <>
                 <HeaderAction label="Refresh index" onClick={scan}>
-                  <RefreshCw size={16} strokeWidth={1.5} aria-hidden="true" />
+                  <RefreshCw
+                    size={16}
+                    strokeWidth={1.5}
+                    className={scanning ? 'spin' : undefined}
+                    aria-hidden="true"
+                  />
                 </HeaderAction>
                 <ThemeToggle />
               </>
             }
           />
 
-          <div className="island-frame">
-            <ContentIsland className="folio-island">
+          <div ref={islandFrameRef} className="island-frame">
+            <ContentIsland
+              className="folio-island"
+              onScroll={(e) => setShowTop(e.currentTarget.scrollTop > 420)}
+            >
               {loadingRoute ? (
-                <Loading />
+                route.page === 'model' ? (
+                  <ModelSkeleton />
+                ) : route.page === 'album' ? (
+                  <AlbumSkeleton columns={grid} />
+                ) : (
+                  <Loading />
+                )
               ) : route.page === 'list' ? (
                 <ArchiveView
                   data={data}
@@ -568,10 +597,31 @@ function App() {
                     setSlidePlaying(playing);
                   }}
                 />
+              ) : route.page === 'model' ? (
+                <ModelSkeleton />
+              ) : route.page === 'album' ? (
+                <AlbumSkeleton columns={grid} />
               ) : (
                 <Loading />
               )}
             </ContentIsland>
+            {showTop && (
+              <button
+                type="button"
+                className="scroll-top-btn"
+                aria-label="Back to top"
+                onClick={() =>
+                  scrollIslandTop(
+                    window.matchMedia('(prefers-reduced-motion: reduce)')
+                      .matches
+                      ? 'instant'
+                      : 'smooth',
+                  )
+                }
+              >
+                <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            )}
           </div>
         </AppMain>
       </AppShell>

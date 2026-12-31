@@ -17,7 +17,7 @@ export function AlbumView({
   open: (i: number, playing?: boolean) => void;
 }) {
   return (
-    <div className="page-stack">
+    <div className="page-stack view-enter">
       <PageHeader
         title={
           album.number === null ? 'Editorial Session' : issue(album.number)
@@ -27,6 +27,7 @@ export function AlbumView({
           <div className="album-actions">
             <Choice
               label="Grid"
+              className="grid-select"
               value={String(grid)}
               change={(value) => setGrid(Number(value))}
               options={[2, 3, 4, 5, 6].map((n) => ({
@@ -36,6 +37,7 @@ export function AlbumView({
             />
             <Button
               size="sm"
+              className="nowrap-btn"
               icon={<Play size={15} strokeWidth={1.5} aria-hidden="true" />}
               onClick={() => open(0, true)}
             >
@@ -56,7 +58,7 @@ export function AlbumView({
             onClick={() => open(i)}
             aria-label={`Open image ${i + 1}`}
           >
-            <Cover album={album.id} index={i} />
+            <Cover album={album.id} index={i} eager={i < 8} />
             <span className="photo-index">
               {String(i + 1).padStart(2, '0')}
             </span>
