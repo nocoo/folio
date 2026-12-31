@@ -87,6 +87,7 @@ export function ArchiveView({
           <Button
             variant="outline"
             size="sm"
+            className="nowrap-btn desktop-only-action"
             loading={data.scanning}
             icon={<RefreshCw size={15} strokeWidth={1.5} aria-hidden="true" />}
             onClick={scan}
@@ -142,21 +143,23 @@ export function ArchiveView({
 
       <div className="archive-controls">
         {!favoritesOnly && (
-          <StatGrid columns={4}>
-            {[
-              ['Subjects', active?.models],
-              ['Photo sets', active?.albums],
-              ['Frames', active?.images],
-              ['Films', active?.videos],
-            ].map(([label, value]) => (
-              <StatCard
-                key={String(label)}
-                title={String(label)}
-                value={Number(value || 0)}
-                loading={data.scanning && !data.ready}
-              />
-            ))}
-          </StatGrid>
+          <div className="studio-stats">
+            <StatGrid columns={4}>
+              {[
+                ['Subjects', active?.models],
+                ['Photo sets', active?.albums],
+                ['Frames', active?.images],
+                ['Films', active?.videos],
+              ].map(([label, value]) => (
+                <StatCard
+                  key={String(label)}
+                  title={String(label)}
+                  value={Number(value || 0)}
+                  loading={data.scanning && !data.ready}
+                />
+              ))}
+            </StatGrid>
+          </div>
         )}
 
         <div className="alphabet" role="group" aria-label="Filter by letter">
