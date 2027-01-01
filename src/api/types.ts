@@ -204,6 +204,12 @@ export type SeriesPayload = {
   stats: ArchiveStats;
   scanning: boolean;
   ready: boolean;
+  status?: string;
+  summary?: {
+    incomplete?: boolean;
+    readErrorCount?: number;
+    [key: string]: unknown;
+  } | null;
   capabilities?: { videoTranscode: boolean };
 };
 

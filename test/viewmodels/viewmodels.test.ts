@@ -531,8 +531,62 @@ test('server-backed 5-layer curation viewmodel handles optimistic toggle and err
   const newerToggle = mvm.toggle('like', 'image', 'imgB', true);
   failResolvers.imgB();
   await newerToggle;
-  mvm.syncFromRead(staleReadGen, [{ type: 'image', id: 'imgB' }]);
+  mvm.syncFromRead(staleReadGen, [
+    { type: 'image', id: 'imgB', liked: false, marked: false },
+  ]);
   expect(mvm.isActive('like', 'image', 'imgB', false)).toBe(true);
+
+  // R3-05: After list refresh retires settled override, knownServer preserves fresh marked=true
+  // even when an open Lightbox still passes stale prop marked=false, so a second toggle sends DELETE.
+  const methods: string[] = [];
+  const dialogClient = createClient((_url, init) => {
+    const method = init?.method || 'GET';
+    methods.push(method);
+    const active = method === 'PUT';
+    return ok({
+      action: 'mark',
+      entityType: 'image',
+      entityId: 'imgD',
+      active,
+      summary: {
+        likes: emptyCurationSummary().likes,
+        marks: {
+          series: 0,
+          model: 0,
+          album: 0,
+          video: 0,
+          image: active ? 1 : 0,
+          total: active ? 1 : 0,
+        },
+        revision: methods.length + 10,
+      },
+    });
+  });
+  const dvm = curationViewModel(dialogClient);
+  await dvm.toggle('mark', 'image', 'imgD', false);
+  const refreshGen = dvm.beginRead();
+  dvm.syncFromRead(refreshGen, [
+    { type: 'image', id: 'imgD', liked: true, marked: true },
+  ]);
+  // Lightbox still passes stale prop marked=false -> isActive MUST still return true!
+  expect(dvm.isActive('mark', 'image', 'imgD', false)).toBe(true);
+  // Pressing M again MUST send DELETE (not PUT) and return to false
+  await dvm.toggle('mark', 'image', 'imgD', false);
+  expect(methods).toEqual(['PUT', 'DELETE']);
+  expect(dvm.isActive('mark', 'image', 'imgD', false)).toBe(false);
+
+  // R3-06: Reverse-order summary delivery (rev 20 then stale rev 15) keeps newer total
+  dvm.setSummary({
+    likes: emptyCurationSummary().likes,
+    marks: emptyCurationSummary().marks,
+    revision: 20,
+  });
+  dvm.setSummary({
+    likes: { series: 0, model: 0, album: 0, video: 0, image: 9, total: 9 },
+    marks: emptyCurationSummary().marks,
+    revision: 15,
+  });
+  expect(dvm.summary.likes.total).toBe(0);
 });
 
 test('global search viewmodel handles shortcuts, stale query cancellation and tabs', async () => {

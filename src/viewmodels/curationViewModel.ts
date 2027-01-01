@@ -42,6 +42,13 @@ export function firstNonEmptyCurationTab(counts: CurationCounts): EntityType {
   return 'model';
 }
 
+export type CurationReadEntity = {
+  type: EntityType;
+  id: string;
+  liked?: boolean;
+  marked?: boolean;
+};
+
 type OverrideEntry = {
   value: boolean;
   gen: number;
@@ -65,6 +72,7 @@ export function curationViewModel(client: Client) {
   let waveOverlapped = false;
   let waveHadFailure = false;
   const overrides = new Map<string, OverrideEntry>();
+  const knownServer = new Map<string, OverrideEntry>();
   const workers = new Map<string, KeyState>();
   const listeners = new Set<() => void>();
 
@@ -101,13 +109,23 @@ export function curationViewModel(client: Client) {
     },
     syncFromRead(
       readStartGen: number,
-      entities?: ReadonlyArray<{ type: EntityType; id: string }>,
+      entities?: ReadonlyArray<CurationReadEntity>,
     ) {
       let changed = false;
       if (entities) {
         for (const entity of entities) {
           for (const action of ['like', 'mark'] as const) {
             const key = curationKey(action, entity.type, entity.id);
+            const serverFlag = action === 'like' ? entity.liked : entity.marked;
+            if (typeof serverFlag === 'boolean') {
+              const prevKnown = knownServer.get(key);
+              if (!prevKnown || readStartGen >= prevKnown.gen) {
+                if (!prevKnown || prevKnown.value !== serverFlag) {
+                  changed = true;
+                }
+                knownServer.set(key, { value: serverFlag, gen: readStartGen });
+              }
+            }
             const entry = overrides.get(key);
             if (entry && !workers.has(key) && entry.gen <= readStartGen) {
               overrides.delete(key);
@@ -144,6 +162,9 @@ export function curationViewModel(client: Client) {
       for (const [key, entry] of [...overrides.entries()]) {
         if (!workers.has(key) && entry.gen <= cutoff) overrides.delete(key);
       }
+      for (const [key, entry] of [...knownServer.entries()]) {
+        if (!workers.has(key) && entry.gen <= cutoff) knownServer.delete(key);
+      }
       if (nextSummary && workers.size === 0) {
         const reqVersion = ++summaryVersion;
         applySummary(nextSummary, reqVersion);
@@ -158,7 +179,10 @@ export function curationViewModel(client: Client) {
     ) {
       const key = curationKey(action, entityType, entityId);
       const entry = overrides.get(key);
-      return entry !== undefined ? entry.value : serverValue;
+      if (entry !== undefined) return entry.value;
+      const known = knownServer.get(key);
+      if (known !== undefined) return known.value;
+      return serverValue;
     },
     toggle(
       action: CurationAction,
@@ -168,8 +192,13 @@ export function curationViewModel(client: Client) {
     ): Promise<CurationMutationResponse> {
       const key = curationKey(action, entityType, entityId);
       const existingOverride = overrides.get(key);
+      const existingKnown = knownServer.get(key);
       const effectiveCurrent =
-        existingOverride !== undefined ? existingOverride.value : currentValue;
+        existingOverride !== undefined
+          ? existingOverride.value
+          : existingKnown !== undefined
+            ? existingKnown.value
+            : currentValue;
       const nextDesired = !effectiveCurrent;
       const startGen = ++mutationGen;
       overrides.set(key, { value: nextDesired, gen: startGen });
@@ -243,7 +272,7 @@ export function curationViewModel(client: Client) {
             }
           }
         }
-        return finalRes as CurationMutationResponse;
+        return finalRes;
       })();
 
       state.promise = run;

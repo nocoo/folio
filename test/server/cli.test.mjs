@@ -474,6 +474,36 @@ test('folio CLI manages series, scanning, cross-series models, merge, curations,
     expect(parseErrJson.code).toBe(2);
     expect(parseErrJson.stdout).toBe('');
     expect(JSON.parse(parseErrJson.stderr).exitCode).toBe(2);
+
+    // R3-04: CLI name-only `series add` edit preserves concurrent source & enablement updates
+    const { openRepository } = await import('../../server/domain/db.mjs');
+    const sideRepo = openRepository(path.join(data, 'folio.db'));
+    try {
+      const beforeCount = sideRepo.getSeries('studio').sources.length;
+      sideRepo.addSeriesSource('studio', {
+        dir: 'Studio-Extra',
+        kind: 'photo',
+        group: 'Extra',
+      });
+      sideRepo.setSeriesEnabled('studio', false);
+      const renameRes = await invoke([
+        'series',
+        'add',
+        'studio',
+        '--name',
+        'Studio Renamed',
+        '--data-dir',
+        data,
+        '--json',
+      ]);
+      expect(renameRes.code).toBe(0);
+      const updated = JSON.parse(renameRes.stdout);
+      expect(updated.name).toBe('Studio Renamed');
+      expect(updated.enabled).toBe(false);
+      expect(updated.sources.length).toBe(beforeCount + 1);
+    } finally {
+      sideRepo.close();
+    }
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }

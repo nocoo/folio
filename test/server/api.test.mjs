@@ -639,3 +639,152 @@ test('closing server during a failing background scan produces zero unhandled re
     process.off('unhandledRejection', onUnhandled);
   }
 });
+
+test('HTTP media stays bound to committed archive before scan, rejects tampered markers, and partial cold scan retries on restart', async () => {
+  const f = await start();
+  const dirB = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-root-b-'));
+  try {
+    const token = (await (await unlock(f.url)).json()).token;
+    const authHeaders = {
+      ...headers(token),
+      'Content-Type': 'application/json',
+    };
+
+    // Place marker A on root A and rescan to bind archive ID
+    await fs.writeFile(path.join(f.media, '.folio-archive-id'), 'archive-A\n');
+    await f.server.folio.refresh();
+    const albumA = f.server.folio.repo.listAlbums({ seriesId: 'studio' })
+      .items[0];
+    const imgA = f.server.folio.repo.getAlbum(albumA.id).images[0];
+    const bytesA = Buffer.from(
+      await (
+        await fetch(`${f.url}/api/media/image/${imgA.id}`, {
+          headers: headers(token),
+        })
+      ).arrayBuffer(),
+    );
+
+    // Prepare root B with IDENTICAL relative filename but different bytes and marker B
+    const bAlbDir = path.join(dirB, albumA.path);
+    await fs.mkdir(bAlbDir, { recursive: true });
+    const bytesBExpected = fixturePng(96);
+    await fs.writeFile(path.join(bAlbDir, imgA.filename), bytesBExpected);
+    await fs.writeFile(path.join(dirB, '.folio-archive-id'), 'archive-B\n');
+
+    // Mark image in Archive A, then switch configured mediaRoot to B WITHOUT scanning yet
+    await fetch(`${f.url}/api/curations/mark/image/${imgA.id}`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({}),
+    });
+    expect(
+      (
+        await fetch(`${f.url}/api/settings`, {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({ mediaRoot: dirB }),
+        })
+      ).status,
+    ).toBe(200);
+
+    // R3-02: Before full scan, HTTP MUST still serve Archive A's bytes (NOT B's!)
+    const preScanRes = await fetch(`${f.url}/api/media/image/${imgA.id}`, {
+      headers: headers(token),
+    });
+    expect(preScanRes.status).toBe(200);
+    expect(Buffer.from(await preScanRes.arrayBuffer()).equals(bytesA)).toBe(
+      true,
+    );
+
+    // Full scan atomically replaces archive A with B and drops A's Mark
+    const scanRes = await fetch(`${f.url}/api/scan`, {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    expect(scanRes.status).toBe(200);
+    const postScanRes = await fetch(`${f.url}/api/media/image/${imgA.id}`, {
+      headers: headers(token),
+    });
+    expect(postScanRes.status).toBe(200);
+    expect(
+      Buffer.from(await postScanRes.arrayBuffer()).equals(bytesBExpected),
+    ).toBe(true);
+    expect(f.server.folio.repo.getCurationSummary().marks.total).toBe(0);
+
+    // R3-02: Replacing .folio-archive-id in place causes HTTP media reads to reject with 409
+    await fs.writeFile(
+      path.join(dirB, '.folio-archive-id'),
+      'archive-tampered\n',
+    );
+    expect(
+      (
+        await fetch(`${f.url}/api/media/image/${imgA.id}`, {
+          headers: headers(token),
+        })
+      ).status,
+    ).toBe(409);
+  } finally {
+    await f.close();
+    await fs.rm(dirB, { recursive: true, force: true });
+  }
+
+  // R3-07: Partial first scan (EIO on only album) marks ready=false and automatically retries on restart
+  const r3Dir = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-r3-cold-'));
+  const r3Media = path.join(r3Dir, 'media');
+  const r3Data = path.join(r3Dir, 'data');
+  await fs.mkdir(path.join(r3Media, 'Studio-Editorial', 'No.001 Recover'), {
+    recursive: true,
+  });
+  await fs.writeFile(
+    path.join(r3Media, 'Studio-Editorial', 'No.001 Recover', '01.png'),
+    fixturePng(32),
+  );
+  const origReaddir = fs.readdir;
+  try {
+    fs.readdir = async (p, opts) => {
+      if (String(p).endsWith('No.001 Recover')) {
+        throw Object.assign(new Error('Input/output error'), { code: 'EIO' });
+      }
+      return origReaddir.call(fs, p, opts);
+    };
+    const srv1 = await createApp({
+      mediaRoot: r3Media,
+      dataDir: r3Data,
+    });
+    await new Promise((resolve) => srv1.listen(0, '127.0.0.1', resolve));
+    await srv1.folio.refresh();
+    const health1 = await (
+      await fetch(`http://127.0.0.1:${srv1.address().port}/api/health`)
+    ).json();
+    expect(health1.ready).toBe(false);
+    expect(srv1.folio.repo.lastScanRun().status).toBe('partial');
+    expect(srv1.folio.repo.stats().albums).toBe(0);
+    await new Promise((resolve) => srv1.close(resolve));
+
+    // Restore disk reads and restart on the same dataDir -> startup scan recovers automatically!
+    fs.readdir = origReaddir;
+    const srv2 = await createApp({
+      mediaRoot: r3Media,
+      dataDir: r3Data,
+    });
+    try {
+      await new Promise((resolve) => srv2.listen(0, '127.0.0.1', resolve));
+      // Wait for automatic startup recovery scan to finish
+      for (let i = 0; i < 40; i++) {
+        if (srv2.folio.repo.lastScanRun()?.status === 'ok') break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const health2 = await (
+        await fetch(`http://127.0.0.1:${srv2.address().port}/api/health`)
+      ).json();
+      expect(health2.ready).toBe(true);
+      expect(srv2.folio.repo.lastScanRun().status).toBe('ok');
+      expect(srv2.folio.repo.stats().albums).toBe(1);
+    } finally {
+      await new Promise((resolve) => srv2.close(resolve));
+    }
+  } finally {
+    fs.readdir = origReaddir;
+    await fs.rm(r3Dir, { recursive: true, force: true });
+  }
+});

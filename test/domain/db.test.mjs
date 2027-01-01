@@ -811,16 +811,165 @@ test('partial I/O errors preserve subtrees, source detach/reassign works cleanly
     expect(altMountRes.status).toBe('ok');
     expect(f.repo.getMeta('indexed_root')).toBe(primaryIndexed);
 
-    // Explicit archive root switch via settings succeeds and rebinds indexed_root
+    // Explicit archive root switch via settings:
+    // R3-02: Scoped scan MUST be rejected when switching archive root
+    const markedAlbBeforeSwitch = f.repo
+      .listAlbums({ seriesId: 'studio' })
+      .items.find((a) => a.number === 101);
+    const markedImgBeforeSwitch = f.repo.getAlbum(markedAlbBeforeSwitch.id)
+      .images[0];
+    f.repo.setCuration('mark', 'image', markedImgBeforeSwitch.id);
+    // Add colliding relative filename into altRootDiff so we prove curations do NOT transfer across archives
+    await fs.mkdir(
+      path.join(altRootDiff, 'Studio-Editorial', 'No.101 Clara Lin'),
+      { recursive: true },
+    );
+    await fs.writeFile(
+      path.join(altRootDiff, 'Studio-Editorial', 'No.101 Clara Lin', '01.jpg'),
+      'different-archive-bytes',
+    );
+    await fs.writeFile(
+      path.join(altRootDiff, '.folio-archive-id'),
+      'archive-uuid-2\n',
+    );
+
     f.repo.updateSettings({ mediaRoot: altRootDiff });
+    await expect(
+      scan({ repo: f.repo, mediaRoot: altRootDiff, seriesId: 'studio' }),
+    ).rejects.toThrow('Cannot switch archive root with a scoped scan');
+    // Previous archive (including portfolio Iris Moon) stays intact before full switch
+    expect(f.repo.getModel('iris moon')).not.toBeNull();
+
+    // Full scan atomically replaces archive A with archive B (clears Carol/Iris and does NOT inherit A's Mark)
     const switchedRes = await scan({ repo: f.repo, mediaRoot: altRootDiff });
     expect(switchedRes.status).toBe('ok');
     expect(f.repo.getMeta('indexed_root')).toBe(await fs.realpath(altRootDiff));
     expect(f.repo.getModel('bob')).not.toBeNull();
+    expect(f.repo.getModel('iris moon')).toBeNull();
+    expect(f.repo.getCurationSummary().marks.total).toBe(0);
 
-    // R2-14: Concurrent first opens serialize pre-upgrade schema migration safely
+    // R3-02: In-place .folio-archive-id swap at the exact same path is rejected with 409
+    await fs.writeFile(
+      path.join(altRootDiff, '.folio-archive-id'),
+      'archive-uuid-tampered\n',
+    );
+    await expect(
+      scan({ repo: f.repo, mediaRoot: altRootDiff }),
+    ).rejects.toThrow('Archive identity mismatch');
+    await fs.writeFile(
+      path.join(altRootDiff, '.folio-archive-id'),
+      'archive-uuid-2\n',
+    );
+
+    // R3-06: Deleting a liked image and rescanning advances curation_revision alongside count drop
+    const bobAlb = f.repo
+      .listAlbums({ seriesId: 'studio' })
+      .items.find((a) => a.number === 999);
+    const bobImg = f.repo.getAlbum(bobAlb.id).images[0];
+    f.repo.setCuration('like', 'image', bobImg.id);
+    const beforeDeleteSummary = f.repo.getCurationSummary();
+    expect(beforeDeleteSummary.likes.image).toBe(1);
+    await fs.rm(path.join(altRootDiff, 'Studio-Editorial', 'No.999 Bob'), {
+      recursive: true,
+      force: true,
+    });
+    await scan({ repo: f.repo, mediaRoot: altRootDiff, seriesId: 'studio' });
+    const afterDeleteSummary = f.repo.getCurationSummary();
+    expect(afterDeleteSummary.likes.image).toBe(0);
+    expect(afterDeleteSummary.revision).toBeGreaterThan(
+      beforeDeleteSummary.revision,
+    );
+
+    // R3-03: Deleting and recreating a series mid-scan is rejected via config_revision even if scan_gen resets to 0
+    const repoDel = openRepository(f.dbPath);
+    try {
+      await fs.writeFile(
+        path.join(
+          altRootDiff,
+          'Studio-Editorial',
+          'No.101 Clara Lin',
+          '02-r3.jpg',
+        ),
+        '02',
+      );
+      let releaseDel;
+      const delGate = new Promise((resolve) => {
+        releaseDel = resolve;
+      });
+      let hitDel;
+      const delPaused = new Promise((resolve) => {
+        hitDel = resolve;
+      });
+      const staleDelScan = scan({
+        repo: f.repo,
+        mediaRoot: altRootDiff,
+        seriesId: 'studio',
+        readDimensions: async () => {
+          hitDel();
+          await delGate;
+          return [600, 800];
+        },
+      });
+      await delPaused;
+      repoDel.deleteSeries('studio');
+      repoDel.upsertSeries({
+        id: 'studio',
+        name: 'Studio Empty Replacement',
+        adapter: 'generic',
+        enabled: true,
+        sources: [],
+      });
+      releaseDel();
+      await expect(staleDelScan).rejects.toThrow('superseded');
+      expect(f.repo.listAlbums({ seriesId: 'studio' }).total).toBe(0);
+    } finally {
+      repoDel.close();
+    }
+
+    // R3-01: Upgraded populated legacy DB without indexed_root rejects conflicting --media-root override
+    const upgradedDir = path.join(f.temp, 'upgraded-legacy');
+    const upgradedMediaA = path.join(upgradedDir, 'root-a');
+    const upgradedMediaB = path.join(upgradedDir, 'root-b');
+    await fs.mkdir(
+      path.join(upgradedMediaA, 'Studio-Editorial', 'No.001 Alice'),
+      { recursive: true },
+    );
+    await fs.writeFile(
+      path.join(upgradedMediaA, 'Studio-Editorial', 'No.001 Alice', '01.jpg'),
+      'alice',
+    );
+    await fs.mkdir(
+      path.join(upgradedMediaB, 'Studio-Editorial', 'No.002 Bob'),
+      { recursive: true },
+    );
+    await fs.writeFile(
+      path.join(upgradedMediaB, 'Studio-Editorial', 'No.002 Bob', '01.jpg'),
+      'bob',
+    );
+    const upgradedDbPath = path.join(upgradedDir, 'folio.db');
+    const upgradedRepo = openRepository(upgradedDbPath, {
+      settings: { mediaRoot: upgradedMediaA },
+    });
+    try {
+      await scan({ repo: upgradedRepo, mediaRoot: upgradedMediaA });
+      // Simulate pre-indexed_root legacy database by removing archive_meta rows
+      upgradedRepo.db.exec('DELETE FROM archive_meta;');
+      await expect(
+        scan({ repo: upgradedRepo, mediaRoot: upgradedMediaB }),
+      ).rejects.toThrow('does not match configured archive root');
+      expect(upgradedRepo.getModel('alice')).not.toBeNull();
+      expect(upgradedRepo.getModel('bob')).toBeNull();
+    } finally {
+      upgradedRepo.close();
+    }
+
+    // R2-14 & R3-09: Six independent Node processes opening one pre-upgrade DB simultaneously serialize cleanly
     const legacyDbPath = path.join(f.temp, 'legacy-upgrade.db');
     const { DatabaseSync } = await import('node:sqlite');
+    const { spawn } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const dbModuleUrl = new URL('../../server/domain/db.mjs', import.meta.url)
+      .href;
     const rawDb = new DatabaseSync(legacyDbPath);
     rawDb.exec(`
       CREATE TABLE series (
@@ -845,14 +994,40 @@ test('partial I/O errors preserve subtrees, source detach/reassign works cleanly
       );
     `);
     rawDb.close();
-    const opened = await Promise.all([
-      Promise.resolve().then(() => openRepository(legacyDbPath)),
-      Promise.resolve().then(() => openRepository(legacyDbPath)),
-      Promise.resolve().then(() => openRepository(legacyDbPath)),
-    ]);
-    for (const r of opened) {
-      expect(r.getSeriesScanGen('studio')).toBe(0);
-      r.close();
+    const workerCode = `import { openRepository } from ${JSON.stringify(dbModuleUrl)}; const r = openRepository(${JSON.stringify(legacyDbPath)}); if (r.getSeriesScanGen('studio') !== 0) process.exit(2); r.close();`;
+    const runWorker = () =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath === 'bun' ? 'node' : 'node',
+          ['--input-type=module', '-e', workerCode],
+          {
+            cwd: fileURLToPath(new URL('../../', import.meta.url)),
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        );
+        let stderr = '';
+        child.stderr.on('data', (d) => {
+          stderr += d.toString();
+        });
+        child.on('error', reject);
+        child.on('exit', (code) => resolve({ code, stderr }));
+      });
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => runWorker()),
+    );
+    for (const res of results) {
+      expect(res.stderr).toBe('');
+      expect(res.code).toBe(0);
+    }
+    const verifyRepo = openRepository(legacyDbPath);
+    try {
+      const albumCols = verifyRepo.db
+        .prepare('PRAGMA table_info(albums)')
+        .all()
+        .filter((c) => c.name === 'source_dir');
+      expect(albumCols).toHaveLength(1);
+    } finally {
+      verifyRepo.close();
     }
   } finally {
     await f.cleanup();

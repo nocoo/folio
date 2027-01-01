@@ -101,11 +101,36 @@ export function SearchView({
       .then((res) => {
         if (!cancelled && res) {
           curationController?.syncFromRead(readGen, [
-            ...res.series.map((s) => ({ type: 'series' as const, id: s.id })),
-            ...res.models.map((m) => ({ type: 'model' as const, id: m.id })),
-            ...res.albums.map((a) => ({ type: 'album' as const, id: a.id })),
-            ...res.videos.map((v) => ({ type: 'video' as const, id: v.id })),
-            ...res.images.map((i) => ({ type: 'image' as const, id: i.id })),
+            ...res.series.map((s) => ({
+              type: 'series' as const,
+              id: s.id,
+              liked: s.liked,
+              marked: s.marked,
+            })),
+            ...res.models.map((m) => ({
+              type: 'model' as const,
+              id: m.id,
+              liked: m.liked,
+              marked: m.marked,
+            })),
+            ...res.albums.map((a) => ({
+              type: 'album' as const,
+              id: a.id,
+              liked: a.liked,
+              marked: a.marked,
+            })),
+            ...res.videos.map((v) => ({
+              type: 'video' as const,
+              id: v.id,
+              liked: !!v.liked,
+              marked: !!v.marked,
+            })),
+            ...res.images.map((i) => ({
+              type: 'image' as const,
+              id: i.id,
+              liked: i.liked,
+              marked: i.marked,
+            })),
           ]);
           setResult(res);
           if (!initialType && res.counts[tab] === 0 && res.counts.total > 0) {

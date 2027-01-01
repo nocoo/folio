@@ -351,7 +351,17 @@ export class FolioRepository {
     // Set busy_timeout BEFORE journal_mode and schema writes so concurrent opens wait cleanly.
     this.db.exec('PRAGMA busy_timeout = 5000;');
     if (dbPath !== ':memory:') {
-      this.db.exec('PRAGMA journal_mode = WAL;');
+      for (let attempt = 0; attempt < 20; attempt++) {
+        try {
+          const mode = this.db.prepare('PRAGMA journal_mode;').get();
+          if (String(mode?.journal_mode || '').toLowerCase() === 'wal') break;
+          this.db.exec('PRAGMA journal_mode = WAL;');
+          break;
+        } catch (error) {
+          if (error?.errcode !== 5 || attempt === 19) throw error;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+        }
+      }
     }
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.transaction(() => {
@@ -397,6 +407,12 @@ export class FolioRepository {
     this.transaction(() => {
       for (const [key, value] of Object.entries(merged)) {
         stmt.run(key, JSON.stringify(value));
+      }
+      if (
+        overrides?.mediaRoot &&
+        overrides.mediaRoot !== DEFAULT_SETTINGS.mediaRoot
+      ) {
+        this.setMeta('media_root_configured', '1');
       }
     });
   }
@@ -452,6 +468,26 @@ export class FolioRepository {
     }
   }
 
+  #readSnapshot(fn) {
+    if (this.#txDepth > 0) return fn();
+    this.db.exec('BEGIN');
+    this.#txDepth++;
+    try {
+      const result = fn();
+      this.#txDepth--;
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.#txDepth--;
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw error;
+    }
+  }
+
   // ── Archive Metadata & Revisions ─────────────────────────────────────────
 
   getMeta(key) {
@@ -477,6 +513,16 @@ export class FolioRepository {
     this.db.prepare('DELETE FROM archive_meta WHERE key = ?').run(key);
   }
 
+  getConfigRevision() {
+    return Number(this.getMeta('config_revision') || 0);
+  }
+
+  bumpConfigRevision() {
+    const next = this.getConfigRevision() + 1;
+    this.setMeta('config_revision', String(next));
+    return next;
+  }
+
   getIndexRevision() {
     return Number(this.getMeta('index_revision') || 0);
   }
@@ -495,6 +541,44 @@ export class FolioRepository {
     const next = this.getCurationRevision() + 1;
     this.setMeta('curation_revision', String(next));
     return next;
+  }
+
+  hasIndexedMedia() {
+    const row = this.db
+      .prepare(
+        `SELECT EXISTS (SELECT 1 FROM albums WHERE present = 1)
+             OR EXISTS (SELECT 1 FROM videos WHERE present = 1) AS has_media`,
+      )
+      .get();
+    return !!row.has_media;
+  }
+
+  hasIndexedData() {
+    const row = this.db
+      .prepare(
+        `SELECT EXISTS (SELECT 1 FROM albums)
+             OR EXISTS (SELECT 1 FROM videos)
+             OR EXISTS (SELECT 1 FROM scan_runs WHERE status IN ('ok', 'partial')) AS has_data`,
+      )
+      .get();
+    return !!row.has_data;
+  }
+
+  getActiveMediaRoot() {
+    return this.getMeta('indexed_root') || this.getSetting('mediaRoot');
+  }
+
+  clearArchiveIndex() {
+    this.db.exec(`
+      DELETE FROM curations;
+      DELETE FROM images;
+      DELETE FROM albums;
+      DELETE FROM videos;
+      DELETE FROM model_aliases;
+      DELETE FROM models;
+      UPDATE series_sources SET found = 0;
+    `);
+    this.bumpCurationRevision();
   }
 
   // ── Settings ─────────────────────────────────────────────────────────────
@@ -525,6 +609,10 @@ export class FolioRepository {
       for (const [key, value] of Object.entries(valid)) {
         stmt.run(key, JSON.stringify(value));
       }
+      if (valid.mediaRoot !== undefined) {
+        this.setMeta('media_root_configured', '1');
+        this.bumpConfigRevision();
+      }
     });
     return this.getSettings();
   }
@@ -544,6 +632,10 @@ export class FolioRepository {
           valid.pinEnabled !== current.pinEnabled);
       for (const [key, value] of Object.entries(valid)) {
         stmt.run(key, JSON.stringify(value));
+      }
+      if (valid.mediaRoot !== undefined) {
+        this.setMeta('media_root_configured', '1');
+        this.bumpConfigRevision();
       }
       if (securityChanged) {
         const now = Date.now();
@@ -679,12 +771,27 @@ export class FolioRepository {
       .prepare(
         `SELECT id, started_at, finished_at, duration_ms, status, summary_json
          FROM scan_runs
-         WHERE status IN ('ok', 'partial') AND finished_at IS NOT NULL
+         WHERE status = 'ok' AND finished_at IS NOT NULL
          ORDER BY finished_at DESC, id DESC
          LIMIT 1`,
       )
       .get();
     return this.#formatScanRun(row);
+  }
+
+  isReady() {
+    return this.#readSnapshot(
+      () => !!this.lastSuccessfulScan() || this.hasIndexedMedia(),
+    );
+  }
+
+  needsStartupScan() {
+    return this.#readSnapshot(() => {
+      const complete = this.lastSuccessfulScan();
+      if (!complete) return true;
+      const latest = this.lastScanRun();
+      return latest?.status === 'partial';
+    });
   }
 
   getSeriesScanGen(seriesId) {
@@ -704,8 +811,8 @@ export class FolioRepository {
   }
 
   getScanPlan(seriesId = null) {
-    // Capture series configs, generations and archive metadata from one read snapshot.
-    const capture = () => {
+    // Capture series configs, generations, configRevision and archive metadata from one read snapshot.
+    return this.#readSnapshot(() => {
       const rows = seriesId
         ? this.db
             .prepare('SELECT * FROM series WHERE id = ? AND enabled = 1')
@@ -723,25 +830,14 @@ export class FolioRepository {
       return {
         registry: SeriesRegistry.fromConfigs(configs),
         gens,
+        configRevision: this.getConfigRevision(),
         persistedMediaRoot: this.getSetting('mediaRoot'),
         indexedRoot: this.getMeta('indexed_root'),
         indexedArchiveId: this.getMeta('indexed_archive_id'),
+        hasIndexedData: this.hasIndexedData(),
+        mediaRootConfigured: this.getMeta('media_root_configured') === '1',
       };
-    };
-    if (this.#txDepth > 0) return capture();
-    this.db.exec('BEGIN');
-    try {
-      const plan = capture();
-      this.db.exec('COMMIT');
-      return plan;
-    } catch (error) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw error;
-    }
+    });
   }
 
   bumpSeriesScanGen(seriesId) {
@@ -817,20 +913,42 @@ export class FolioRepository {
   }
 
   upsertSeries(config) {
-    let valid;
-    try {
-      valid = SeriesConfig({
-        ...config,
-        sources: config.sources || [],
-      });
-    } catch (error) {
-      throw Object.assign(error, { status: 400 });
-    }
+    let validId;
     this.transaction(() => {
       const now = Date.now();
-      const existing = this.db
-        .prepare('SELECT sort_order FROM series WHERE id = ?')
-        .get(valid.id);
+      const existing =
+        typeof config?.id === 'string'
+          ? this.db.prepare('SELECT * FROM series WHERE id = ?').get(config.id)
+          : null;
+      const merged = {
+        ...config,
+        adapter:
+          config.adapter !== undefined
+            ? config.adapter
+            : existing?.adapter || 'generic',
+        enabled:
+          config.enabled !== undefined
+            ? config.enabled
+            : existing
+              ? !!existing.enabled
+              : true,
+        photoPattern:
+          config.photoPattern !== undefined
+            ? config.photoPattern
+            : existing?.photo_pattern || undefined,
+        videoPattern:
+          config.videoPattern !== undefined
+            ? config.videoPattern
+            : existing?.video_pattern || undefined,
+        sources: Array.isArray(config.sources) ? config.sources : [],
+      };
+      let valid;
+      try {
+        valid = SeriesConfig(merged);
+      } catch (error) {
+        throw Object.assign(error, { status: 400 });
+      }
+      validId = valid.id;
       const sortOrder =
         valid.sortOrder ??
         existing?.sort_order ??
@@ -879,14 +997,16 @@ export class FolioRepository {
         });
         this.#reconcileRemovedSeriesSources(valid.id);
       }
+      this.bumpConfigRevision();
       if (existing) {
         for (const modelId of this.#seriesModelIds(valid.id)) {
           this.refreshModelCover(modelId);
         }
         this.bumpIndexRevision();
+        this.bumpCurationRevision();
       }
     });
-    return this.getSeries(valid.id);
+    return this.getSeries(validId);
   }
 
   #seriesModelIds(seriesId) {
@@ -914,7 +1034,9 @@ export class FolioRepository {
       for (const modelId of this.#seriesModelIds(id)) {
         this.refreshModelCover(modelId);
       }
+      this.bumpConfigRevision();
       this.bumpIndexRevision();
+      this.bumpCurationRevision();
     });
     return this.getSeries(id);
   }
@@ -938,6 +1060,7 @@ export class FolioRepository {
           this.refreshModelCover(modelId);
         }
       }
+      this.bumpConfigRevision();
       this.bumpIndexRevision();
       this.bumpCurationRevision();
     });
@@ -966,9 +1089,11 @@ export class FolioRepository {
            ON CONFLICT(series_id, dir) DO UPDATE SET kind = excluded.kind, group_name = excluded.group_name`,
         )
         .run(seriesId, dir, kind, group, order);
-      this.#reconcileRemovedSeriesSources(seriesId);
+      const changed = this.#reconcileRemovedSeriesSources(seriesId);
       this.bumpSeriesScanGen(seriesId);
+      this.bumpConfigRevision();
       this.bumpIndexRevision();
+      if (changed) this.bumpCurationRevision();
     });
     return this.getSeries(seriesId);
   }
@@ -984,7 +1109,9 @@ export class FolioRepository {
         });
       this.#reconcileRemovedSeriesSources(seriesId);
       this.bumpSeriesScanGen(seriesId);
+      this.bumpConfigRevision();
       this.bumpIndexRevision();
+      this.bumpCurationRevision();
     });
     return this.getSeries(seriesId);
   }
@@ -2361,33 +2488,35 @@ export class FolioRepository {
   }
 
   getCurationSummary() {
-    const empty = () => ({
-      series: 0,
-      model: 0,
-      album: 0,
-      video: 0,
-      image: 0,
-      total: 0,
+    return this.#readSnapshot(() => {
+      const empty = () => ({
+        series: 0,
+        model: 0,
+        album: 0,
+        video: 0,
+        image: 0,
+        total: 0,
+      });
+      const out = {
+        likes: empty(),
+        marks: empty(),
+        revision: this.getCurationRevision(),
+      };
+      const rows = this.db
+        .prepare(
+          `SELECT c.action, c.entity_type, COUNT(*) AS c
+           FROM curations c
+           WHERE ${VISIBLE_CURATION_PREDICATE}
+           GROUP BY c.action, c.entity_type`,
+        )
+        .all();
+      for (const row of rows) {
+        const bucket = row.action === 'like' ? out.likes : out.marks;
+        bucket[row.entity_type] = Number(row.c);
+        bucket.total += Number(row.c);
+      }
+      return out;
     });
-    const out = {
-      likes: empty(),
-      marks: empty(),
-      revision: this.getCurationRevision(),
-    };
-    const rows = this.db
-      .prepare(
-        `SELECT c.action, c.entity_type, COUNT(*) AS c
-         FROM curations c
-         WHERE ${VISIBLE_CURATION_PREDICATE}
-         GROUP BY c.action, c.entity_type`,
-      )
-      .all();
-    for (const row of rows) {
-      const bucket = row.action === 'like' ? out.likes : out.marks;
-      bucket[row.entity_type] = Number(row.c);
-      bucket.total += Number(row.c);
-    }
-    return out;
   }
 
   listCurations(
@@ -2773,42 +2902,44 @@ export class FolioRepository {
   // ── Global Stats & Doctor ────────────────────────────────────────────────
 
   stats() {
-    const seriesCount = this.db
-      .prepare('SELECT COUNT(*) AS c FROM series WHERE enabled = 1')
-      .get().c;
-    const modelCount = this.db
-      .prepare(
-        `SELECT COUNT(DISTINCT m.id) AS c
-         FROM models m
-         WHERE m.is_free = 0
-           AND (EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1)
-             OR EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1))`,
-      )
-      .get().c;
-    const albumStats = this.db
-      .prepare(
-        `SELECT COUNT(*) AS albums, COALESCE(SUM(a.image_count), 0) AS images
-         FROM albums a JOIN series s ON s.id = a.series_id
-         WHERE a.present = 1 AND s.enabled = 1`,
-      )
-      .get();
-    const videoCount = this.db
-      .prepare(
-        `SELECT COUNT(*) AS c
-         FROM videos v JOIN series s ON s.id = v.series_id
-         WHERE v.present = 1 AND s.enabled = 1`,
-      )
-      .get().c;
-    return {
-      series: Number(seriesCount),
-      models: Number(modelCount),
-      albums: Number(albumStats.albums),
-      videos: Number(videoCount),
-      images: Number(albumStats.images),
-      curations: this.getCurationSummary(),
-      lastScan: this.lastScanRun(),
-      indexRevision: this.getIndexRevision(),
-    };
+    return this.#readSnapshot(() => {
+      const seriesCount = this.db
+        .prepare('SELECT COUNT(*) AS c FROM series WHERE enabled = 1')
+        .get().c;
+      const modelCount = this.db
+        .prepare(
+          `SELECT COUNT(DISTINCT m.id) AS c
+           FROM models m
+           WHERE m.is_free = 0
+             AND (EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1)
+               OR EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1))`,
+        )
+        .get().c;
+      const albumStats = this.db
+        .prepare(
+          `SELECT COUNT(*) AS albums, COALESCE(SUM(a.image_count), 0) AS images
+           FROM albums a JOIN series s ON s.id = a.series_id
+           WHERE a.present = 1 AND s.enabled = 1`,
+        )
+        .get();
+      const videoCount = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM videos v JOIN series s ON s.id = v.series_id
+           WHERE v.present = 1 AND s.enabled = 1`,
+        )
+        .get().c;
+      return {
+        series: Number(seriesCount),
+        models: Number(modelCount),
+        albums: Number(albumStats.albums),
+        videos: Number(videoCount),
+        images: Number(albumStats.images),
+        curations: this.getCurationSummary(),
+        lastScan: this.lastScanRun(),
+        indexRevision: this.getIndexRevision(),
+      };
+    });
   }
 
   doctor({ pruneOrphans = false } = {}) {

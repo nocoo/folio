@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PAGE_SIZE, openRepository } from '../domain/db.mjs';
-import { safePath, scan } from '../domain/scanner.mjs';
+import { safePath, scan, verifyArchiveRoot } from '../domain/scanner.mjs';
 import { sendStatic } from './static.mjs';
 import {
   Thumbnails,
@@ -201,6 +201,15 @@ export async function createApp(options = {}) {
     );
   };
 
+  async function resolveMediaFile(relPath) {
+    const { baseReal } = await verifyArchiveRoot({
+      repo,
+      mediaRoot: repo.getActiveMediaRoot(),
+      readOnly: true,
+    });
+    return safePath(baseReal, relPath);
+  }
+
   function issueSession(res) {
     const token = randomBytes(32).toString('hex');
     repo.createSession(token, sessionTtlMs);
@@ -225,7 +234,7 @@ export async function createApp(options = {}) {
           name: 'Folio',
           version: '0.3.2',
           scanning: !!activeScan,
-          ready: !!repo.lastSuccessfulScan(),
+          ready: repo.isReady(),
         });
       }
 
@@ -281,8 +290,9 @@ export async function createApp(options = {}) {
         const result = await refresh(input.seriesId || null);
         return json(res, 200, {
           ok: true,
+          status: result?.status ?? 'ok',
           scanning: !!activeScan,
-          ready: !!repo.lastSuccessfulScan(),
+          ready: repo.isReady(),
           summary: result?.summary ?? null,
           stats: result?.stats ?? repo.stats(),
           series: repo.listSeries({ includeDisabled: false }),
@@ -321,7 +331,7 @@ export async function createApp(options = {}) {
           series: repo.listSeries({ includeDisabled: flag(query.all) }),
           stats: repo.stats(),
           scanning: !!activeScan,
-          ready: !!repo.lastSuccessfulScan(),
+          ready: repo.isReady(),
           capabilities: await capabilities(),
         });
       }
@@ -446,25 +456,31 @@ export async function createApp(options = {}) {
         if (!album) return json(res, 404, { error: 'Album not found' });
         const missing = album.images.filter((img) => !img.width || !img.height);
         if (missing.length) {
-          const mediaRoot = repo.getSetting('mediaRoot');
-          const resolved = await Promise.all(
-            missing.map(async (img) => {
-              try {
-                const file = await safePath(
-                  mediaRoot,
-                  path.join(album.path, img.filename),
-                );
-                const st = await fs.stat(file);
-                return {
-                  file,
-                  sizeBytes: st.size,
-                  mtimeMs: Math.floor(st.mtimeMs),
-                };
-              } catch {
-                return null;
-              }
-            }),
-          );
+          const verifiedRoot = await verifyArchiveRoot({
+            repo,
+            mediaRoot: repo.getActiveMediaRoot(),
+            readOnly: true,
+          }).catch(() => null);
+          const resolved = verifiedRoot
+            ? await Promise.all(
+                missing.map(async (img) => {
+                  try {
+                    const file = await safePath(
+                      verifiedRoot.baseReal,
+                      path.join(album.path, img.filename),
+                    );
+                    const st = await fs.stat(file);
+                    return {
+                      file,
+                      sizeBytes: st.size,
+                      mtimeMs: Math.floor(st.mtimeMs),
+                    };
+                  } catch {
+                    return null;
+                  }
+                }),
+              )
+            : [];
           const dims = await readAlbumDimensions(
             resolved.map((r) => r?.file || ''),
           );
@@ -552,7 +568,7 @@ export async function createApp(options = {}) {
       if (mediaThumb) {
         const item = repo.getImage(mediaThumb[1]);
         if (!item) return json(res, 404, { error: 'Image not found' });
-        const file = await safePath(repo.getSetting('mediaRoot'), item.relPath);
+        const file = await resolveMediaFile(item.relPath);
         return sendFile(req, res, await thumbs.make(file, query.w));
       }
 
@@ -560,7 +576,7 @@ export async function createApp(options = {}) {
       if (mediaImage) {
         const item = repo.getImage(mediaImage[1]);
         if (!item) return json(res, 404, { error: 'Image not found' });
-        const file = await safePath(repo.getSetting('mediaRoot'), item.relPath);
+        const file = await resolveMediaFile(item.relPath);
         return sendFile(req, res, file, query.download === '1');
       }
 
@@ -568,8 +584,7 @@ export async function createApp(options = {}) {
       if (thumb) {
         const row = repo.getAlbumImageByIndex(thumb[1], Number(thumb[2]));
         if (!row) return json(res, 404, { error: 'Image not found' });
-        const file = await safePath(
-          repo.getSetting('mediaRoot'),
+        const file = await resolveMediaFile(
           path.join(row.rel_path, row.filename),
         );
         return sendFile(req, res, await thumbs.make(file, query.w));
@@ -579,8 +594,7 @@ export async function createApp(options = {}) {
       if (image) {
         const row = repo.getAlbumImageByIndex(image[1], Number(image[2]));
         if (!row) return json(res, 404, { error: 'Image not found' });
-        const file = await safePath(
-          repo.getSetting('mediaRoot'),
+        const file = await resolveMediaFile(
           path.join(row.rel_path, row.filename),
         );
         return sendFile(req, res, file, query.download === '1');
@@ -590,12 +604,7 @@ export async function createApp(options = {}) {
       if (video) {
         const item = repo.getVideo(video[1]);
         if (!item) return json(res, 404, { error: 'Video not found' });
-        return transcode(
-          req,
-          res,
-          await safePath(repo.getSetting('mediaRoot'), item.path),
-          ffmpeg,
-        );
+        return transcode(req, res, await resolveMediaFile(item.path), ffmpeg);
       }
 
       if (route.startsWith('/api/'))
@@ -641,7 +650,7 @@ export async function createApp(options = {}) {
     }
   });
 
-  if (!repo.lastSuccessfulScan()) {
+  if (repo.needsStartupScan()) {
     const exists = await fs.access(repo.getSetting('mediaRoot')).then(
       () => true,
       () => false,

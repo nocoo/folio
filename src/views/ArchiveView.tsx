@@ -162,8 +162,18 @@ export function ArchiveView({
         ? client.seriesAlbums(resolvedSeriesId, params).then((res) => {
             if (cancelled) return;
             curationController?.syncFromRead(readGen, [
-              { type: 'series', id: res.series.id },
-              ...res.items.map((a) => ({ type: 'album' as const, id: a.id })),
+              {
+                type: 'series',
+                id: res.series.id,
+                liked: res.series.liked,
+                marked: res.series.marked,
+              },
+              ...res.items.map((a) => ({
+                type: 'album' as const,
+                id: a.id,
+                liked: a.liked,
+                marked: a.marked,
+              })),
             ]);
             setSeriesDetail(res.series);
             setAlbumsPage(res);
@@ -171,8 +181,18 @@ export function ArchiveView({
         : client.seriesModels(resolvedSeriesId, params).then((res) => {
             if (cancelled) return;
             curationController?.syncFromRead(readGen, [
-              { type: 'series', id: res.series.id },
-              ...res.items.map((m) => ({ type: 'model' as const, id: m.id })),
+              {
+                type: 'series',
+                id: res.series.id,
+                liked: res.series.liked,
+                marked: res.series.marked,
+              },
+              ...res.items.map((m) => ({
+                type: 'model' as const,
+                id: m.id,
+                liked: m.liked,
+                marked: m.marked,
+              })),
             ]);
             setSeriesDetail(res.series);
             setModelsPage(res);

@@ -102,9 +102,17 @@ export function CurationView({
         if (!cancelled) {
           curationController?.syncFromRead(
             readGen,
-            (res.items as Array<{ id: string }>).map((item) => ({
+            (
+              res.items as Array<{
+                id: string;
+                liked?: boolean;
+                marked?: boolean;
+              }>
+            ).map((item) => ({
               type: tab,
               id: item.id,
+              liked: !!item.liked,
+              marked: !!item.marked,
             })),
           );
           setLoaded({ tab, data: res });

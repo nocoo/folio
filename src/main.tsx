@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Avatar,
@@ -191,6 +197,8 @@ function App() {
   const mobileTriggerRef = useRef<HTMLButtonElement>(null);
   const islandFrameRef = useRef<HTMLDivElement>(null);
   const shellWrapRef = useRef<HTMLDivElement>(null);
+  const lightboxOpenerRef = useRef<HTMLElement | null>(null);
+  const wasLightboxOpenRef = useRef(false);
 
   const [loadedModel, setLoadedModel] = useState<ModelDetailResponse | null>(
     null,
@@ -209,10 +217,40 @@ function App() {
   const [grid, setGrid] = useState(albumColumns(4, window.innerWidth));
   const [fallback, setFallback] = useState(false);
 
-  useEffect(() => {
+  const openLightbox = useCallback((session: LightboxSession) => {
+    if (!wasLightboxOpenRef.current) {
+      lightboxOpenerRef.current = document.activeElement as HTMLElement | null;
+    }
+    setLightbox(session);
+  }, []);
+
+  // Coordinate inert background with post-close focus restoration so focus never lands on BODY.
+  useLayoutEffect(() => {
     const el = shellWrapRef.current as
       (HTMLDivElement & { inert?: boolean }) | null;
-    if (el) el.inert = !!lightbox;
+    if (lightbox) {
+      if (el) el.inert = true;
+      wasLightboxOpenRef.current = true;
+      return;
+    }
+    if (el) el.inert = false;
+    if (wasLightboxOpenRef.current) {
+      wasLightboxOpenRef.current = false;
+      const opener = lightboxOpenerRef.current;
+      lightboxOpenerRef.current = null;
+      if (opener && opener.isConnected && !opener.hasAttribute('disabled')) {
+        opener.focus({ preventScroll: true });
+      } else {
+        const fallbackTarget =
+          islandFrameRef.current?.querySelector<HTMLElement>(
+            '.masonry-tile button:not([disabled]), button:not([disabled]), a[href]',
+          ) ??
+          document.querySelector<HTMLElement>(
+            'main button:not([disabled]), header button:not([disabled])',
+          );
+        fallbackTarget?.focus({ preventScroll: true });
+      }
+    }
   }, [lightbox]);
 
   const curationSummary = useCurationSummary();
@@ -327,7 +365,7 @@ function App() {
     const stale = loadedAlbumRevRef.current !== scanRevision;
     if (album?.id === route.id && !stale) {
       if (route.photo !== undefined) {
-        setLightbox({
+        openLightbox({
           photos: albumToLightboxPhotos(album),
           index: route.photo,
           playing: false,
@@ -343,10 +381,17 @@ function App() {
       .then((value) => {
         if (cancelled) return;
         curationController.syncFromRead(readGen, [
-          { type: 'album', id: value.id },
+          {
+            type: 'album',
+            id: value.id,
+            liked: value.liked,
+            marked: value.marked,
+          },
           ...value.images.map((img) => ({
             type: 'image' as const,
             id: img.id,
+            liked: img.liked,
+            marked: img.marked,
           })),
         ]);
         loadedAlbumRevRef.current = scanRevision;
@@ -359,7 +404,7 @@ function App() {
           return prev;
         });
         if (route.photo !== undefined) {
-          setLightbox({
+          openLightbox({
             photos: refreshedPhotos,
             index: route.photo,
             playing: false,
@@ -377,14 +422,31 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [locked, route, album, scanRevision, navigate, handleError]);
+  }, [locked, route, album, scanRevision, navigate, handleError, openLightbox]);
 
   const scan = () => {
     setScanning(true);
     void archive
       .scan()
-      .then(() => {
-        toast.success('Index updated');
+      .then((value) => {
+        const partial =
+          value.status === 'partial' ||
+          value.summary?.incomplete ||
+          value.stats?.lastScan?.status === 'partial';
+        if (partial) {
+          const readErrors = Number(
+            value.summary?.readErrorCount ??
+              (value.stats?.lastScan?.summary?.readErrorCount as number) ??
+              0,
+          );
+          toast(
+            readErrors > 0
+              ? `Index updated with ${readErrors} read error${readErrors === 1 ? '' : 's'}; unreadable items preserved`
+              : 'Index updated partially; unreadable items preserved',
+          );
+        } else {
+          toast.success('Index updated');
+        }
       })
       .catch(handleError)
       .finally(() => setScanning(false));
@@ -435,14 +497,22 @@ function App() {
     [navigate],
   );
 
-  const openImageList = useCallback((img: ImageItem, list: ImageItem[]) => {
-    const photos = imagesToLightboxPhotos(list);
-    const idx = Math.max(
-      0,
-      list.findIndex((item) => item.id === img.id),
-    );
-    setLightbox({ photos, index: idx, playing: false, allowOpenAlbum: true });
-  }, []);
+  const openImageList = useCallback(
+    (img: ImageItem, list: ImageItem[]) => {
+      const photos = imagesToLightboxPhotos(list);
+      const idx = Math.max(
+        0,
+        list.findIndex((item) => item.id === img.id),
+      );
+      openLightbox({
+        photos,
+        index: idx,
+        playing: false,
+        allowOpenAlbum: true,
+      });
+    },
+    [openLightbox],
+  );
 
   if (locked === null) {
     return (
@@ -784,14 +854,14 @@ function App() {
                       columns={grid}
                       setColumns={setGrid}
                       openLight={(idx) =>
-                        setLightbox({
+                        openLightbox({
                           photos: albumToLightboxPhotos(album),
                           index: idx,
                           playing: false,
                         })
                       }
                       startSlide={() =>
-                        setLightbox({
+                        openLightbox({
                           photos: albumToLightboxPhotos(album),
                           index: 0,
                           playing: true,

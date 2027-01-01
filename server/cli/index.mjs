@@ -494,29 +494,15 @@ export async function runCli(
       if (sub === 'add') {
         const id = requireArg(positionals[2], '<seriesId>');
         const name = requireArg(flags.name, '--name <name>');
-        const existing = repo.getSeries(id);
-        const enabled =
-          flags.enabled !== undefined
-            ? Boolean(flags.enabled)
-            : flags.disabled !== undefined
-              ? !flags.disabled
-              : (existing?.enabled ?? true);
-        const created = repo.upsertSeries({
-          id,
-          name: String(name),
-          adapter: String(flags.adapter || existing?.adapter || 'generic'),
-          enabled,
-          photoPattern:
-            flags['photo-pattern'] !== undefined
-              ? String(flags['photo-pattern'])
-              : existing?.photoPattern,
-          videoPattern:
-            flags['video-pattern'] !== undefined
-              ? String(flags['video-pattern'])
-              : existing?.videoPattern,
-          sources: existing?.sources || [],
-        });
-        emit(created);
+        const patch = { id, name: String(name) };
+        if (flags.adapter !== undefined) patch.adapter = String(flags.adapter);
+        if (flags.enabled !== undefined) patch.enabled = Boolean(flags.enabled);
+        else if (flags.disabled !== undefined) patch.enabled = !flags.disabled;
+        if (flags['photo-pattern'] !== undefined)
+          patch.photoPattern = String(flags['photo-pattern']);
+        if (flags['video-pattern'] !== undefined)
+          patch.videoPattern = String(flags['video-pattern']);
+        emit(repo.upsertSeries(patch));
         return 0;
       }
       if (sub === 'enable' || sub === 'disable') {
@@ -708,9 +694,15 @@ export async function runCli(
           pageSize: Number(flags.limit || DEFAULT_PAGE_SIZE),
         });
         if (flags['abs-path']) {
+          const absRoot = flags['media-root']
+            ? path.resolve(String(flags['media-root']))
+            : env.MEDIA_ROOT
+              ? path.resolve(String(env.MEDIA_ROOT))
+              : repo.getActiveMediaRoot();
           const { baseReal } = await verifyArchiveRoot({
             repo,
-            mediaRoot: effectiveMediaRoot,
+            mediaRoot: absRoot,
+            readOnly: true,
           });
           const resolvedItems = [];
           for (const img of result.items) {

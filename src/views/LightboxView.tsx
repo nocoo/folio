@@ -121,13 +121,9 @@ export function LightboxView({
     photo?.marked ?? false,
   );
 
-  // Move focus into dialog on open, trap Tab inside, and restore previous focus on close.
+  // Move focus into dialog on open (parent clears inert and restores opener focus on close).
   useEffect(() => {
-    const prev = document.activeElement as HTMLElement | null;
     box.current?.focus({ preventScroll: true });
-    return () => {
-      prev?.focus?.({ preventScroll: true });
-    };
   }, []);
 
   useEffect(() => {

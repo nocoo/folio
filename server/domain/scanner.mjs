@@ -44,6 +44,10 @@ export async function verifyArchiveRoot({
   persistedMediaRoot = null,
   indexedRoot = null,
   indexedArchiveId = null,
+  hasIndexedData = null,
+  mediaRootConfigured = null,
+  seriesId = null,
+  readOnly = false,
 }) {
   const root = mediaRoot || repo.getSetting('mediaRoot');
   let baseReal;
@@ -78,30 +82,116 @@ export async function verifyArchiveRoot({
     ? await fs.realpath(configuredRoot).catch(() => null)
     : null;
   const currentArchiveId = await readArchiveId(baseReal);
+  const hasData =
+    hasIndexedData !== null ? hasIndexedData : repo.hasIndexedData();
+  const rootConfigured =
+    mediaRootConfigured !== null
+      ? mediaRootConfigured
+      : repo.getMeta('media_root_configured') === '1';
 
-  if (expectedIndexed && baseReal !== expectedIndexed) {
-    const explicitRootSwitch = !!configuredReal && baseReal === configuredReal;
-    const sameArchiveIdentity =
-      !!expectedArchiveId &&
-      !!currentArchiveId &&
-      currentArchiveId === expectedArchiveId;
-    if (!explicitRootSwitch && !sameArchiveIdentity) {
+  let switchingArchive = false;
+  let preserveIndexedRoot = false;
+
+  if (expectedIndexed) {
+    if (baseReal === expectedIndexed) {
+      // Validate archive identity marker even when the path itself did not change.
+      if (expectedArchiveId && currentArchiveId !== expectedArchiveId) {
+        throw Object.assign(
+          new Error(
+            `Archive identity mismatch at "${baseReal}": expected "${expectedArchiveId}", found "${currentArchiveId ?? 'none'}". Use an isolated --data-dir for a different archive.`,
+          ),
+          { status: 409 },
+        );
+      }
+    } else {
+      const sameArchiveIdentity =
+        !!expectedArchiveId &&
+        !!currentArchiveId &&
+        currentArchiveId === expectedArchiveId;
+      if (sameArchiveIdentity) {
+        preserveIndexedRoot = !(configuredReal && baseReal === configuredReal);
+      } else if (readOnly) {
+        throw Object.assign(
+          new Error(
+            `Media root "${baseReal}" does not match indexed archive root "${expectedIndexed}".`,
+          ),
+          { status: 409 },
+        );
+      } else {
+        const explicitRootSwitch =
+          !!configuredReal && baseReal === configuredReal;
+        if (!explicitRootSwitch) {
+          throw Object.assign(
+            new Error(
+              `Media root "${baseReal}" does not match indexed archive root "${expectedIndexed}". Switch archives explicitly via config mediaRoot, use an isolated --data-dir, or mount an archive with matching ${ARCHIVE_ID_FILENAME}.`,
+            ),
+            { status: 409 },
+          );
+        }
+        if (seriesId !== null) {
+          throw Object.assign(
+            new Error(
+              `Cannot switch archive root with a scoped scan ("${seriesId}"); run a full scan to replace the archive index cleanly.`,
+            ),
+            { status: 409 },
+          );
+        }
+        switchingArchive = true;
+      }
+    }
+  } else if (hasData) {
+    // Populated legacy database upgraded without indexed_root: require verified configured archive.
+    if (!configuredReal) {
       throw Object.assign(
         new Error(
-          `Media root "${baseReal}" does not match indexed archive root "${expectedIndexed}". Switch archives explicitly via config mediaRoot, use an isolated --data-dir, or mount an archive with matching ${ARCHIVE_ID_FILENAME}.`,
+          'Populated archive has no verifiable root binding; configure mediaRoot to the existing archive or use an isolated --data-dir.',
         ),
         { status: 409 },
       );
     }
+    if (baseReal !== configuredReal) {
+      const configuredArchiveId = await readArchiveId(configuredReal).catch(
+        () => null,
+      );
+      const sameAsConfigured =
+        !!configuredArchiveId &&
+        !!currentArchiveId &&
+        configuredArchiveId === currentArchiveId;
+      if (!sameAsConfigured) {
+        throw Object.assign(
+          new Error(
+            `Media root "${baseReal}" does not match configured archive root "${configuredReal}" for this populated database.`,
+          ),
+          { status: 409 },
+        );
+      }
+      preserveIndexedRoot = true;
+    }
+  } else if (rootConfigured && configuredReal && baseReal !== configuredReal) {
+    // Empty DB with an explicitly configured existing mediaRoot must not bind to a different root.
+    const configuredArchiveId = await readArchiveId(configuredReal).catch(
+      () => null,
+    );
+    const sameAsConfigured =
+      !!configuredArchiveId &&
+      !!currentArchiveId &&
+      configuredArchiveId === currentArchiveId;
+    if (!sameAsConfigured) {
+      throw Object.assign(
+        new Error(
+          `Media root "${baseReal}" does not match configured mediaRoot "${configuredReal}". Update mediaRoot via config or use an isolated --data-dir.`,
+        ),
+        { status: 409 },
+      );
+    }
+    preserveIndexedRoot = true;
   }
 
   return {
     baseReal,
     archiveId: currentArchiveId,
-    preserveIndexedRoot:
-      !!expectedIndexed &&
-      baseReal !== expectedIndexed &&
-      !(!!configuredReal && baseReal === configuredReal),
+    switchingArchive,
+    preserveIndexedRoot,
   };
 }
 
@@ -521,13 +611,17 @@ export async function scan({
 
   // Capture consistent config, scan generations and archive binding in one read snapshot.
   const plan = repo.getScanPlan(seriesId);
-  const { baseReal, archiveId, preserveIndexedRoot } = await verifyArchiveRoot({
-    repo,
-    mediaRoot: mediaRoot || plan.persistedMediaRoot,
-    persistedMediaRoot: plan.persistedMediaRoot,
-    indexedRoot: plan.indexedRoot,
-    indexedArchiveId: plan.indexedArchiveId,
-  });
+  const { baseReal, archiveId, switchingArchive, preserveIndexedRoot } =
+    await verifyArchiveRoot({
+      repo,
+      mediaRoot: mediaRoot || plan.persistedMediaRoot,
+      persistedMediaRoot: plan.persistedMediaRoot,
+      indexedRoot: plan.indexedRoot,
+      indexedArchiveId: plan.indexedArchiveId,
+      hasIndexedData: plan.hasIndexedData,
+      mediaRootConfigured: plan.mediaRootConfigured,
+      seriesId,
+    });
 
   const runId = repo.recordScanStart();
 
@@ -548,6 +642,19 @@ export async function scan({
       diskSnapshots.push({ adapter, scanned });
     }
 
+    // Refuse incomplete archive root replacement so the previous archive remains intact.
+    if (
+      switchingArchive &&
+      diskSnapshots.some(({ scanned }) => scanned.readErrors.length > 0)
+    ) {
+      throw Object.assign(
+        new Error(
+          'Cannot switch archive root while source directories have read errors; previous archive preserved.',
+        ),
+        { status: 503 },
+      );
+    }
+
     let addedAlbums = 0;
     let updatedAlbums = 0;
     let unchangedAlbums = 0;
@@ -560,14 +667,15 @@ export async function scan({
 
     const now = Date.now();
     repo.transaction(() => {
-      // Optimistic concurrency guard: abort if series config, deletion, enabled state,
+      // Optimistic concurrency guard: abort if series config, deletion+recreation, enabled state,
       // mediaRoot, or another scan superseded our start snapshot.
       if (
+        repo.getConfigRevision() !== plan.configRevision ||
         repo.getSetting('mediaRoot') !== plan.persistedMediaRoot ||
         repo.getMeta('indexed_root') !== plan.indexedRoot
       ) {
         throw Object.assign(
-          new Error('Scan superseded by an archive root change'),
+          new Error('Scan superseded by a configuration or archive change'),
           { status: 409 },
         );
       }
@@ -585,6 +693,11 @@ export async function scan({
             { status: 409 },
           );
         }
+      }
+
+      if (switchingArchive) {
+        // Atomically replace all prior archive entities and curations when switching to a distinct archive.
+        repo.clearArchiveIndex();
       }
 
       const touchedModels = new Set();
@@ -861,6 +974,7 @@ export async function scan({
       if (archiveId) repo.setMeta('indexed_archive_id', archiveId);
       else if (!preserveIndexedRoot) repo.deleteMeta('indexed_archive_id');
       repo.bumpIndexRevision();
+      repo.bumpCurationRevision();
 
       // Apply display-name updates and prune unmanaged empty models AFTER reconciling all target series.
       const updateName = repo.db.prepare(

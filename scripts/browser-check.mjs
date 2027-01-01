@@ -269,9 +269,17 @@ try {
       assert.equal(await firstTileLike.getAttribute('aria-pressed'), 'false');
     }
 
-    await page
-      .getByRole('button', { name: 'Open image 1', exact: true })
-      .click();
+    // R3-08: Closing Lightbox restores keyboard focus to the exact opener (Escape + Close button)
+    const openerBtn = page.getByRole('button', {
+      name: 'Open image 1',
+      exact: true,
+    });
+    if (width === 1440) {
+      await openerBtn.focus();
+      await page.keyboard.press('Enter');
+    } else {
+      await openerBtn.click();
+    }
     await page.getByRole('dialog', { name: 'Image viewer' }).waitFor();
     if (width === 1440) {
       // R2-11: Immediate Shift+Tab from dialog container stays trapped inside the viewer
@@ -285,14 +293,48 @@ try {
         true,
         'Shift+Tab on Lightbox open must stay inside dialog',
       );
-      await page.keyboard.press('l');
+      await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/curations/like/image/') &&
+            res.request().method() === 'PUT' &&
+            res.status() === 200,
+        ),
+        page.keyboard.press('l'),
+      ]);
       await page.getByRole('button', { name: 'Unlike image' }).waitFor();
+      // R3-08: Escape closes viewer and restores focus to exact tile opener
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('dialog', { name: 'Image viewer' })
+        .waitFor({ state: 'hidden' });
+      const focusedAfterEsc = await page.evaluate(
+        () => document.activeElement?.getAttribute('aria-label') || '',
+      );
+      assert.equal(
+        focusedAfterEsc,
+        'Open image 1',
+        'Escape must restore focus to exact masonry tile opener',
+      );
+      // Re-open with Enter to test Close button restoration too
+      await page.keyboard.press('Enter');
+      await page.getByRole('dialog', { name: 'Image viewer' }).waitFor();
     }
     await checkLayout(page, 'lightbox', width);
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await page
       .getByRole('dialog', { name: 'Image viewer' })
       .waitFor({ state: 'hidden' });
+    if (width === 1440) {
+      const focusedAfterClose = await page.evaluate(
+        () => document.activeElement?.getAttribute('aria-label') || '',
+      );
+      assert.equal(
+        focusedAfterClose,
+        'Open image 1',
+        'Close button must restore focus to exact masonry tile opener',
+      );
+    }
 
     if (width === 1440) {
       // Likes page verifies 5 entity tabs including Series, Models, Photos
@@ -305,6 +347,54 @@ try {
       await page.getByRole('tab', { name: /Photos/ }).click();
       await page.locator('.curated-photo-card').first().waitFor();
       await checkLayout(page, 'likes-photos', width);
+
+      // R3-05: In Likes Lightbox, pressing M marks and survives list refresh, and second M unmarks cleanly
+      await page.locator('.curated-photo-btn').first().click();
+      await page.getByRole('dialog', { name: 'Image viewer' }).waitFor();
+      await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/curations/mark/image/') &&
+            res.request().method() === 'PUT' &&
+            res.status() === 200,
+        ),
+        page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/curations/like/image') &&
+            res.request().method() === 'GET' &&
+            res.status() === 200,
+        ),
+        page.keyboard.press('m'),
+      ]);
+      assert.equal(
+        await page
+          .getByRole('button', { name: 'Unmark image' })
+          .getAttribute('aria-pressed'),
+        'true',
+        'Mark button must stay pressed after Likes list refresh',
+      );
+      assert.equal(server.folio.repo.getCurationSummary().marks.image, 1);
+      await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/curations/mark/image/') &&
+            res.request().method() === 'DELETE' &&
+            res.status() === 200,
+        ),
+        page.keyboard.press('m'),
+      ]);
+      assert.equal(
+        await page
+          .getByRole('button', { name: 'Mark image' })
+          .getAttribute('aria-pressed'),
+        'false',
+        'Second M must unmark cleanly',
+      );
+      assert.equal(server.folio.repo.getCurationSummary().marks.image, 0);
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('dialog', { name: 'Image viewer' })
+        .waitFor({ state: 'hidden' });
     }
 
     if (width >= 768) {
@@ -386,6 +476,7 @@ try {
       () =>
         document.querySelector('.light-counter')?.textContent?.trim() ===
         '2 / 3',
+      undefined,
       { timeout: 6000 },
     );
     assert.equal(
@@ -393,12 +484,40 @@ try {
       '1.png',
       'Lightbox must stay pinned to 1.png after 0.png insertion',
     );
-    // Pressing L must like 1.png's exact image ID, NOT 0.png
-    await coldPage.keyboard.press('l');
+    // R3-09: Await the matching PUT response before inspecting SQLite
+    await Promise.all([
+      coldPage.waitForResponse(
+        (res) =>
+          res.url().includes('/api/curations/like/image/') &&
+          res.request().method() === 'PUT' &&
+          res.status() === 200,
+      ),
+      coldPage.keyboard.press('l'),
+    ]);
     await coldPage.getByRole('button', { name: 'Unlike image' }).waitFor();
     const likedImgs = coldServer.folio.repo.listCurations('like', 'image');
     assert.equal(likedImgs.items.length, 1);
     assert.equal(likedImgs.items[0].filename, '1.png');
+    await coldPage.keyboard.press('Escape');
+    await coldPage
+      .getByRole('dialog', { name: 'Image viewer' })
+      .waitFor({ state: 'hidden' });
+
+    // R3-09: Active SearchView updates live in place when index refreshes with new file
+    await coldPage.goto(`${coldUrl}/#/search?q=Cold%20Clara&type=image`);
+    await coldPage.getByRole('heading', { name: 'Search', level: 1 }).waitFor();
+    await coldPage.waitForFunction(
+      () => document.querySelectorAll('.curated-photo-card').length === 3,
+      undefined,
+      { timeout: 6000 },
+    );
+    await fs.writeFile(path.join(coldAlbumDir, '2.png'), fixturePng(32));
+    await coldPage.getByRole('button', { name: 'Refresh index' }).click();
+    await coldPage.waitForFunction(
+      () => document.querySelectorAll('.curated-photo-card').length === 4,
+      undefined,
+      { timeout: 6000 },
+    );
 
     await coldCtx.close();
   } finally {

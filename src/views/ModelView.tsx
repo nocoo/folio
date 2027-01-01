@@ -103,14 +103,23 @@ export function ModelView({
       .then((res) => {
         if (cancelled) return;
         curationController?.syncFromRead(readGen, [
-          { type: 'model', id: res.model.id },
+          {
+            type: 'model',
+            id: res.model.id,
+            liked: res.model.liked,
+            marked: res.model.marked,
+          },
           ...res.albums.items.map((a) => ({
             type: 'album' as const,
             id: a.id,
+            liked: a.liked,
+            marked: a.marked,
           })),
           ...res.videos.items.map((v) => ({
             type: 'video' as const,
             id: v.id,
+            liked: !!v.liked,
+            marked: !!v.marked,
           })),
         ]);
         setDetail(res);
