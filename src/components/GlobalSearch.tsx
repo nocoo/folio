@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Badge,
   CommandEmpty,
@@ -21,7 +21,7 @@ import {
   Search,
   Users,
 } from '@nocoo/basalt/icons';
-import { type Client, thumb } from '../api/client';
+import { type Client, thumb, thumbById } from '../api/client';
 import type {
   AlbumSummary,
   ImageItem,
@@ -43,6 +43,7 @@ export function GlobalSearch({
   onSelectVideo,
   onSelectImage,
   onViewAll,
+  onError,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -53,6 +54,7 @@ export function GlobalSearch({
   onSelectVideo: (v: Video) => void;
   onSelectImage: (img: ImageItem, list: ImageItem[]) => void;
   onViewAll: (query: string) => void;
+  onError: (e: unknown) => void;
 }) {
   const [vm] = useState(() => searchViewModel(client));
   const [query, setQuery] = useState('');
@@ -60,9 +62,15 @@ export function GlobalSearch({
   const [result, setResult] = useState<SearchResponse>(() =>
     emptySearchResponse(''),
   );
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
-    if (!open) return;
+    const reqId = ++reqIdRef.current;
+    vm.cancel();
+    if (!open) {
+      setLoading(false);
+      return;
+    }
     const trimmed = query.trim();
     if (!trimmed) {
       setResult(emptySearchResponse(''));
@@ -74,12 +82,22 @@ export function GlobalSearch({
       void vm
         .queryPalette(trimmed, 5)
         .then((next) => {
-          if (next) setResult(next);
+          if (reqId === reqIdRef.current && next) {
+            setResult(next);
+          }
         })
-        .finally(() => setLoading(false));
+        .catch((err) => {
+          if (reqId === reqIdRef.current) onError(err);
+        })
+        .finally(() => {
+          if (reqId === reqIdRef.current) setLoading(false);
+        });
     }, 120);
-    return () => clearTimeout(timer);
-  }, [open, query, vm]);
+    return () => {
+      clearTimeout(timer);
+      vm.cancel();
+    };
+  }, [open, query, vm, onError]);
 
   const closeAnd = (fn: () => void) => {
     onOpenChange(false);
@@ -228,7 +246,7 @@ export function GlobalSearch({
                 }
               >
                 <img
-                  src={thumb(img.albumId, img.idx, 96)}
+                  src={thumbById(img.id, 96)}
                   alt=""
                   className="search-item-thumb"
                 />

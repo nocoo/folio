@@ -321,14 +321,30 @@ test('realpath blocks symlink traversal and ffmpeg absence falls back', async ()
       seriesId: 'studio',
     }).items[0];
     const album = f.server.folio.repo.getAlbum(albumSummary.id);
-    const index = album.images.findIndex((i) => i.filename === '2.png');
-    expect(index).toBe(1);
+    // #7 Scanner excludes out-of-root symlinks before indexing
+    expect(album.images.some((i) => i.filename === '2.png')).toBe(false);
+    // Post-scan symlink swap is still blocked by HTTP safePath with 403
+    const existingImg = album.images.find((i) => i.filename === '1.png');
+    const existingPath = path.join(
+      f.media,
+      'Studio-Editorial',
+      'No.1300 Clara',
+      '1.png',
+    );
+    await fs.rm(existingPath);
+    await fs.symlink(outside, existingPath);
     expect(
-      (await fetch(`${f.url}/api/image/${album.id}/${index}`)).status,
+      (await fetch(`${f.url}/api/image/${album.id}/${existingImg.idx}`)).status,
     ).toBe(403);
     expect(
-      (await fetch(`${f.url}/api/thumb/${album.id}/${index}`)).status,
+      (await fetch(`${f.url}/api/thumb/${album.id}/${existingImg.idx}`)).status,
     ).toBe(403);
+    expect(
+      (await fetch(`${f.url}/api/media/image/${existingImg.id}`)).status,
+    ).toBe(403);
+    // Restore valid 1.png for fallback thumbnail test below
+    await fs.rm(existingPath);
+    await fs.writeFile(existingPath, fixturePng(48));
     try {
       await safePath(f.media, 'Studio-Editorial/../inside.png');
       throw new Error('expected failure');
@@ -411,6 +427,7 @@ test('PIN sessions persist across server restarts in SQLite and expire after TTL
       ...extra,
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await server.folio.refresh();
     return {
       server,
       url: `http://127.0.0.1:${server.address().port}`,
@@ -450,5 +467,110 @@ test('PIN sessions persist across server restarts in SQLite and expire after TTL
     await expiring.close();
   } finally {
     await fs.rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test('public health omits private metadata, invalid JSON returns 400, imageId media stays stable, videoOrder is independent, and PATCH returns full settings', async () => {
+  const f = await start({ enablePortfolio: true });
+  try {
+    // #6 Public /api/health returns only operational fields when locked
+    const health = await (await fetch(`${f.url}/api/health`)).json();
+    expect(Object.keys(health).sort()).toEqual([
+      'name',
+      'ok',
+      'ready',
+      'scanning',
+      'version',
+    ]);
+    expect(health.stats).toBeUndefined();
+
+    const token = (await (await unlock(f.url)).json()).token;
+    const authHeaders = {
+      ...headers(token),
+      'Content-Type': 'application/json',
+    };
+
+    // #11 Invalid JSON and non-string note return 400 without side effects
+    expect(
+      (
+        await fetch(`${f.url}/api/scan`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: '{broken',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${f.url}/api/curations/like/series/studio`, {
+          method: 'PUT',
+          headers: authHeaders,
+          body: JSON.stringify({ note: 123 }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(f.server.folio.repo.getCurationSummary().likes.total).toBe(0);
+
+    // #15 Stable /api/media/image/:imageId stays pinned even after earlier filename inserted
+    const albumSummary = f.server.folio.repo.listAlbums({
+      seriesId: 'studio',
+    }).items[0];
+    const albumBefore = await (
+      await fetch(`${f.url}/api/albums/${albumSummary.id}`, {
+        headers: headers(token),
+      })
+    ).json();
+    const origOne = albumBefore.images.find((i) => i.filename === '1.png');
+    await fs.writeFile(
+      path.join(f.media, 'Studio-Editorial', 'No.1300 Clara', '0.png'),
+      fixturePng(32),
+    );
+    await f.server.folio.refresh('studio');
+    const mediaRes = await fetch(`${f.url}/api/media/image/${origOne.id}`, {
+      headers: headers(token),
+    });
+    expect(mediaRes.status).toBe(200);
+    const thumbRes = await fetch(
+      `${f.url}/api/media/thumb/${origOne.id}?w=32`,
+      { headers: headers(token) },
+    );
+    expect(thumbRes.status).toBe(200);
+
+    // #17 Separate videoOrder works independently from album order
+    await fs.writeFile(
+      path.join(f.media, 'Studio-Film', 'HD002 Iris.mp4'),
+      Buffer.from('0123456789abcdef'),
+    );
+    await f.server.folio.refresh('studio');
+    const iris = f.server.folio.repo.getModel('iris');
+    const modelRes = await (
+      await fetch(
+        `${f.url}/api/models/${iris.id}?order=desc&videoSort=name&videoOrder=asc`,
+        { headers: headers(token) },
+      )
+    ).json();
+    expect(modelRes.videos.items.map((v) => v.number)).toEqual([1, 2]);
+
+    // #25 PATCH /api/settings returns series & capabilities so UI keeps sources
+    const patched = await (
+      await fetch(`${f.url}/api/settings`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ gridColumns: 5 }),
+      })
+    ).json();
+    expect(patched.gridColumns).toBe(5);
+    expect(Array.isArray(patched.series)).toBe(true);
+    expect(patched.capabilities).toBeDefined();
+
+    // #2 Concurrent refreshes for different series both execute
+    const [r1, r2] = await Promise.all([
+      f.server.folio.refresh('studio'),
+      f.server.folio.refresh('portfolio'),
+    ]);
+    expect(r1.summary.seriesScanned).toEqual(['studio']);
+    expect(r2.summary.seriesScanned).toEqual(['portfolio']);
+  } finally {
+    await f.close();
   }
 });

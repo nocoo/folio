@@ -167,3 +167,9 @@ export const thumb = (album: string, index = 0, width = 480) =>
 
 export const full = (album: string, index: number) =>
   `/api/image/${album}/${index}`;
+
+export const thumbById = (imageId: string, width = 480) =>
+  `/api/media/thumb/${encodeURIComponent(imageId)}?w=${width}`;
+
+export const fullById = (imageId: string) =>
+  `/api/media/image/${encodeURIComponent(imageId)}`;

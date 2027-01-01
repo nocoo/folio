@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@nocoo/basalt';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Image as ImageIcon, Play } from '@nocoo/basalt/icons';
-import { thumb } from '../api/client';
+import { thumbById } from '../api/client';
 import type { AlbumDetail, AlbumImage } from '../api/types';
 import { albumCaption, computeMasonryAspect, plural } from '../viewmodels';
 import { MasonryGrid } from '../components/MasonryGrid';
@@ -31,7 +31,7 @@ function MasonryPhotoTile({
     image.liked,
     image.marked,
   );
-  const src = thumb(image.albumId, image.idx, 640);
+  const src = thumbById(image.id, 640);
 
   useEffect(() => {
     if (visible) return;

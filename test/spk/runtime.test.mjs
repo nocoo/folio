@@ -138,6 +138,15 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
     );
     expect(cliOut.status).toBe(0);
     expect(JSON.parse(cliOut.stdout).mediaRoot).toBe(media);
+    const cliStat = await fs.stat(path.join(extract, 'bin/folio.mjs'));
+    expect(cliStat.mode & 0o777).toBe(0o755);
+    const directHelp = spawnSync(
+      path.join(extract, 'bin/folio.mjs'),
+      ['--help', '--json'],
+      { cwd: extract, encoding: 'utf8' },
+    );
+    expect(directHelp.status).toBe(0);
+    expect(Array.isArray(JSON.parse(directHelp.stdout).commands)).toBe(true);
     const image = await fetch(`${base}/logo-mark.png?v=0.3.2`);
     expect(image.headers.get('content-type')).toBe('image/png');
     expect(image.headers.get('cache-control')).toBe('no-cache');

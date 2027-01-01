@@ -11,7 +11,7 @@ Folio 是一个运行在 Synology DSM 7 用户态 Node.js v26 上的只读摄影
 
 - **SQLite 单库与零原生依赖**：依托 Node.js v26 原生 `node:sqlite`（WAL 模式），将系列映射、跨系列模特与别名表、相册、影片、图片（含文件头宽高缓存）、全 5 层 Like/Mark、系统配置与 30 天 PIN 会话统一存放在 `DATA_DIR/folio.db`，Web 与 CLI 并发读写无需停服。
 - **双展示模式与跨系列聚合**：系列页支持 **`By Model`**（按人物分组）与 **`By Album`**（按相册平铺）即时切换、全维度排序与 50 条/页 SQL 分页；侧栏独立 **`Models`** 入口跨系列合并同名模特，一键查看跨系列作品并按系列筛选。
-- **全 5 层 Like / Mark 策展**：Series、Model、Album、Film、Image 全部支持红心 Like 与书签 Mark，服务端 SQLite 持久化多设备同步；瀑布流图块与 Lightbox 支持 `L` / `M` 快捷键标记，侧栏 `Likes` / `Marks` 5 Tab 独立浏览。
+- **全 5 层 Like / Mark 策展**：Series、Model、Album、Film、Image 全部支持红心 Like 与书签 Mark，服务端 SQLite 持久化多设备同步；瀑布流图块悬浮按钮与 Lightbox（`L` / `M` 快捷键）均可即时标记，侧栏 `Likes` / `Marks` 5 Tab 独立浏览。
 - **全局搜索（`⌘K` / `/`）**：侧栏内置标准搜索入口与全局快捷键唤起命令面板，跨全部 5 层实体（含模特别名、期号与文件名）即时匹配直达，支持完整分页搜索结果页。
 - **只读与安全隔离**：严格只读访问 `MEDIA_ROOT`，所有媒体读取均做 `realpath` 前缀校验；支持 PIN 锁与 Cloudflare Access 身份头解析；原生 MP4 Range 播放与按需转码降级。
 - **NAS Bot CLI 与配套 Skill**：内置 `bin/folio.mjs`（支持 `--json` 机器输出、增量扫库、诊断、系列配置、模特跨系列归并/别名、5 层收藏与只读路径导出），配套 [skills/folio/SKILL.md](skills/folio/SKILL.md)。
@@ -31,6 +31,8 @@ bun run build:runtime
 ```sh
 PORT=8868 HOST=0.0.0.0 MEDIA_ROOT=/volume1/archive DATA_DIR=/absolute/user/data node server/index.mjs
 ```
+
+> **从旧版 JSON 升级说明**：本版本完全切换至 SQLite（`DATA_DIR/folio.db`），不读取旧版 `index.json` / `settings.json` / `series.json` 及浏览器旧 `localStorage` 收藏。首次部署前请先用 `folio config set pin <PIN>`、`folio config set mediaRoot <路径>` 与 `folio series` 配置好 PIN 与系列映射，再执行 `folio scan` 重建索引。
 
 - **使用 `folio` CLI（供 SSH 运维或 NAS Bot 调用）**：
 

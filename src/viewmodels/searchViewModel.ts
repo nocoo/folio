@@ -26,7 +26,6 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   const el = target as {
     tagName?: string;
     isContentEditable?: boolean;
-    getAttribute?: (name: string) => string | null;
   };
   if (el.isContentEditable) return true;
   const tag = (el.tagName || '').toUpperCase();
@@ -59,6 +58,13 @@ export function isGlobalSearchShortcut(event: {
 export function searchViewModel(client: Client) {
   let seq = 0;
   return {
+    cancel() {
+      seq++;
+      return seq;
+    },
+    isCurrent(token: number) {
+      return token === seq;
+    },
     async queryPalette(q: string, limit = 6): Promise<SearchResponse | null> {
       const clean = q.trim();
       const id = ++seq;

@@ -11,7 +11,7 @@ import {
 import { Empty } from '@nocoo/basalt/components/empty';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Search, X } from '@nocoo/basalt/icons';
-import { type Client, thumb } from '../api/client';
+import { type Client, thumbById } from '../api/client';
 import type {
   AlbumSummary,
   EntityType,
@@ -76,7 +76,7 @@ export function SearchView({
   useEffect(() => {
     setInput(query);
     setPage(1);
-  }, [query]);
+  }, [query, initialType]);
 
   useEffect(() => {
     if (initialType) setTab(initialType);
@@ -357,7 +357,7 @@ export function SearchView({
                         onClick={() => onOpenImage(img, result.images)}
                       >
                         <img
-                          src={thumb(img.albumId, img.idx, 480)}
+                          src={thumbById(img.id, 480)}
                           alt={img.filename}
                           loading={idx < 10 ? 'eager' : 'lazy'}
                           decoding="async"
@@ -367,7 +367,7 @@ export function SearchView({
                           <span>{img.filename}</span>
                         </span>
                       </button>
-                      <div className="photo-curation-overlay">
+                      <div className="photo-curation-overlay pinned">
                         <CurationActions
                           kind="image"
                           id={img.id}

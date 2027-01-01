@@ -17,7 +17,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from '@nocoo/basalt/icons';
-import { full, thumb } from '../api/client';
+import { fullById, thumbById } from '../api/client';
 import type { LightboxPhoto } from '../api/types';
 import {
   adjacentIndices,
@@ -63,7 +63,20 @@ export function LightboxView({
     Math.max(0, count - 1),
   );
   const photo = photos[current];
-  const currentSrc = photo ? full(photo.albumId, photo.idx) : '';
+  const currentPhotoIdRef = useRef<string | null>(photo?.id ?? null);
+  currentPhotoIdRef.current = photo?.id ?? null;
+
+  // Keep selection anchored to the same stable image ID when photos refresh.
+  useEffect(() => {
+    const pinnedId = currentPhotoIdRef.current;
+    if (!pinnedId) return;
+    const nextIdx = photos.findIndex((p) => p.id === pinnedId);
+    if (nextIdx !== -1 && nextIdx !== current) {
+      setState(vm.open(nextIdx, state.playing));
+    }
+  }, [photos, current, state.playing, vm]);
+
+  const currentSrc = photo ? fullById(photo.id) : '';
   const isImageReady = loadedSrc === currentSrc;
 
   const { liked, marked, toggleLike, toggleMark } = useCurationItem(
@@ -73,24 +86,61 @@ export function LightboxView({
     photo?.marked ?? false,
   );
 
+  // Move focus into dialog on open, trap Tab inside, and restore previous focus on close.
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    box.current?.focus({ preventScroll: true });
+    return () => {
+      prev?.focus?.({ preventScroll: true });
+    };
+  }, []);
+
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') {
+        const container = box.current;
+        if (!container) return;
+        const focusables = [
+          ...container.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+          ),
+        ].filter((el) => el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
         return;
       }
-      if (e.key === 'l' || e.key === 'L') {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if ((e.key === 'l' || e.key === 'L') && !e.repeat) {
         e.preventDefault();
         toggleLike();
         return;
       }
-      if (e.key === 'm' || e.key === 'M') {
+      if ((e.key === 'm' || e.key === 'M') && !e.repeat) {
         e.preventDefault();
         toggleMark();
         return;
       }
-      if (['ArrowRight', 'ArrowLeft', ' ', '+', '=', '-'].includes(e.key)) {
+      if (e.key === ' ') {
+        const activeTag = (document.activeElement?.tagName || '').toUpperCase();
+        if (activeTag === 'BUTTON' || activeTag === 'A') return;
+        e.preventDefault();
+        setState(vm.key(e.key, count));
+        return;
+      }
+      if (['ArrowRight', 'ArrowLeft', '+', '=', '-'].includes(e.key)) {
         e.preventDefault();
         setState(vm.key(e.key, count));
       }
@@ -146,7 +196,7 @@ export function LightboxView({
       const target = photos[i];
       if (!target) continue;
       const image = new Image();
-      image.src = full(target.albumId, target.idx);
+      image.src = fullById(target.id);
     }
   }, [photos, count, current]);
 
@@ -180,6 +230,7 @@ export function LightboxView({
     <div
       className={idle ? 'lightbox idle' : 'lightbox'}
       ref={box}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label="Image viewer"
@@ -234,7 +285,7 @@ export function LightboxView({
               aria-hidden="true"
               alt=""
               draggable={false}
-              src={thumb(photo.albumId, photo.idx, 640)}
+              src={thumbById(photo.id, 640)}
               className="light-preview"
             />
           )}
@@ -497,11 +548,7 @@ export function LightboxView({
                 className={i === current ? 'film-thumb selected' : 'film-thumb'}
                 onClick={() => setState(vm.open(i, state.playing))}
               >
-                <img
-                  loading="lazy"
-                  src={thumb(item.albumId, item.idx, 160)}
-                  alt=""
-                />
+                <img loading="lazy" src={thumbById(item.id, 160)} alt="" />
               </button>
             ))}
           </div>

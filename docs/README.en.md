@@ -32,6 +32,8 @@ Extract `dist-spk/folio-runtime-0.3.2.tar.gz` and start directly with Node.js v2
 PORT=8868 HOST=0.0.0.0 MEDIA_ROOT=/volume1/archive DATA_DIR=/absolute/user/data node server/index.mjs
 ```
 
+> **Upgrading from legacy JSON versions**: Folio now stores all state exclusively in `DATA_DIR/folio.db` and does not read legacy `index.json`, `settings.json`, `series.json`, or browser `localStorage` curations. Before exposing a fresh upgrade, configure your PIN (`folio config set pin <PIN>`), `mediaRoot`, and series sources via `folio series`, then run `folio scan`.
+
 - **Run the `folio` CLI (for SSH ops or NAS bots)**:
 
 ```sh

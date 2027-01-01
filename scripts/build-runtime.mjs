@@ -56,6 +56,7 @@ export async function buildRuntime(base = root, { frontend = true } = {}) {
       ) + '\n',
     );
     await normalize(stage);
+    await fs.chmod(path.join(stage, 'bin', 'folio.mjs'), 0o755);
     const bundle = path.join(
       output,
       `folio-runtime-${manifest.version}.tar.gz`,

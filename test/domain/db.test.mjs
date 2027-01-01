@@ -394,3 +394,197 @@ test('all 5 entity curations, global search across all layers and doctor diagnos
     await f.cleanup();
   }
 });
+
+test('missing storage, out-of-root symlinks, concurrent scan conflict and unchanged rescan are safe', async () => {
+  const f = await createMultiSeriesFixture();
+  try {
+    const clara = f.repo.getModel('clara lin');
+    f.repo.renameModel(clara.id, 'Clara Locked');
+    f.repo.addAlias(clara.id, 'clara-manual');
+    f.repo.setCuration('like', 'model', clara.id, 'keep-me');
+
+    // Unchanged rescan reports 0 updatedAlbums and counts unchangedAlbums
+    const noop = await scan({ repo: f.repo, mediaRoot: f.media });
+    expect(noop.summary.addedAlbums).toBe(0);
+    expect(noop.summary.updatedAlbums).toBe(0);
+    expect(noop.summary.unchangedAlbums).toBe(7);
+
+    // Unavailable mediaRoot fails fast without wiping albums or manual models
+    await expect(
+      scan({ repo: f.repo, mediaRoot: path.join(f.temp, 'unmounted') }),
+    ).rejects.toThrow('unavailable');
+    expect(f.repo.listAlbums().total).toBe(7);
+    expect(f.repo.getModel(clara.id).nameLocked).toBe(true);
+
+    // Missing single source dir preserves its albums instead of deleting them
+    const movedDir = path.join(f.temp, 'Portfolio-A-offline');
+    await fs.rename(path.join(f.media, 'Portfolio-A'), movedDir);
+    await scan({ repo: f.repo, mediaRoot: f.media });
+    expect(f.repo.listAlbums({ seriesId: 'portfolio' }).total).toBe(2);
+    await fs.rename(movedDir, path.join(f.media, 'Portfolio-A'));
+
+    // Out-of-root symlink inside album dir is ignored by scanner and dimension reader
+    const outside = path.join(f.temp, 'secret.jpg');
+    await fs.writeFile(outside, 'secret');
+    await fs.symlink(
+      outside,
+      path.join(f.media, 'Studio-Editorial', 'No.105 Clara Lin', '99.jpg'),
+    );
+    const seenDimPaths = [];
+    await scan({
+      repo: f.repo,
+      mediaRoot: f.media,
+      readDimensions: async (p) => {
+        seenDimPaths.push(p);
+        return [600, 800];
+      },
+    });
+    expect(seenDimPaths.some((p) => p.includes('secret.jpg'))).toBe(false);
+    const alb105 = f.repo
+      .listAlbums({ seriesId: 'studio' })
+      .items.find((a) => a.number === 105);
+    expect(
+      f.repo.getAlbum(alb105.id).images.some((i) => i.filename === '99.jpg'),
+    ).toBe(false);
+
+    // Older concurrent scan is rejected with 409 instead of overwriting newer scan
+    const repo2 = openRepository(f.dbPath);
+    try {
+      let releasePause;
+      let hitPause;
+      const paused = new Promise((r) => {
+        hitPause = r;
+      });
+      const gate = new Promise((r) => {
+        releasePause = r;
+      });
+      await fs.writeFile(
+        path.join(f.media, 'Portfolio-A', 'No.010 Clara Lin', '03b.jpg'),
+        '03b',
+      );
+      const slowScan = scan({
+        repo: f.repo,
+        mediaRoot: f.media,
+        seriesId: 'portfolio',
+        readDimensions: async () => {
+          hitPause();
+          await gate;
+          return [600, 800];
+        },
+      });
+      await paused;
+      // Add new file and complete newer scan on connection 2
+      await fs.writeFile(
+        path.join(f.media, 'Portfolio-A', 'No.010 Clara Lin', '04.jpg'),
+        '04',
+      );
+      await scan({
+        repo: repo2,
+        mediaRoot: f.media,
+        seriesId: 'portfolio',
+      });
+      releasePause();
+      await expect(slowScan).rejects.toThrow('superseded');
+      const portAlb = f.repo
+        .listAlbums({ seriesId: 'portfolio' })
+        .items.find((a) => a.number === 10);
+      expect(f.repo.getAlbum(portAlb.id).images).toHaveLength(5);
+    } finally {
+      repo2.close();
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('alias conflicts, batch curations, search accuracy, curation consistency and cross-series covers hold', async () => {
+  const f = await createMultiSeriesFixture();
+  try {
+    const clara = f.repo.getModel('clara lin');
+
+    // #3 Alias & rename reject cross-model hijacking with 409
+    expect(() => f.repo.addAlias(clara.id, 'Hannah Park')).toThrow(
+      'already belongs',
+    );
+    expect(() => f.repo.renameModel(clara.id, 'Hannah Park')).toThrow(
+      'conflicts with existing model',
+    );
+
+    // #4 Merge retains note when both models share same action
+    const claraShort = f.repo.getModel('clara');
+    f.repo.setCuration('like', 'model', claraShort.id, 'from-source');
+    f.repo.setCuration('like', 'model', clara.id, null);
+    f.repo.mergeModels(claraShort.id, clara.id);
+    const likedModels = f.repo.listCurations('like', 'model');
+    expect(likedModels.items[0].note).toBe('from-source');
+
+    // #12 Batch curation rolls back atomically on invalid middle ID
+    expect(() =>
+      f.repo.setCurationBatch('mark', 'model', [clara.id, 'nonexistent']),
+    ).toThrow('not found');
+    expect(f.repo.getCurationSummary().marks.model).toBe(0);
+
+    // #10 Invalid series config & unknown/disabled scan target rejected
+    expect(() =>
+      f.repo.upsertSeries({
+        id: 'bad',
+        name: 'Bad',
+        adapter: 'unknown-adapter',
+        sources: [],
+      }),
+    ).toThrow('adapter');
+    await expect(
+      scan({ repo: f.repo, mediaRoot: f.media, seriesId: 'missing-series' }),
+    ).rejects.toThrow('not found');
+
+    // #19 Bare '#' does not match unrelated records; scoped search respects series
+    expect(f.repo.search('#').counts.total).toBe(0);
+    expect(f.repo.listModels({ seriesId: 'studio', q: 'No.010' }).total).toBe(
+      0,
+    );
+    expect(
+      f.repo.listModels({ seriesId: 'studio', q: 'HD200' }).items[0].name,
+    ).toBe('VideoOnly');
+
+    // #20 Series search clamps out-of-range page and rejects invalid type
+    const clamped = f.repo.search('Studio', {
+      types: ['series'],
+      mode: 'page',
+      page: 5,
+      pageSize: 50,
+    });
+    expect(clamped.series).toHaveLength(1);
+    expect(clamped.pagination.page).toBe(1);
+    expect(() => f.repo.search('Studio', { types: ['bogus'] })).toThrow(
+      'Invalid search entity type',
+    );
+
+    // #21 & #23 Disabling a series hides its curations consistently and refreshes cross-series cover
+    const portAlb = f.repo
+      .listAlbums({ seriesId: 'portfolio' })
+      .items.find((a) => a.number === 10);
+    f.repo.setCuration('like', 'album', portAlb.id, 'port-note');
+    expect(
+      f.repo.listCurations('like', 'album', { sort: 'name' }).items[0].note,
+    ).toBe('port-note');
+    f.repo.setSeriesEnabled('portfolio', false);
+    expect(f.repo.getCurationSummary().likes.album).toBe(0);
+    expect(
+      f.repo.listCurations('like', 'album', { sort: 'recent' }).total,
+    ).toBe(0);
+    expect(f.repo.listCurations('like', 'album', { sort: 'name' }).total).toBe(
+      0,
+    );
+    expect(f.repo.getModel(clara.id).cover).not.toBe(portAlb.id);
+
+    // #22 Conditional dimension update ignores mismatched size/mtime
+    const studioAlb = f.repo.listAlbums({ seriesId: 'studio' }).items[0];
+    const img = f.repo.getAlbum(studioAlb.id).images[0];
+    f.repo.updateImageDimensions([
+      { id: img.id, width: 999, height: 999, sizeBytes: -1, mtimeMs: -1 },
+    ]);
+    expect(f.repo.getImage(img.id).width).toBe(600);
+  } finally {
+    await f.cleanup();
+  }
+});

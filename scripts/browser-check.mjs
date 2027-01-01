@@ -136,7 +136,12 @@ try {
         () => document.querySelectorAll('.model-card').length === 50,
       );
 
-      // Switch to By Album mode on Series page
+      // #18 Selecting Films in By Model then switching to By Album resets incompatible kind filter
+      await page.getByRole('combobox', { name: 'Filter category' }).click();
+      await page.getByRole('option', { name: 'Films' }).click();
+      await page.locator('.model-card').first().waitFor();
+
+      // Switch to By Album mode on Series page — should show all 50 sets instead of empty!
       await page.getByRole('tab', { name: /By Album/ }).click();
       await page.locator('.album-card').first().waitFor();
       assert.equal(await page.locator('.album-card').count(), 50);
@@ -186,7 +191,16 @@ try {
         .getByText(/View all .* results for “Clara”/)
         .waitFor({ timeout: 5000 });
       await checkLayout(page, 'search-palette', width);
-      await page.keyboard.press('Escape');
+      // #20 Navigate to full Search page and verify results render
+      await page.getByText(/View all .* results for “Clara”/).click();
+      await page.getByRole('heading', { name: 'Search', level: 1 }).waitFor();
+      await page.locator('.model-card').first().waitFor();
+      await checkLayout(page, 'search-page', width);
+      await page
+        .getByRole('button', { name: /Models/ })
+        .first()
+        .click();
+      await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
 
       // Theme check
       await page.getByRole('button', { name: 'Switch to light theme' }).click();

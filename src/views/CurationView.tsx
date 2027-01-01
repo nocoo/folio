@@ -3,7 +3,7 @@ import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Bookmark, Heart } from '@nocoo/basalt/icons';
-import { type Client, thumb } from '../api/client';
+import { type Client, thumbById } from '../api/client';
 import type {
   AlbumSummary,
   CurationAction,
@@ -315,7 +315,7 @@ export function CurationView({
                       onClick={() => onOpenImage(img, imageItems)}
                     >
                       <img
-                        src={thumb(img.albumId, img.idx, 480)}
+                        src={thumbById(img.id, 480)}
                         alt={img.filename}
                         loading={idx < 10 ? 'eager' : 'lazy'}
                         decoding="async"

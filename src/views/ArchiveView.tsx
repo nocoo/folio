@@ -54,6 +54,7 @@ export function ArchiveView({
   archive,
   seriesId,
   viewMode,
+  scanRevision,
   onChangeViewMode,
   onOpenModel,
   onOpenAlbum,
@@ -65,6 +66,7 @@ export function ArchiveView({
   archive: SeriesPayload;
   seriesId: string;
   viewMode: SeriesViewMode;
+  scanRevision: number;
   onChangeViewMode: (mode: SeriesViewMode) => void;
   onOpenModel: (m: Model, seriesScope?: string) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
@@ -101,12 +103,21 @@ export function ArchiveView({
     setPage(1);
   }, [resolvedSeriesId]);
 
+  const effectiveDimension =
+    viewMode === 'albums' && dimension === 'video' ? 'all' : dimension;
+
+  useEffect(() => {
+    if (viewMode === 'albums' && dimension === 'video') {
+      setDimension('all');
+    }
+  }, [viewMode, dimension]);
+
   useEffect(() => {
     setPage(1);
   }, [
     viewMode,
     search,
-    dimension,
+    effectiveDimension,
     curationFilter,
     letter,
     modelSort,
@@ -124,11 +135,16 @@ export function ArchiveView({
         : { sort: 'albums', order: 'desc' },
     );
     const isKind =
-      dimension === 'photo' || dimension === 'video' || dimension === 'free';
+      effectiveDimension === 'photo' ||
+      effectiveDimension === 'video' ||
+      effectiveDimension === 'free';
     const params = {
       q: search.trim() || undefined,
-      kind: isKind ? dimension : undefined,
-      group: !isKind && dimension !== 'all' ? dimension : undefined,
+      kind: isKind ? effectiveDimension : undefined,
+      group:
+        !isKind && effectiveDimension !== 'all'
+          ? effectiveDimension
+          : undefined,
       letter: letter || undefined,
       liked: curationFilter === 'liked' ? true : undefined,
       marked: curationFilter === 'marked' ? true : undefined,
@@ -167,13 +183,13 @@ export function ArchiveView({
     resolvedSeriesId,
     viewMode,
     search,
-    dimension,
+    effectiveDimension,
     curationFilter,
     letter,
     modelSort,
     albumSort,
     page,
-    archive.stats.lastScan?.finishedAt,
+    scanRevision,
     onError,
   ]);
 
@@ -288,7 +304,7 @@ export function ArchiveView({
               <Choice
                 label="Filter category"
                 className="filter-select"
-                value={dimension}
+                value={effectiveDimension}
                 change={setDimension}
                 options={[
                   { value: 'all', label: 'All categories' },

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { DEFAULT_PAGE_SIZE, openRepository } from '../domain/db.mjs';
 import { ENTITY_TYPES } from '../domain/schema.mjs';
-import { scan } from '../domain/scanner.mjs';
+import { safePath, scan } from '../domain/scanner.mjs';
 import { readImageDimensions } from '../http/dimensions.mjs';
 
 const BOOL_FLAGS = new Set([
@@ -21,6 +21,132 @@ const BOOL_FLAGS = new Set([
   'include-free',
 ]);
 
+const VALUE_FLAGS = new Set([
+  'data-dir',
+  'media-root',
+  'series',
+  'type',
+  'limit',
+  'page',
+  'name',
+  'adapter',
+  'photo-pattern',
+  'video-pattern',
+  'dir',
+  'kind',
+  'group',
+  'q',
+  'letter',
+  'sort',
+  'order',
+  'model',
+  'album',
+  'note',
+]);
+
+const GLOBAL_FLAGS = new Set(['data-dir', 'media-root', 'json', 'help']);
+
+const COMMAND_FLAGS = {
+  status: [],
+  scan: ['series', 'dimensions'],
+  doctor: ['prune-orphans'],
+  search: ['type', 'limit', 'page'],
+  'series:list': ['all'],
+  'series:show': [],
+  'series:add': [
+    'name',
+    'adapter',
+    'enabled',
+    'disabled',
+    'photo-pattern',
+    'video-pattern',
+  ],
+  'series:enable': [],
+  'series:disable': [],
+  'series:rm': [],
+  'series:source:add': ['dir', 'kind', 'group'],
+  'series:source:rm': ['dir'],
+  'models:list': [
+    'series',
+    'cross-series',
+    'q',
+    'group',
+    'kind',
+    'letter',
+    'liked',
+    'marked',
+    'include-free',
+    'sort',
+    'order',
+    'page',
+    'limit',
+  ],
+  'models:show': ['series', 'page', 'limit'],
+  'models:rename': [],
+  'models:merge': ['dry-run'],
+  'models:alias:list': [],
+  'models:alias:add': [],
+  'models:alias:rm': [],
+  'albums:list': [
+    'series',
+    'model',
+    'group',
+    'q',
+    'letter',
+    'liked',
+    'marked',
+    'sort',
+    'order',
+    'page',
+    'limit',
+  ],
+  'albums:show': ['with-images'],
+  'videos:list': [
+    'series',
+    'model',
+    'group',
+    'q',
+    'liked',
+    'marked',
+    'sort',
+    'order',
+    'page',
+    'limit',
+  ],
+  'images:list': [
+    'album',
+    'series',
+    'model',
+    'q',
+    'liked',
+    'marked',
+    'abs-path',
+    'sort',
+    'order',
+    'page',
+    'limit',
+  ],
+  'like:list': ['sort', 'order', 'page', 'limit'],
+  'like:add': ['note'],
+  'like:rm': [],
+  'mark:list': ['sort', 'order', 'page', 'limit'],
+  'mark:add': ['note'],
+  'mark:rm': [],
+  'config:get': [],
+  'config:set': [],
+  'session:clear': [],
+};
+
+function usageError(message) {
+  return Object.assign(new Error(message), { exitCode: 2 });
+}
+
+function parseBoolValue(name, raw) {
+  if (raw === 'true' || raw === '1') return true;
+  if (raw === 'false' || raw === '0') return false;
+  throw usageError(`Invalid boolean value for --${name}: ${raw}`);
+}
+
 export function parseArgv(argv) {
   const positionals = [];
   const flags = {};
@@ -37,19 +163,29 @@ export function parseArgv(argv) {
     if (token.startsWith('--')) {
       const eq = token.indexOf('=');
       if (eq !== -1) {
-        flags[token.slice(2, eq)] = token.slice(eq + 1);
-        continue;
+        const name = token.slice(2, eq);
+        const rawVal = token.slice(eq + 1);
+        if (BOOL_FLAGS.has(name)) {
+          flags[name] = parseBoolValue(name, rawVal);
+          continue;
+        }
+        if (VALUE_FLAGS.has(name)) {
+          flags[name] = rawVal;
+          continue;
+        }
+        throw usageError(`Unknown option: --${name}`);
       }
       const name = token.slice(2);
       if (BOOL_FLAGS.has(name)) {
         flags[name] = true;
         continue;
       }
+      if (!VALUE_FLAGS.has(name)) {
+        throw usageError(`Unknown option: --${name}`);
+      }
       const next = argv[i + 1];
       if (next === undefined || next.startsWith('--')) {
-        throw Object.assign(new Error(`Missing value for --${name}`), {
-          exitCode: 2,
-        });
+        throw usageError(`Missing value for --${name}`);
       }
       flags[name] = next;
       i++;
@@ -60,8 +196,32 @@ export function parseArgv(argv) {
   return { positionals, flags };
 }
 
-function usageError(message) {
-  return Object.assign(new Error(message), { exitCode: 2 });
+function resolveCommandKey(positionals) {
+  const [cmd, sub, sub2] = positionals;
+  if (!cmd) return null;
+  if (['status', 'scan', 'doctor', 'search'].includes(cmd)) return cmd;
+  if (cmd === 'series' && sub === 'source' && sub2)
+    return `series:source:${sub2}`;
+  if (cmd === 'models' && sub === 'alias' && sub2)
+    return `models:alias:${sub2}`;
+  if (sub) return `${cmd}:${sub}`;
+  return cmd;
+}
+
+function validateCommandFlags(key, flags) {
+  const allowed = COMMAND_FLAGS[key];
+  if (!allowed) return;
+  const permitted = new Set([...GLOBAL_FLAGS, ...allowed]);
+  for (const name of Object.keys(flags)) {
+    if (!permitted.has(name)) {
+      throw usageError(
+        `Unsupported option --${name} for ${key.replace(/:/g, ' ')}`,
+      );
+    }
+  }
+  if (flags.enabled && flags.disabled) {
+    throw usageError('Cannot pass both --enabled and --disabled');
+  }
 }
 
 function requireArg(value, label) {
@@ -76,7 +236,7 @@ Usage:
 
 Global Options:
   --data-dir <path>      Data directory holding folio.db (default: $DATA_DIR or ./data)
-  --media-root <path>    Override MEDIA_ROOT for scan/path resolution
+  --media-root <path>    Command-scoped MEDIA_ROOT override (does not mutate DB settings)
   --json                 Emit machine-readable JSON to stdout
   -h, --help             Show this help
 
@@ -117,15 +277,67 @@ export async function runCli(
   try {
     parsed = parseArgv(argv);
   } catch (error) {
-    stderr(error.message);
+    const wantsJson = argv.includes('--json');
+    stderr(
+      wantsJson
+        ? JSON.stringify({
+            error: error.message,
+            exitCode: error.exitCode || 2,
+          })
+        : error.message,
+    );
     return error.exitCode || 2;
   }
 
   const { positionals, flags } = parsed;
   const cmd = positionals[0];
-  if (!cmd || flags.help || cmd === 'help') {
-    stdout(HELP_TEXT.trimEnd());
+  const emit = (payload) => {
+    if (flags.json) stdout(JSON.stringify(payload));
+    else stdout(formatHuman(payload));
+  };
+  const fail = (error) => {
+    const exitCode =
+      error.exitCode ||
+      (error.status === 404
+        ? 3
+        : error.status === 400 || error.status === 409
+          ? 2
+          : 1);
+    const message = error.message || String(error);
+    stderr(flags.json ? JSON.stringify({ error: message, exitCode }) : message);
+    return exitCode;
+  };
+
+  if (flags.help || cmd === 'help') {
+    if (flags.json) {
+      stdout(
+        JSON.stringify({
+          usage: 'folio <command> [subcommand] [args...] [options]',
+          commands: Object.keys(COMMAND_FLAGS).map((k) => k.replace(/:/g, ' ')),
+        }),
+      );
+    } else {
+      stdout(HELP_TEXT.trimEnd());
+    }
     return 0;
+  }
+
+  if (!cmd) {
+    if (flags.json) {
+      return fail(usageError('Missing command; pass --help for usage'));
+    }
+    stdout(HELP_TEXT.trimEnd());
+    return 2;
+  }
+
+  const cmdKey = resolveCommandKey(positionals);
+  try {
+    if (!COMMAND_FLAGS[cmdKey]) {
+      throw usageError(`Unknown command: ${positionals.slice(0, 2).join(' ')}`);
+    }
+    validateCommandFlags(cmdKey, flags);
+  } catch (error) {
+    return fail(error);
   }
 
   const dataDir = path.resolve(
@@ -133,15 +345,12 @@ export async function runCli(
   );
   const dbPath = path.join(dataDir, 'folio.db');
   const repo = openRepository(dbPath);
-  const mediaRootOverride = flags['media-root'] || env.MEDIA_ROOT;
-  if (mediaRootOverride) {
-    repo.updateSettings({ mediaRoot: path.resolve(String(mediaRootOverride)) });
-  }
-
-  const emit = (payload) => {
-    if (flags.json) stdout(JSON.stringify(payload));
-    else stdout(formatHuman(payload));
-  };
+  // Command-scoped media root override NEVER mutates persisted DB settings.
+  const effectiveMediaRoot = flags['media-root']
+    ? path.resolve(String(flags['media-root']))
+    : env.MEDIA_ROOT
+      ? path.resolve(String(env.MEDIA_ROOT))
+      : repo.getSetting('mediaRoot');
 
   try {
     const sub = positionals[1];
@@ -149,7 +358,8 @@ export async function runCli(
     if (cmd === 'status') {
       emit({
         dbPath,
-        mediaRoot: repo.getSetting('mediaRoot'),
+        mediaRoot: effectiveMediaRoot,
+        persistedMediaRoot: repo.getSetting('mediaRoot'),
         stats: repo.stats(),
       });
       return 0;
@@ -158,7 +368,7 @@ export async function runCli(
     if (cmd === 'scan') {
       const result = await scan({
         repo,
-        mediaRoot: repo.getSetting('mediaRoot'),
+        mediaRoot: effectiveMediaRoot,
         seriesId: flags.series ? String(flags.series) : null,
         readDimensions: flags.dimensions ? readImageDimensions : null,
       });
@@ -176,7 +386,7 @@ export async function runCli(
       if (!q) throw usageError('Usage: folio search <query>');
       const type = flags.type ? String(flags.type) : null;
       const result = repo.search(q, {
-        types: type ? [type] : undefined,
+        types: type ? [type] : null,
         mode: type ? 'page' : 'palette',
         limit: Number(flags.limit || 10),
         page: Number(flags.page || 1),
@@ -412,11 +622,12 @@ export async function runCli(
           pageSize: Number(flags.limit || DEFAULT_PAGE_SIZE),
         });
         if (flags['abs-path']) {
-          const root = repo.getSetting('mediaRoot');
-          result.items = result.items.map((img) => ({
-            ...img,
-            absPath: path.join(root, img.relPath),
-          }));
+          const resolvedItems = [];
+          for (const img of result.items) {
+            const absPath = await safePath(effectiveMediaRoot, img.relPath);
+            resolvedItems.push({ ...img, absPath });
+          }
+          result.items = resolvedItems;
         }
         emit(result);
         return 0;
@@ -451,21 +662,15 @@ export async function runCli(
         const type = requireArg(positionals[2], `<${ENTITY_TYPES.join('|')}>`);
         const ids = positionals.slice(3);
         if (!ids.length) throw usageError('Provide at least one entity ID');
-        const results = [];
-        for (const id of ids) {
-          if (sub === 'add') {
-            results.push(
-              repo.setCuration(
+        const results =
+          sub === 'add'
+            ? repo.setCurationBatch(
                 action,
                 type,
-                id,
+                ids,
                 flags.note ? String(flags.note) : null,
-              ),
-            );
-          } else {
-            results.push(repo.removeCuration(action, type, id));
-          }
-        }
+              )
+            : repo.removeCurationBatch(action, type, ids);
         emit(results.length === 1 ? results[0] : results);
         return 0;
       }
@@ -499,15 +704,12 @@ export async function runCli(
           value = raw === 'true';
         } else if (key === 'slideInterval' || key === 'gridColumns') {
           value = Number(raw);
-          if (!Number.isFinite(value))
-            throw usageError(`${key} must be a number`);
-        } else if (key === 'pin') {
-          if (!/^\d{4,8}$/.test(raw))
-            throw usageError('PIN must contain 4–8 digits');
-        } else if (key === 'mediaRoot' && !path.isAbsolute(raw)) {
-          throw usageError('mediaRoot must be an absolute path');
         }
-        emit(repo.updateSettings({ [key]: value }));
+        const { settings } = repo.applySettingsPatch(
+          { [key]: value },
+          { keepTokens: [] },
+        );
+        emit(settings);
         return 0;
       }
       throw usageError('Usage: folio config <get|set>');
@@ -521,11 +723,7 @@ export async function runCli(
 
     throw usageError(`Unknown command: ${cmd}`);
   } catch (error) {
-    stderr(error.message || String(error));
-    if (error.exitCode) return error.exitCode;
-    if (error.status === 404) return 3;
-    if (error.status === 400) return 2;
-    return 1;
+    return fail(error);
   } finally {
     repo.close();
   }

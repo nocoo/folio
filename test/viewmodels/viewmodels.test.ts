@@ -4,7 +4,9 @@ import {
   buildQuery,
   createClient,
   full,
+  fullById,
   thumb,
+  thumbById,
 } from '../../src/api/client';
 import type {
   AlbumDetail,
@@ -125,6 +127,8 @@ test('client builds query strings, calls typed SQLite routes and surfaces ApiErr
   expect(thumb('a1')).toBe('/api/thumb/a1/0?w=480');
   expect(thumb('a1', 2, 640)).toBe('/api/thumb/a1/2?w=640');
   expect(full('a1', 3)).toBe('/api/image/a1/3');
+  expect(thumbById('img-1', 640)).toBe('/api/media/thumb/img-1?w=640');
+  expect(fullById('img-1')).toBe('/api/media/image/img-1');
 
   const badClient = createClient(() => ok({ error: 'Denied' }, 401));
   await expect(badClient.auth()).rejects.toThrow(ApiError);
@@ -340,6 +344,62 @@ test('server-backed 5-layer curation viewmodel handles optimistic toggle and err
   expect(vm.isActive('like', 'image', 'img1', true)).toBe(true);
   unsub();
   expect(notifications).toBeGreaterThan(4);
+
+  // #14 Coalescing & serialization: rapid Like -> Unlike converges cleanly to false
+  const deferred: Array<{ resolve: () => void; method: string }> = [];
+  const asyncClient = createClient((_url, init) => {
+    const method = init?.method || 'GET';
+    return new Promise<Response>((resolve) => {
+      deferred.push({
+        method,
+        resolve: () =>
+          resolve(
+            new Response(
+              JSON.stringify({
+                action: 'like',
+                entityType: 'image',
+                entityId: 'img2',
+                active: method === 'PUT',
+                summary: {
+                  likes: {
+                    series: 0,
+                    model: 0,
+                    album: 0,
+                    video: 0,
+                    image: method === 'PUT' ? 1 : 0,
+                    total: method === 'PUT' ? 1 : 0,
+                  },
+                  marks: emptyCurationSummary().marks,
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          ),
+      });
+    });
+  });
+  const qvm = curationViewModel(asyncClient);
+  const firstToggle = qvm.toggle('like', 'image', 'img2', false);
+  // Immediately flip back to false before PUT settles
+  const secondToggle = qvm.toggle('like', 'image', 'img2', true);
+  expect(qvm.isActive('like', 'image', 'img2', false)).toBe(false);
+  expect(deferred).toHaveLength(1);
+  expect(deferred[0].method).toBe('PUT');
+  deferred[0].resolve();
+  await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(deferred).toHaveLength(2);
+  expect(deferred[1].method).toBe('DELETE');
+  deferred[1].resolve();
+  await Promise.all([firstToggle, secondToggle]);
+  expect(qvm.isActive('like', 'image', 'img2', false)).toBe(false);
+  expect(qvm.summary.likes.image).toBe(0);
+  // Fresh server reconciliation reflects external edits
+  qvm.reconcileFromServer({
+    likes: { series: 0, model: 0, album: 0, video: 0, image: 1, total: 1 },
+    marks: emptyCurationSummary().marks,
+  });
+  expect(qvm.isActive('like', 'image', 'img2', true)).toBe(true);
 });
 
 test('global search viewmodel handles shortcuts, stale query cancellation and tabs', async () => {
@@ -419,6 +479,13 @@ test('global search viewmodel handles shortcuts, stale query cancellation and ta
   const p3 = vm.queryPage('clara', 'album', 2, 50);
   resolvers[2]();
   expect((await p3)?.counts.model).toBe(1);
+
+  // #16 cancel() invalidates an in-flight search request
+  const p4 = vm.queryPalette('cancel-me');
+  const cancelSeq = vm.cancel();
+  expect(vm.isCurrent(cancelSeq)).toBe(true);
+  resolvers[3]();
+  expect(await p4).toBeNull();
 });
 
 test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and settings viewmodels work', async () => {

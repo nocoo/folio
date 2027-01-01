@@ -226,7 +226,8 @@ test('folio CLI manages series, scanning, cross-series models, merge, curations,
         .stdout,
     );
     expect(likedImages.total).toBe(1);
-    expect(likedImages.items[0].absPath.startsWith(media)).toBe(true);
+    const realMedia = await fs.realpath(media);
+    expect(likedImages.items[0].absPath.startsWith(realMedia)).toBe(true);
 
     const likeSummary = JSON.parse(
       (await invoke(['like', 'list', ...common])).stdout,
@@ -270,6 +271,91 @@ test('folio CLI manages series, scanning, cross-series models, merge, curations,
     );
     expect(proc.status).toBe(0);
     expect(JSON.parse(proc.stdout).stats.albums).toBe(3);
+
+    // #5 Command-scoped --media-root does NOT mutate persisted DB mediaRoot
+    const beforeRoot = JSON.parse(
+      (
+        await invoke([
+          'config',
+          'get',
+          'mediaRoot',
+          '--data-dir',
+          data,
+          '--json',
+        ])
+      ).stdout,
+    ).mediaRoot;
+    const altRoot = path.join(temp, 'other-root');
+    const statusWithOverride = await invoke([
+      'status',
+      '--data-dir',
+      data,
+      '--media-root',
+      altRoot,
+      '--json',
+    ]);
+    expect(statusWithOverride.code).toBe(0);
+    expect(JSON.parse(statusWithOverride.stdout).mediaRoot).toBe(altRoot);
+    const afterRoot = JSON.parse(
+      (
+        await invoke([
+          'config',
+          'get',
+          'mediaRoot',
+          '--data-dir',
+          data,
+          '--json',
+        ])
+      ).stdout,
+    ).mediaRoot;
+    expect(afterRoot).toBe(beforeRoot);
+
+    // #9 CLI config set validates values and revokes sessions on PIN change
+    expect(
+      (await invoke(['config', 'set', 'gridColumns', '99', ...common])).code,
+    ).toBe(2);
+    expect(
+      (await invoke(['config', 'set', 'pin', '2468', ...common])).code,
+    ).toBe(0);
+
+    // #12 Multi-ID like batch rolls back atomically on invalid ID
+    const claraModel = JSON.parse(
+      (await invoke(['models', 'show', 'clara lin', ...common])).stdout,
+    ).model;
+    const batchFail = await invoke([
+      'like',
+      'add',
+      'model',
+      claraModel.id,
+      'nonexistent-id',
+      ...common,
+    ]);
+    expect(batchFail.code).toBe(3);
+    expect(
+      JSON.parse((await invoke(['like', 'list', ...common])).stdout).likes
+        .model,
+    ).toBe(0);
+
+    // #13 Strict flag parsing: --prune-orphans=false, unknown flags, --help --json
+    expect(
+      (await invoke(['doctor', '--prune-orphans=false', ...common])).code,
+    ).toBe(0);
+    expect((await invoke(['status', '--bogus-flag', ...common])).code).toBe(2);
+    expect(
+      (
+        await invoke([
+          'like',
+          'add',
+          'series',
+          'studio',
+          '--dry-run',
+          ...common,
+        ])
+      ).code,
+    ).toBe(2);
+    const jsonHelp = await invoke(['--help', '--json']);
+    expect(jsonHelp.code).toBe(0);
+    expect(Array.isArray(JSON.parse(jsonHelp.stdout).commands)).toBe(true);
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }

@@ -198,6 +198,8 @@ function App() {
   const [video, setVideo] = useState<Video | null>(null);
   const [lightbox, setLightbox] = useState<LightboxSession | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [scanRevision, setScanRevision] = useState(0);
+  const lastFinishedAtRef = useRef<string | null>(null);
   const [grid, setGrid] = useState(albumColumns(4, window.innerWidth));
   const [fallback, setFallback] = useState(false);
 
@@ -216,7 +218,17 @@ function App() {
     archiveViewModel(client, (value) => {
       setArchiveData(value);
       setScanning(!!value.scanning);
-      if (value.stats?.curations) {
+      const finished = value.stats?.lastScan?.finishedAt ?? null;
+      if (finished && finished !== lastFinishedAtRef.current) {
+        const hadPrev = lastFinishedAtRef.current !== null;
+        lastFinishedAtRef.current = finished;
+        if (hadPrev) {
+          curationController.reconcileFromServer(value.stats?.curations);
+          setScanRevision((r) => r + 1);
+        } else if (value.stats?.curations) {
+          curationController.setSummary(value.stats.curations);
+        }
+      } else if (value.stats?.curations) {
         curationController.setSummary(value.stats.curations);
       }
     }),
@@ -289,10 +301,13 @@ function App() {
     return () => window.removeEventListener('resize', resize);
   }, [settings?.gridColumns]);
 
+  const loadedAlbumRevRef = useRef(-1);
+
   useEffect(() => {
     if (locked !== false) return;
     if (route.page !== 'album') return;
-    if (album?.id === route.id) {
+    const stale = loadedAlbumRevRef.current !== scanRevision;
+    if (album?.id === route.id && !stale) {
       if (route.photo !== undefined) {
         setLightbox({
           photos: albumToLightboxPhotos(album),
@@ -303,15 +318,23 @@ function App() {
       return;
     }
     let cancelled = false;
-    setLoadingAlbum(true);
+    if (album?.id !== route.id) setLoadingAlbum(true);
     void albums
       .load(route.id)
       .then((value) => {
         if (cancelled) return;
+        loadedAlbumRevRef.current = scanRevision;
         setAlbum(value);
+        const refreshedPhotos = albumToLightboxPhotos(value);
+        setLightbox((prev) => {
+          if (prev && !prev.allowOpenAlbum) {
+            return { ...prev, photos: refreshedPhotos };
+          }
+          return prev;
+        });
         if (route.photo !== undefined) {
           setLightbox({
-            photos: albumToLightboxPhotos(value),
+            photos: refreshedPhotos,
             index: route.photo,
             playing: false,
           });
@@ -328,14 +351,15 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [locked, route, album, navigate, handleError]);
+  }, [locked, route, album, scanRevision, navigate, handleError]);
 
   const scan = () => {
     setScanning(true);
     void archive
       .scan()
-      .then(() => {
-        curationController.clearOverrides();
+      .then((value) => {
+        curationController.reconcileFromServer(value.stats?.curations);
+        setScanRevision((r) => r + 1);
         toast.success('Index updated');
       })
       .catch(handleError)
@@ -359,7 +383,7 @@ function App() {
     void preferences
       .save(patch)
       .then((s) => {
-        setSettings(s);
+        setSettings((prev) => ({ ...(prev || {}), ...s }));
         if (patch.gridColumns !== undefined)
           setGrid(albumColumns(s.gridColumns, window.innerWidth));
         toast.success('Saved');
@@ -675,6 +699,7 @@ function App() {
                   archive={archiveData}
                   seriesId={route.id || defaultSeriesId}
                   viewMode={route.view}
+                  scanRevision={scanRevision}
                   onChangeViewMode={(view) =>
                     navigate({
                       page: 'series',
@@ -692,6 +717,7 @@ function App() {
                 <ModelsView
                   client={client}
                   archive={archiveData}
+                  scanRevision={scanRevision}
                   onOpenModel={(m) => openModel(m)}
                   onError={handleError}
                   onScrollTop={() => scrollIslandTop('smooth')}
@@ -701,6 +727,7 @@ function App() {
                   client={client}
                   modelId={route.id}
                   initialSeries={route.series}
+                  scanRevision={scanRevision}
                   onChangeSeriesScope={(nextSeries) =>
                     navigate({
                       page: 'model',
@@ -813,6 +840,7 @@ function App() {
         }}
         onSelectImage={openImageList}
         onViewAll={(q) => navigate({ page: 'search', q })}
+        onError={handleError}
       />
 
       <Dialog

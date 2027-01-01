@@ -87,13 +87,29 @@ function pinEquals(a, b) {
 }
 
 async function body(req) {
-  let data = '';
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    data += chunk;
-    if (data.length > 32768)
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    size += buf.length;
+    if (size > 32768)
       throw Object.assign(new Error('Request too large'), { status: 413 });
+    chunks.push(buf);
   }
-  return data ? JSON.parse(data) : {};
+  const text = Buffer.concat(chunks).toString('utf8').trim();
+  if (!text) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw Object.assign(new Error('Invalid JSON body'), { status: 400 });
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw Object.assign(new Error('Request body must be a JSON object'), {
+      status: 400,
+    });
+  }
+  return parsed;
 }
 
 function json(res, status, value) {
@@ -126,7 +142,11 @@ export async function createApp(options = {}) {
     repo.updateSettings({ mediaRoot: overrideMediaRoot });
   }
 
-  let scanning = null;
+  let closing = false;
+  let activeScan = null;
+  let scanQueue = Promise.resolve();
+  const pendingByScope = new Map();
+
   const sessionTtlMs = options.sessionTtlMs ?? SESSION_TTL_MS;
   const sessionMaxAge = Math.max(1, Math.floor(sessionTtlMs / 1000));
   const ffmpeg =
@@ -137,20 +157,38 @@ export async function createApp(options = {}) {
   const thumbs = new Thumbnails(dataDir, ffmpeg, convert);
   const dist = options.dist || path.join(base, 'dist');
 
-  async function refresh(seriesId = null) {
-    if (scanning) return scanning;
-    scanning = (async () => {
-      if (options.scanDelay)
-        await new Promise((resolve) => setTimeout(resolve, options.scanDelay));
-      return scan({
-        repo,
-        mediaRoot: repo.getSetting('mediaRoot'),
-        seriesId,
+  function refresh(seriesId = null) {
+    if (closing) return Promise.resolve(null);
+    const scope = seriesId || '*';
+    if (pendingByScope.has(scope)) return pendingByScope.get(scope);
+
+    const run = scanQueue
+      .catch(() => {})
+      .then(async () => {
+        if (closing) return null;
+        activeScan = { scope };
+        try {
+          if (options.scanDelay)
+            await new Promise((resolve) =>
+              setTimeout(resolve, options.scanDelay),
+            );
+          if (closing) return null;
+          return await scan({
+            repo,
+            mediaRoot: repo.getSetting('mediaRoot'),
+            seriesId,
+          });
+        } finally {
+          if (activeScan?.scope === scope) activeScan = null;
+        }
+      })
+      .finally(() => {
+        if (pendingByScope.get(scope) === run) pendingByScope.delete(scope);
       });
-    })().finally(() => {
-      scanning = null;
-    });
-    return scanning;
+
+    pendingByScope.set(scope, run);
+    scanQueue = run;
+    return run;
   }
 
   const auth = (req) => {
@@ -181,14 +219,12 @@ export async function createApp(options = {}) {
       const method = req.method;
 
       if (route === '/api/health') {
-        const last = repo.lastScanRun();
         return json(res, 200, {
           ok: true,
           name: 'Folio',
           version: '0.3.2',
-          scanning: !!scanning,
-          ready: !!last?.finishedAt,
-          stats: repo.stats(),
+          scanning: !!activeScan,
+          ready: !!repo.lastSuccessfulScan(),
         });
       }
 
@@ -233,14 +269,21 @@ export async function createApp(options = {}) {
         return json(res, 401, { error: 'Unlock Folio to continue' });
 
       if (route === '/api/scan' && method === 'POST') {
-        const input = await body(req).catch(() => ({}));
-        const result = await refresh(input?.seriesId || null);
+        const input = await body(req);
+        if (
+          input.seriesId !== undefined &&
+          input.seriesId !== null &&
+          (typeof input.seriesId !== 'string' || !input.seriesId.trim())
+        ) {
+          return json(res, 400, { error: 'Invalid seriesId' });
+        }
+        const result = await refresh(input.seriesId || null);
         return json(res, 200, {
           ok: true,
-          scanning: !!scanning,
-          ready: true,
-          summary: result.summary,
-          stats: result.stats,
+          scanning: !!activeScan,
+          ready: !!repo.lastSuccessfulScan(),
+          summary: result?.summary ?? null,
+          stats: result?.stats ?? repo.stats(),
           series: repo.listSeries({ includeDisabled: false }),
           capabilities: await capabilities(),
         });
@@ -256,72 +299,28 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/settings' && method === 'PATCH') {
-        const settings = repo.getSettings();
         const input = await body(req);
-        if (input.pin !== undefined && !validatePin(input.pin))
-          return json(res, 400, { error: 'PIN must contain 4–8 digits' });
-        if (
-          input.pinEnabled !== undefined &&
-          typeof input.pinEnabled !== 'boolean'
-        )
-          return json(res, 400, { error: 'Invalid PIN setting' });
-        if (
-          input.mediaRoot !== undefined &&
-          (typeof input.mediaRoot !== 'string' ||
-            !path.isAbsolute(input.mediaRoot))
-        )
-          return json(res, 400, {
-            error: 'Media root must be an absolute path',
+        const { settings, securityChanged, keptSessionCount } =
+          repo.applySettingsPatch(input, {
+            keepTokens: [cookie(req), bearer(req)],
           });
-        if (
-          input.slideInterval !== undefined &&
-          ![2, 3, 5].includes(Number(input.slideInterval))
-        )
-          return json(res, 400, { error: 'Invalid slide interval' });
-        if (
-          input.gridColumns !== undefined &&
-          ![2, 3, 4, 5, 6].includes(Number(input.gridColumns))
-        )
-          return json(res, 400, { error: 'Invalid grid columns' });
-
-        const securityChange =
-          (input.pin !== undefined && input.pin !== settings.pin) ||
-          (input.pinEnabled !== undefined &&
-            input.pinEnabled !== settings.pinEnabled);
-        const currentTokens = [cookie(req), bearer(req)].filter((token) =>
-          repo.hasSession(token),
-        );
-
-        const patch = {};
-        for (const key of [
-          'pin',
-          'pinEnabled',
-          'mediaRoot',
-          'slideInterval',
-          'gridColumns',
-        ]) {
-          if (input[key] !== undefined) {
-            patch[key] =
-              key === 'slideInterval' || key === 'gridColumns'
-                ? Number(input[key])
-                : input[key];
-          }
+        if (securityChanged && keptSessionCount === 0) {
+          issueSession(res);
         }
-        const updated = repo.updateSettings(patch);
-        if (securityChange) {
-          repo.clearOtherSessions(currentTokens);
-          if (!currentTokens.length) issueSession(res);
-        }
-        return json(res, 200, updated);
+        return json(res, 200, {
+          ...settings,
+          capabilities: await capabilities(),
+          series: repo.listSeries({ includeDisabled: true }),
+          stats: repo.stats(),
+        });
       }
 
       if (route === '/api/series' && method === 'GET') {
-        const last = repo.lastScanRun();
         return json(res, 200, {
           series: repo.listSeries({ includeDisabled: flag(query.all) }),
           stats: repo.stats(),
-          scanning: !!scanning,
-          ready: !!last?.finishedAt,
+          scanning: !!activeScan,
+          ready: !!repo.lastSuccessfulScan(),
           capabilities: await capabilities(),
         });
       }
@@ -414,7 +413,7 @@ export async function createApp(options = {}) {
           liked: flag(query.liked),
           marked: flag(query.marked),
           sort: query.videoSort || query.sort || 'latest',
-          order: query.order || null,
+          order: query.videoOrder || null,
           page: Number(query.videoPage || 1),
           pageSize: Number(query.pageSize || DEFAULT_PAGE_SIZE),
         });
@@ -447,21 +446,41 @@ export async function createApp(options = {}) {
         const missing = album.images.filter((img) => !img.width || !img.height);
         if (missing.length) {
           const mediaRoot = repo.getSetting('mediaRoot');
-          const paths = await Promise.all(
-            missing.map((img) =>
-              safePath(mediaRoot, path.join(album.path, img.filename)).catch(
-                () => '',
-              ),
-            ),
+          const resolved = await Promise.all(
+            missing.map(async (img) => {
+              try {
+                const file = await safePath(
+                  mediaRoot,
+                  path.join(album.path, img.filename),
+                );
+                const st = await fs.stat(file);
+                return {
+                  file,
+                  sizeBytes: st.size,
+                  mtimeMs: Math.floor(st.mtimeMs),
+                };
+              } catch {
+                return null;
+              }
+            }),
           );
-          const dims = await readAlbumDimensions(paths);
+          const dims = await readAlbumDimensions(
+            resolved.map((r) => r?.file || ''),
+          );
           const updates = [];
           missing.forEach((img, i) => {
             const pair = dims[i];
-            if (pair && pair[0] > 0 && pair[1] > 0) {
+            const info = resolved[i];
+            if (pair && pair[0] > 0 && pair[1] > 0 && info) {
               img.width = pair[0];
               img.height = pair[1];
-              updates.push({ id: img.id, width: pair[0], height: pair[1] });
+              updates.push({
+                id: img.id,
+                width: pair[0],
+                height: pair[1],
+                sizeBytes: info.sizeBytes,
+                mtimeMs: info.mtimeMs,
+              });
             }
           });
           repo.updateImageDimensions(updates);
@@ -495,11 +514,11 @@ export async function createApp(options = {}) {
         const [, action, entityType, rawId] = curationItemRoute;
         const entityId = decodeURIComponent(rawId);
         if (method === 'PUT') {
-          const input = await body(req).catch(() => ({}));
+          const input = await body(req);
           return json(
             res,
             200,
-            repo.setCuration(action, entityType, entityId, input?.note ?? null),
+            repo.setCuration(action, entityType, entityId, input.note ?? null),
           );
         }
         if (method === 'DELETE') {
@@ -516,7 +535,7 @@ export async function createApp(options = {}) {
           ? [query.type]
           : query.types
             ? query.types.split(',').filter(Boolean)
-            : undefined;
+            : null;
         const mode = query.mode === 'page' ? 'page' : 'palette';
         const result = repo.search(query.q || '', {
           types,
@@ -526,6 +545,22 @@ export async function createApp(options = {}) {
           pageSize: Number(query.pageSize || DEFAULT_PAGE_SIZE),
         });
         return json(res, 200, result);
+      }
+
+      const mediaThumb = /^\/api\/media\/thumb\/([a-f0-9]+)$/.exec(route);
+      if (mediaThumb) {
+        const item = repo.getImage(mediaThumb[1]);
+        if (!item) return json(res, 404, { error: 'Image not found' });
+        const file = await safePath(repo.getSetting('mediaRoot'), item.relPath);
+        return sendFile(req, res, await thumbs.make(file, query.w));
+      }
+
+      const mediaImage = /^\/api\/media\/image\/([a-f0-9]+)$/.exec(route);
+      if (mediaImage) {
+        const item = repo.getImage(mediaImage[1]);
+        if (!item) return json(res, 404, { error: 'Image not found' });
+        const file = await safePath(repo.getSetting('mediaRoot'), item.relPath);
+        return sendFile(req, res, file, query.download === '1');
       }
 
       const thumb = /^\/api\/thumb\/([a-f0-9]+)\/(\d+)$/.exec(route);
@@ -590,6 +625,7 @@ export async function createApp(options = {}) {
 
   const server = http.createServer(handler);
   server.once('close', () => {
+    closing = true;
     const shutdown = () => {
       try {
         repo.close();
@@ -597,20 +633,21 @@ export async function createApp(options = {}) {
         // Already closed.
       }
     };
-    if (scanning) void scanning.finally(shutdown);
+    if (activeScan || pendingByScope.size > 0) void scanQueue.finally(shutdown);
     else shutdown();
   });
 
-  if (!repo.lastScanRun()?.finishedAt) {
+  if (!repo.lastSuccessfulScan()) {
     const exists = await fs.access(repo.getSetting('mediaRoot')).then(
       () => true,
       () => false,
     );
     if (exists) {
       server.once('listening', () => {
-        void refresh().catch((error) =>
-          console.error('Folio scan failed:', error),
-        );
+        if (closing) return;
+        void refresh().catch((error) => {
+          if (!closing) console.error('Folio scan failed:', error);
+        });
       });
     }
   }
@@ -623,7 +660,7 @@ export async function createApp(options = {}) {
       return repo.getSettings();
     },
     get scanning() {
-      return !!scanning;
+      return !!activeScan;
     },
   };
   return server;

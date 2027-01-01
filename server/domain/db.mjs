@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS series (
   photo_pattern TEXT,
   video_pattern TEXT,
   sort_order    INTEGER NOT NULL DEFAULT 0,
+  scan_gen      INTEGER NOT NULL DEFAULT 0,
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
 );
@@ -168,6 +169,22 @@ CREATE INDEX IF NOT EXISTS idx_images_filename ON images(filename COLLATE NOCASE
 CREATE INDEX IF NOT EXISTS idx_curations_action_type ON curations(action, entity_type, created_at DESC);
 `;
 
+const ORPHAN_CURATION_PREDICATE = `
+  (entity_type = 'series' AND NOT EXISTS (SELECT 1 FROM series s WHERE s.id = curations.entity_id))
+  OR (entity_type = 'model' AND NOT EXISTS (SELECT 1 FROM models m WHERE m.id = curations.entity_id))
+  OR (entity_type = 'album' AND NOT EXISTS (SELECT 1 FROM albums a WHERE a.id = curations.entity_id AND a.present = 1))
+  OR (entity_type = 'video' AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.id = curations.entity_id AND v.present = 1))
+  OR (entity_type = 'image' AND NOT EXISTS (SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id WHERE i.id = curations.entity_id AND a.present = 1))
+`;
+
+const VISIBLE_CURATION_PREDICATE = `
+  (c.entity_type = 'series' AND EXISTS (SELECT 1 FROM series s WHERE s.id = c.entity_id AND s.enabled = 1))
+  OR (c.entity_type = 'model' AND EXISTS (SELECT 1 FROM models m WHERE m.id = c.entity_id))
+  OR (c.entity_type = 'album' AND EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.id = c.entity_id AND a.present = 1 AND s.enabled = 1))
+  OR (c.entity_type = 'video' AND EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.id = c.entity_id AND v.present = 1 AND s.enabled = 1))
+  OR (c.entity_type = 'image' AND EXISTS (SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id JOIN series s ON s.id = a.series_id WHERE i.id = c.entity_id AND a.present = 1 AND s.enabled = 1))
+`;
+
 function escapeLike(value) {
   return String(value).replace(/[\\%_]/g, '\\$&');
 }
@@ -177,6 +194,11 @@ function queryTokens(raw) {
     .trim()
     .split(/\s+/)
     .filter(Boolean);
+}
+
+function extractIssueDigits(token) {
+  const m = /^(?:no\.?\s*|#)?(\d+)$/i.exec(token);
+  return m ? m[1] : null;
 }
 
 function clampPage(page, pageSize) {
@@ -207,23 +229,32 @@ function tokenWhere(columns, tokens, params) {
   if (!tokens.length) return '';
   const parts = [];
   for (const token of tokens) {
-    const cleanIssue = token.replace(/^no\.?\s*/i, '').replace(/^#/, '');
+    const issueDigits = extractIssueDigits(token);
     const pattern = `%${escapeLike(token)}%`;
-    const issuePattern = `%${escapeLike(cleanIssue)}%`;
+    const issuePattern = issueDigits ? `%${escapeLike(issueDigits)}%` : null;
     const group = [];
     for (const col of columns) {
-      if (col.startsWith('ISSUE:')) {
-        group.push(`CAST(${col.slice(6)} AS TEXT) LIKE ? ESCAPE '\\'`);
-        params.push(issuePattern);
-      } else if (col.startsWith('EXISTS:')) {
-        group.push(col.slice(7));
-        params.push(pattern);
+      if (typeof col === 'string' && col.startsWith('ISSUE:')) {
+        if (issuePattern !== null) {
+          group.push(`CAST(${col.slice(6)} AS TEXT) LIKE ? ESCAPE '\\'`);
+          params.push(issuePattern);
+        }
+      } else if (typeof col === 'object' && col.sql) {
+        if (col.issueOnly) {
+          if (issuePattern !== null) {
+            group.push(col.sql);
+            params.push(...(col.bind || []), issuePattern);
+          }
+        } else {
+          group.push(col.sql);
+          params.push(...(col.bind || []), pattern);
+        }
       } else {
         group.push(`${col} LIKE ? ESCAPE '\\'`);
         params.push(pattern);
       }
     }
-    parts.push(`(${group.join(' OR ')})`);
+    if (group.length) parts.push(`(${group.join(' OR ')})`);
   }
   return parts.join(' AND ');
 }
@@ -243,6 +274,63 @@ function validateCurationArgs(action, entityType) {
     });
 }
 
+function validateNote(note) {
+  if (note !== null && note !== undefined && typeof note !== 'string') {
+    throw Object.assign(new Error('Note must be a string'), { status: 400 });
+  }
+  return note ?? null;
+}
+
+export function validateSettingsPatch(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw Object.assign(new Error('Settings payload must be an object'), {
+      status: 400,
+    });
+  }
+  const allowed = new Set([
+    'pin',
+    'pinEnabled',
+    'mediaRoot',
+    'slideInterval',
+    'gridColumns',
+  ]);
+  const patch = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (value === undefined) continue;
+    if (!allowed.has(key)) continue;
+    if (key === 'pin') {
+      if (typeof value !== 'string' || !/^\d{4,8}$/.test(value))
+        throw Object.assign(new Error('PIN must contain 4–8 digits'), {
+          status: 400,
+        });
+      patch.pin = value;
+    } else if (key === 'pinEnabled') {
+      if (typeof value !== 'boolean')
+        throw Object.assign(new Error('Invalid PIN setting'), { status: 400 });
+      patch.pinEnabled = value;
+    } else if (key === 'mediaRoot') {
+      if (typeof value !== 'string' || !path.isAbsolute(value))
+        throw Object.assign(new Error('Media root must be an absolute path'), {
+          status: 400,
+        });
+      patch.mediaRoot = value;
+    } else if (key === 'slideInterval') {
+      const n = Number(value);
+      if (![2, 3, 5].includes(n))
+        throw Object.assign(new Error('Invalid slide interval'), {
+          status: 400,
+        });
+      patch.slideInterval = n;
+    } else if (key === 'gridColumns') {
+      const n = Number(value);
+      if (![2, 3, 4, 5, 6].includes(n))
+        throw Object.assign(new Error('Invalid grid columns'), { status: 400 });
+      patch.gridColumns = n;
+    }
+  }
+  return patch;
+}
+
 export class FolioRepository {
   constructor(dbPath, options = {}) {
     this.dbPath = dbPath;
@@ -257,11 +345,21 @@ export class FolioRepository {
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec(DDL);
+    this.#ensureSchemaColumns();
     this.db.exec(`PRAGMA user_version = ${schemaVersion};`);
 
     this.#seedSettings(options.settings);
     if (options.seedDefaults !== false) {
       this.#seedSeries(options.defaultsFile || DEFAULT_SERIES_PATH);
+    }
+  }
+
+  #ensureSchemaColumns() {
+    const cols = this.db.prepare('PRAGMA table_info(series)').all();
+    if (!cols.some((c) => c.name === 'scan_gen')) {
+      this.db.exec(
+        'ALTER TABLE series ADD COLUMN scan_gen INTEGER NOT NULL DEFAULT 0;',
+      );
     }
   }
 
@@ -325,15 +423,61 @@ export class FolioRepository {
   }
 
   updateSettings(patch) {
+    const valid = validateSettingsPatch(patch);
     const stmt = this.db.prepare(
       'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     );
     this.transaction(() => {
-      for (const [key, value] of Object.entries(patch)) {
-        if (value !== undefined) stmt.run(key, JSON.stringify(value));
+      for (const [key, value] of Object.entries(valid)) {
+        stmt.run(key, JSON.stringify(value));
       }
     });
     return this.getSettings();
+  }
+
+  applySettingsPatch(input, { keepTokens = [] } = {}) {
+    const valid = validateSettingsPatch(input);
+    const stmt = this.db.prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    );
+    let securityChanged = false;
+    let kept = [];
+    this.transaction(() => {
+      const current = this.getSettings();
+      securityChanged =
+        (valid.pin !== undefined && valid.pin !== current.pin) ||
+        (valid.pinEnabled !== undefined &&
+          valid.pinEnabled !== current.pinEnabled);
+      for (const [key, value] of Object.entries(valid)) {
+        stmt.run(key, JSON.stringify(value));
+      }
+      if (securityChanged) {
+        const now = Date.now();
+        this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
+        kept = keepTokens.filter(
+          (token) =>
+            token &&
+            !!this.db
+              .prepare(
+                'SELECT 1 FROM sessions WHERE token = ? AND expires_at > ?',
+              )
+              .get(token, now),
+        );
+        if (!kept.length) {
+          this.db.exec('DELETE FROM sessions');
+        } else {
+          const ph = kept.map(() => '?').join(', ');
+          this.db
+            .prepare(`DELETE FROM sessions WHERE token NOT IN (${ph})`)
+            .run(...kept);
+        }
+      }
+    });
+    return {
+      settings: this.getSettings(),
+      securityChanged,
+      keptSessionCount: kept.length,
+    };
   }
 
   // ── Sessions ─────────────────────────────────────────────────────────────
@@ -410,12 +554,7 @@ export class FolioRepository {
     return { id, status, duration, summary };
   }
 
-  lastScanRun() {
-    const row = this.db
-      .prepare(
-        'SELECT id, started_at, finished_at, duration_ms, status, summary_json FROM scan_runs ORDER BY id DESC LIMIT 1',
-      )
-      .get();
+  #formatScanRun(row) {
     if (!row) return null;
     return {
       id: row.id,
@@ -429,13 +568,56 @@ export class FolioRepository {
     };
   }
 
+  lastScanRun() {
+    const row = this.db
+      .prepare(
+        `SELECT id, started_at, finished_at, duration_ms, status, summary_json
+         FROM scan_runs
+         ORDER BY (finished_at IS NULL) ASC, finished_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .get();
+    return this.#formatScanRun(row);
+  }
+
+  lastSuccessfulScan() {
+    const row = this.db
+      .prepare(
+        `SELECT id, started_at, finished_at, duration_ms, status, summary_json
+         FROM scan_runs
+         WHERE status = 'ok' AND finished_at IS NOT NULL
+         ORDER BY finished_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .get();
+    return this.#formatScanRun(row);
+  }
+
+  getSeriesScanGen(seriesId) {
+    const row = this.db
+      .prepare('SELECT scan_gen FROM series WHERE id = ?')
+      .get(seriesId);
+    return row ? Number(row.scan_gen) : 0;
+  }
+
+  bumpSeriesScanGen(seriesId) {
+    this.db
+      .prepare('UPDATE series SET scan_gen = scan_gen + 1 WHERE id = ?')
+      .run(seriesId);
+  }
+
   // ── Series & Sources ─────────────────────────────────────────────────────
 
   upsertSeries(config) {
-    const valid = SeriesConfig({
-      ...config,
-      sources: config.sources || [],
-    });
+    let valid;
+    try {
+      valid = SeriesConfig({
+        ...config,
+        sources: config.sources || [],
+      });
+    } catch (error) {
+      throw Object.assign(error, { status: 400 });
+    }
     const now = Date.now();
     const existing = this.db
       .prepare('SELECT sort_order FROM series WHERE id = ?')
@@ -489,29 +671,53 @@ export class FolioRepository {
     return this.getSeries(valid.id);
   }
 
+  #seriesModelIds(seriesId) {
+    return this.db
+      .prepare(
+        `SELECT DISTINCT model_id FROM albums WHERE series_id = ?
+         UNION
+         SELECT DISTINCT model_id FROM videos WHERE series_id = ?`,
+      )
+      .all(seriesId, seriesId)
+      .map((r) => r.model_id);
+  }
+
   setSeriesEnabled(id, enabled) {
-    const info = this.db
-      .prepare('UPDATE series SET enabled = ?, updated_at = ? WHERE id = ?')
-      .run(enabled ? 1 : 0, Date.now(), id);
-    if (!info.changes)
-      throw Object.assign(new Error(`Series not found: ${id}`), {
-        status: 404,
-      });
+    this.transaction(() => {
+      const info = this.db
+        .prepare('UPDATE series SET enabled = ?, updated_at = ? WHERE id = ?')
+        .run(enabled ? 1 : 0, Date.now(), id);
+      if (!info.changes)
+        throw Object.assign(new Error(`Series not found: ${id}`), {
+          status: 404,
+        });
+      for (const modelId of this.#seriesModelIds(id)) {
+        this.refreshModelCover(modelId);
+      }
+    });
     return this.getSeries(id);
   }
 
   deleteSeries(id) {
-    const info = this.db.prepare('DELETE FROM series WHERE id = ?').run(id);
-    if (!info.changes)
-      throw Object.assign(new Error(`Series not found: ${id}`), {
-        status: 404,
-      });
-    this.db
-      .prepare(
-        "DELETE FROM curations WHERE entity_type = 'series' AND entity_id = ?",
-      )
-      .run(id);
-    this.#pruneEmptyModels();
+    this.transaction(() => {
+      const affected = this.#seriesModelIds(id);
+      const info = this.db.prepare('DELETE FROM series WHERE id = ?').run(id);
+      if (!info.changes)
+        throw Object.assign(new Error(`Series not found: ${id}`), {
+          status: 404,
+        });
+      this.db
+        .prepare(
+          "DELETE FROM curations WHERE entity_type = 'series' AND entity_id = ?",
+        )
+        .run(id);
+      this.pruneUnmanagedEmptyModels();
+      for (const modelId of affected) {
+        if (this.db.prepare('SELECT 1 FROM models WHERE id = ?').get(modelId)) {
+          this.refreshModelCover(modelId);
+        }
+      }
+    });
     return { deleted: id };
   }
 
@@ -662,8 +868,8 @@ export class FolioRepository {
       .map((row) => this.#hydrateSeries(row));
   }
 
-  buildRegistry(adapters = {}) {
-    const configs = this.listSeries({ includeDisabled: true });
+  buildRegistry(adapters = {}, { enabledOnly = false } = {}) {
+    const configs = this.listSeries({ includeDisabled: !enabledOnly });
     return SeriesRegistry.fromConfigs(configs, adapters);
   }
 
@@ -677,16 +883,29 @@ export class FolioRepository {
     if (direct) return direct;
     const norm = normalizeModel(idOrKey);
     const key = norm ? norm.key : String(idOrKey).trim().toLowerCase();
-    const byKey = this.db
-      .prepare('SELECT * FROM models WHERE canonical_key = ?')
-      .get(key);
-    if (byKey) return byKey;
     const alias = this.db
       .prepare(
         'SELECT m.* FROM model_aliases a JOIN models m ON m.id = a.model_id WHERE a.alias_key = ?',
       )
       .get(key);
-    return alias || null;
+    if (alias) return alias;
+    const byKey = this.db
+      .prepare('SELECT * FROM models WHERE canonical_key = ?')
+      .get(key);
+    return byKey || null;
+  }
+
+  #findKeyOwner(key) {
+    const byCanonical = this.db
+      .prepare('SELECT id, name FROM models WHERE canonical_key = ?')
+      .get(key);
+    if (byCanonical) return byCanonical;
+    const byAlias = this.db
+      .prepare(
+        'SELECT m.id, m.name FROM model_aliases a JOIN models m ON m.id = a.model_id WHERE a.alias_key = ?',
+      )
+      .get(key);
+    return byAlias || null;
   }
 
   ensureModel(parsed) {
@@ -743,11 +962,15 @@ export class FolioRepository {
       );
   }
 
-  #pruneEmptyModels() {
+  // Retain models that carry manual work (locked name, manual aliases, or curations).
+  pruneUnmanagedEmptyModels() {
     this.db.exec(`
       DELETE FROM models
-      WHERE NOT EXISTS (SELECT 1 FROM albums a WHERE a.model_id = models.id AND a.present = 1)
+      WHERE name_locked = 0
+        AND NOT EXISTS (SELECT 1 FROM albums a WHERE a.model_id = models.id AND a.present = 1)
         AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.model_id = models.id AND v.present = 1)
+        AND NOT EXISTS (SELECT 1 FROM model_aliases ma WHERE ma.model_id = models.id AND ma.source = 'manual')
+        AND NOT EXISTS (SELECT 1 FROM curations c WHERE c.entity_type = 'model' AND c.entity_id = models.id)
     `);
   }
 
@@ -828,23 +1051,30 @@ export class FolioRepository {
       list.push(r.group_name);
     }
 
-    const seriesCovers = new Map();
-    if (seriesId) {
-      const coverStmt = this.db.prepare(
-        `SELECT id, cover_index FROM albums
-         WHERE model_id = ? AND series_id = ? AND present = 1 AND cover_image_id IS NOT NULL
-         ORDER BY (issue_number IS NULL) ASC, issue_number DESC, name COLLATE NOCASE ASC
-         LIMIT 1`,
-      );
-      for (const id of modelIds) {
-        const c = coverStmt.get(id, seriesId);
-        if (c) seriesCovers.set(id, { id: c.id, index: c.cover_index });
-      }
+    const covers = new Map();
+    const coverStmt = seriesId
+      ? this.db.prepare(
+          `SELECT a.id, a.cover_index FROM albums a
+           JOIN series s ON s.id = a.series_id
+           WHERE a.model_id = ? AND a.series_id = ? AND a.present = 1 AND s.enabled = 1 AND a.cover_image_id IS NOT NULL
+           ORDER BY (a.issue_number IS NULL) ASC, a.issue_number DESC, a.name COLLATE NOCASE ASC
+           LIMIT 1`,
+        )
+      : this.db.prepare(
+          `SELECT a.id, a.cover_index FROM albums a
+           JOIN series s ON s.id = a.series_id
+           WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 AND a.cover_image_id IS NOT NULL
+           ORDER BY (a.issue_number IS NULL) ASC, a.issue_number DESC, a.name COLLATE NOCASE ASC
+           LIMIT 1`,
+        );
+    for (const id of modelIds) {
+      const c = seriesId ? coverStmt.get(id, seriesId) : coverStmt.get(id);
+      if (c) covers.set(id, { id: c.id, index: c.cover_index });
     }
 
     return rows.map((r) => {
       const seriesList = [...(seriesBreakdown.get(r.id)?.values() || [])];
-      const seriesCover = seriesId ? seriesCovers.get(r.id) : null;
+      const resolvedCover = covers.get(r.id) || null;
       return {
         id: r.id,
         key: r.canonical_key,
@@ -858,12 +1088,8 @@ export class FolioRepository {
         seriesList,
         first: r.first_issue ?? null,
         latest: r.latest_issue ?? null,
-        cover: seriesId
-          ? (seriesCover?.id ?? r.cover_album_id ?? null)
-          : (r.cover_album_id ?? null),
-        coverIndex: seriesId
-          ? (seriesCover?.index ?? r.cover_index ?? 0)
-          : (r.cover_index ?? 0),
+        cover: resolvedCover?.id ?? null,
+        coverIndex: resolvedCover?.index ?? 0,
         groups: groupsByModel.get(r.id) || [],
         liked: !!r.liked,
         marked: !!r.marked,
@@ -979,14 +1205,33 @@ export class FolioRepository {
 
     const tokens = queryTokens(q);
     if (tokens.length) {
+      const albumScopeSql = seriesId ? 'AND al.series_id = ?' : '';
+      const videoScopeSql = seriesId ? 'AND vi.series_id = ?' : '';
       const searchCond = tokenWhere(
         [
           'name',
           'canonical_key',
-          'ISSUE:latest_issue',
-          'ISSUE:first_issue',
-          "EXISTS:EXISTS (SELECT 1 FROM model_aliases ma WHERE ma.model_id = model_stats.id AND ma.alias_key LIKE ? ESCAPE '\\')",
-          "EXISTS:EXISTS (SELECT 1 FROM albums al WHERE al.model_id = model_stats.id AND al.present = 1 AND (al.title LIKE ? ESCAPE '\\'))",
+          {
+            sql: "EXISTS (SELECT 1 FROM model_aliases ma WHERE ma.model_id = model_stats.id AND ma.alias_key LIKE ? ESCAPE '\\')",
+          },
+          {
+            sql: `EXISTS (SELECT 1 FROM albums al JOIN series sl ON sl.id = al.series_id WHERE al.model_id = model_stats.id AND al.present = 1 AND sl.enabled = 1 ${albumScopeSql} AND al.title LIKE ? ESCAPE '\\')`,
+            bind: aScopeParams,
+          },
+          {
+            sql: `EXISTS (SELECT 1 FROM albums al JOIN series sl ON sl.id = al.series_id WHERE al.model_id = model_stats.id AND al.present = 1 AND sl.enabled = 1 ${albumScopeSql} AND CAST(al.issue_number AS TEXT) LIKE ? ESCAPE '\\')`,
+            bind: aScopeParams,
+            issueOnly: true,
+          },
+          {
+            sql: `EXISTS (SELECT 1 FROM videos vi JOIN series sv ON sv.id = vi.series_id WHERE vi.model_id = model_stats.id AND vi.present = 1 AND sv.enabled = 1 ${videoScopeSql} AND vi.title LIKE ? ESCAPE '\\')`,
+            bind: vScopeParams,
+          },
+          {
+            sql: `EXISTS (SELECT 1 FROM videos vi JOIN series sv ON sv.id = vi.series_id WHERE vi.model_id = model_stats.id AND vi.present = 1 AND sv.enabled = 1 ${videoScopeSql} AND CAST(vi.issue_number AS TEXT) LIKE ? ESCAPE '\\')`,
+            bind: vScopeParams,
+            issueOnly: true,
+          },
         ],
         tokens,
         params,
@@ -999,18 +1244,18 @@ export class FolioRepository {
       order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
     const orderBy =
       sort === 'name'
-        ? `name COLLATE NOCASE ${dir('ASC')}`
+        ? `name COLLATE NOCASE ${dir('ASC')}, id ASC`
         : sort === 'series'
-          ? `series_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC`
+          ? `series_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
           : sort === 'images'
-            ? `image_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC`
+            ? `image_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
             : sort === 'videos'
-              ? `video_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC`
+              ? `video_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
               : sort === 'latest'
-                ? `(latest_issue IS NULL) ASC, latest_issue ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC`
+                ? `(latest_issue IS NULL) ASC, latest_issue ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
                 : sort === 'first'
-                  ? `(first_issue IS NULL) ASC, first_issue ${dir('ASC')}, name COLLATE NOCASE ASC`
-                  : `album_count ${dir('DESC')}, (latest_issue IS NULL) ASC, latest_issue DESC, name COLLATE NOCASE ASC`;
+                  ? `(first_issue IS NULL) ASC, first_issue ${dir('ASC')}, name COLLATE NOCASE ASC, id ASC`
+                  : `album_count ${dir('DESC')}, (latest_issue IS NULL) ASC, latest_issue DESC, name COLLATE NOCASE ASC, id ASC`;
 
     const total = this.db
       .prepare(`${cte} SELECT COUNT(*) AS c FROM model_stats ${whereClause}`)
@@ -1076,81 +1321,108 @@ export class FolioRepository {
   }
 
   renameModel(idOrKey, newName) {
-    const row = this.resolveModelRow(idOrKey);
-    if (!row)
-      throw Object.assign(new Error(`Model not found: ${idOrKey}`), {
-        status: 404,
-      });
     const clean = String(newName || '').trim();
     if (!clean)
       throw Object.assign(new Error('Model name is required'), { status: 400 });
     const norm = normalizeModel(clean);
-    const now = Date.now();
+    let targetId;
     this.transaction(() => {
+      const row = this.resolveModelRow(idOrKey);
+      if (!row)
+        throw Object.assign(new Error(`Model not found: ${idOrKey}`), {
+          status: 404,
+        });
+      targetId = row.id;
+      if (norm) {
+        const owner = this.#findKeyOwner(norm.key);
+        if (owner && owner.id !== row.id) {
+          throw Object.assign(
+            new Error(
+              `Name "${clean}" conflicts with existing model "${owner.name}"; use models merge instead`,
+            ),
+            { status: 409 },
+          );
+        }
+      }
+      const now = Date.now();
       this.db
         .prepare(
           'UPDATE models SET name = ?, name_locked = 1, updated_at = ? WHERE id = ?',
         )
         .run(clean, now, row.id);
       if (norm) {
-        const conflict = this.db
-          .prepare('SELECT model_id FROM model_aliases WHERE alias_key = ?')
-          .get(norm.key);
-        if (!conflict) {
-          this.db
-            .prepare(
-              'INSERT INTO model_aliases (alias_key, model_id, source, created_at) VALUES (?, ?, ?, ?)',
-            )
-            .run(norm.key, row.id, 'manual', now);
-        }
+        this.db
+          .prepare(
+            `INSERT INTO model_aliases (alias_key, model_id, source, created_at)
+             VALUES (?, ?, 'manual', ?)
+             ON CONFLICT(alias_key) DO UPDATE SET source = 'manual'`,
+          )
+          .run(norm.key, row.id, now);
       }
     });
-    return this.getModel(row.id);
+    return this.getModel(targetId);
   }
 
   mergeModels(fromIdOrKey, intoIdOrKey, { dryRun = false } = {}) {
-    const from = this.resolveModelRow(fromIdOrKey);
-    const into = this.resolveModelRow(intoIdOrKey);
-    if (!from)
-      throw Object.assign(new Error(`Source model not found: ${fromIdOrKey}`), {
-        status: 404,
-      });
-    if (!into)
-      throw Object.assign(new Error(`Target model not found: ${intoIdOrKey}`), {
-        status: 404,
-      });
-    if (from.id === into.id)
-      throw Object.assign(new Error('Cannot merge a model into itself'), {
-        status: 400,
-      });
-    const albumsToMove = this.db
-      .prepare('SELECT COUNT(*) AS c FROM albums WHERE model_id = ?')
-      .get(from.id).c;
-    const videosToMove = this.db
-      .prepare('SELECT COUNT(*) AS c FROM videos WHERE model_id = ?')
-      .get(from.id).c;
-    const aliasesToMove = this.db
-      .prepare('SELECT alias_key FROM model_aliases WHERE model_id = ?')
-      .all(from.id)
-      .map((a) => a.alias_key);
-    const curationsToMove = this.db
-      .prepare(
-        "SELECT action, note, created_at FROM curations WHERE entity_type = 'model' AND entity_id = ?",
-      )
-      .all(from.id);
-    const plan = {
-      dryRun: !!dryRun,
-      from: { id: from.id, key: from.canonical_key, name: from.name },
-      into: { id: into.id, key: into.canonical_key, name: into.name },
-      albumsMoved: Number(albumsToMove),
-      videosMoved: Number(videosToMove),
-      aliasesAdded: [...new Set([from.canonical_key, ...aliasesToMove])].sort(),
-      curationsMigrated: curationsToMove.map((c) => c.action),
+    const computePlan = () => {
+      const from = this.resolveModelRow(fromIdOrKey);
+      const into = this.resolveModelRow(intoIdOrKey);
+      if (!from)
+        throw Object.assign(
+          new Error(`Source model not found: ${fromIdOrKey}`),
+          { status: 404 },
+        );
+      if (!into)
+        throw Object.assign(
+          new Error(`Target model not found: ${intoIdOrKey}`),
+          { status: 404 },
+        );
+      if (from.id === into.id)
+        throw Object.assign(new Error('Cannot merge a model into itself'), {
+          status: 400,
+        });
+      const albumsToMove = this.db
+        .prepare('SELECT COUNT(*) AS c FROM albums WHERE model_id = ?')
+        .get(from.id).c;
+      const videosToMove = this.db
+        .prepare('SELECT COUNT(*) AS c FROM videos WHERE model_id = ?')
+        .get(from.id).c;
+      const aliasesToMove = this.db
+        .prepare('SELECT alias_key FROM model_aliases WHERE model_id = ?')
+        .all(from.id)
+        .map((a) => a.alias_key);
+      const curationsToMove = this.db
+        .prepare(
+          "SELECT action, note, created_at FROM curations WHERE entity_type = 'model' AND entity_id = ?",
+        )
+        .all(from.id);
+      return {
+        from,
+        into,
+        curationsToMove,
+        plan: {
+          dryRun: !!dryRun,
+          from: { id: from.id, key: from.canonical_key, name: from.name },
+          into: { id: into.id, key: into.canonical_key, name: into.name },
+          albumsMoved: Number(albumsToMove),
+          videosMoved: Number(videosToMove),
+          aliasesAdded: [
+            ...new Set([from.canonical_key, ...aliasesToMove]),
+          ].sort(),
+          curationsMigrated: curationsToMove.map((c) => c.action),
+        },
+      };
     };
-    if (dryRun) return plan;
 
-    const now = Date.now();
+    if (dryRun) return computePlan().plan;
+
+    let resultPlan;
+    let targetId;
     this.transaction(() => {
+      const { from, into, curationsToMove, plan } = computePlan();
+      resultPlan = plan;
+      targetId = into.id;
+      const now = Date.now();
       this.db
         .prepare(
           'UPDATE albums SET model_id = ?, updated_at = ? WHERE model_id = ?',
@@ -1176,7 +1448,10 @@ export class FolioRepository {
       for (const cur of curationsToMove) {
         this.db
           .prepare(
-            "INSERT OR IGNORE INTO curations (entity_type, entity_id, action, note, created_at) VALUES ('model', ?, ?, ?, ?)",
+            `INSERT INTO curations (entity_type, entity_id, action, note, created_at)
+             VALUES ('model', ?, ?, ?, ?)
+             ON CONFLICT(entity_type, entity_id, action)
+             DO UPDATE SET note = COALESCE(curations.note, excluded.note)`,
           )
           .run(into.id, cur.action, cur.note, cur.created_at);
       }
@@ -1188,7 +1463,7 @@ export class FolioRepository {
       this.db.prepare('DELETE FROM models WHERE id = ?').run(from.id);
       this.refreshModelCover(into.id);
     });
-    return { ...plan, model: this.getModel(into.id) };
+    return { ...resultPlan, model: this.getModel(targetId) };
   }
 
   listAliases(modelIdOrKey) {
@@ -1226,21 +1501,34 @@ export class FolioRepository {
   }
 
   addAlias(modelIdOrKey, alias) {
-    const model = this.resolveModelRow(modelIdOrKey);
-    if (!model)
-      throw Object.assign(new Error(`Model not found: ${modelIdOrKey}`), {
-        status: 404,
-      });
     const norm = normalizeModel(alias);
     if (!norm) throw Object.assign(new Error('Invalid alias'), { status: 400 });
-    this.db
-      .prepare(
-        `INSERT INTO model_aliases (alias_key, model_id, source, created_at)
-         VALUES (?, ?, 'manual', ?)
-         ON CONFLICT(alias_key) DO UPDATE SET model_id = excluded.model_id, source = 'manual'`,
-      )
-      .run(norm.key, model.id, Date.now());
-    return { alias: norm.key, modelId: model.id, modelName: model.name };
+    let result;
+    this.transaction(() => {
+      const model = this.resolveModelRow(modelIdOrKey);
+      if (!model)
+        throw Object.assign(new Error(`Model not found: ${modelIdOrKey}`), {
+          status: 404,
+        });
+      const owner = this.#findKeyOwner(norm.key);
+      if (owner && owner.id !== model.id) {
+        throw Object.assign(
+          new Error(
+            `Alias "${norm.key}" already belongs to "${owner.name}"; use models merge instead`,
+          ),
+          { status: 409 },
+        );
+      }
+      this.db
+        .prepare(
+          `INSERT INTO model_aliases (alias_key, model_id, source, created_at)
+           VALUES (?, ?, 'manual', ?)
+           ON CONFLICT(alias_key) DO UPDATE SET source = 'manual'`,
+        )
+        .run(norm.key, model.id, Date.now());
+      result = { alias: norm.key, modelId: model.id, modelName: model.name };
+    });
+    return result;
   }
 
   removeAlias(alias) {
@@ -1366,18 +1654,18 @@ export class FolioRepository {
       order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
     const orderBy =
       sort === 'oldest'
-        ? `(a.issue_number IS NULL) ASC, a.issue_number ${dir('ASC')}, a.name COLLATE NOCASE ASC`
+        ? `(a.issue_number IS NULL) ASC, a.issue_number ${dir('ASC')}, a.name COLLATE NOCASE ASC, a.id ASC`
         : sort === 'name'
-          ? `a.title COLLATE NOCASE ${dir('ASC')}, a.name COLLATE NOCASE ASC`
+          ? `a.title COLLATE NOCASE ${dir('ASC')}, a.name COLLATE NOCASE ASC, a.id ASC`
           : sort === 'model'
-            ? `m.name COLLATE NOCASE ${dir('ASC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC`
+            ? `m.name COLLATE NOCASE ${dir('ASC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC, a.id ASC`
             : sort === 'count'
-              ? `a.image_count ${dir('DESC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC`
+              ? `a.image_count ${dir('DESC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC, a.id ASC`
               : sort === 'date'
-                ? `(a.release_date IS NULL) ASC, a.release_date ${dir('DESC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC`
+                ? `(a.release_date IS NULL) ASC, a.release_date ${dir('DESC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC, a.id ASC`
                 : sort === 'added'
                   ? `a.created_at ${dir('DESC')}, a.id ASC`
-                  : `(a.issue_number IS NULL) ASC, a.issue_number ${dir('DESC')}, a.name COLLATE NOCASE ASC`;
+                  : `(a.issue_number IS NULL) ASC, a.issue_number ${dir('DESC')}, a.name COLLATE NOCASE ASC, a.id ASC`;
 
     const total = this.db
       .prepare(`SELECT COUNT(*) AS c ${from}`)
@@ -1414,7 +1702,7 @@ export class FolioRepository {
          FROM albums a
          JOIN series s ON s.id = a.series_id
          JOIN models m ON m.id = a.model_id
-         WHERE a.id = ? AND a.present = 1`,
+         WHERE a.id = ? AND a.present = 1 AND s.enabled = 1`,
       )
       .get(id);
     if (!row) return null;
@@ -1455,7 +1743,8 @@ export class FolioRepository {
         `SELECT i.id, i.idx, i.filename, a.rel_path
          FROM images i
          JOIN albums a ON a.id = i.album_id
-         WHERE i.album_id = ? AND i.idx = ? AND a.present = 1`,
+         JOIN series s ON s.id = a.series_id
+         WHERE i.album_id = ? AND i.idx = ? AND a.present = 1 AND s.enabled = 1`,
       )
       .get(albumId, idx);
     return row ? { ...row } : null;
@@ -1463,13 +1752,26 @@ export class FolioRepository {
 
   updateImageDimensions(updates) {
     if (!updates.length) return;
-    const stmt = this.db.prepare(
+    const conditional = this.db.prepare(
+      'UPDATE images SET width = ?, height = ? WHERE id = ? AND size_bytes = ? AND mtime_ms = ?',
+    );
+    const unconditional = this.db.prepare(
       'UPDATE images SET width = ?, height = ? WHERE id = ?',
     );
     this.transaction(() => {
       for (const item of updates) {
         if (item.width > 0 && item.height > 0) {
-          stmt.run(item.width, item.height, item.id);
+          if (item.sizeBytes != null && item.mtimeMs != null) {
+            conditional.run(
+              item.width,
+              item.height,
+              item.id,
+              item.sizeBytes,
+              item.mtimeMs,
+            );
+          } else {
+            unconditional.run(item.width, item.height, item.id);
+          }
         }
       }
     });
@@ -1553,12 +1855,12 @@ export class FolioRepository {
       order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
     const orderBy =
       sort === 'oldest'
-        ? `(v.issue_number IS NULL) ASC, v.issue_number ${dir('ASC')}, v.name COLLATE NOCASE ASC`
+        ? `(v.issue_number IS NULL) ASC, v.issue_number ${dir('ASC')}, v.name COLLATE NOCASE ASC, v.id ASC`
         : sort === 'name'
-          ? `v.title COLLATE NOCASE ${dir('ASC')}`
+          ? `v.title COLLATE NOCASE ${dir('ASC')}, v.id ASC`
           : sort === 'model'
-            ? `m.name COLLATE NOCASE ${dir('ASC')}, (v.issue_number IS NULL) ASC, v.issue_number DESC`
-            : `(v.issue_number IS NULL) ASC, v.issue_number ${dir('DESC')}, v.name COLLATE NOCASE ASC`;
+            ? `m.name COLLATE NOCASE ${dir('ASC')}, (v.issue_number IS NULL) ASC, v.issue_number DESC, v.id ASC`
+            : `(v.issue_number IS NULL) ASC, v.issue_number ${dir('DESC')}, v.name COLLATE NOCASE ASC, v.id ASC`;
 
     const total = this.db
       .prepare(`SELECT COUNT(*) AS c ${from}`)
@@ -1594,7 +1896,7 @@ export class FolioRepository {
          FROM videos v
          JOIN series s ON s.id = v.series_id
          JOIN models m ON m.id = v.model_id
-         WHERE v.id = ? AND v.present = 1`,
+         WHERE v.id = ? AND v.present = 1 AND s.enabled = 1`,
       )
       .get(id);
     return row ? this.#formatVideoRow(row) : null;
@@ -1674,10 +1976,10 @@ export class FolioRepository {
       order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
     const orderBy =
       sort === 'name'
-        ? `i.filename COLLATE NOCASE ${dir('ASC')}, a.id ASC`
+        ? `i.filename COLLATE NOCASE ${dir('ASC')}, a.id ASC, i.id ASC`
         : sort === 'latest'
-          ? `(a.issue_number IS NULL) ASC, a.issue_number ${dir('DESC')}, i.idx ASC`
-          : `a.id ASC, i.idx ${dir('ASC')}`;
+          ? `(a.issue_number IS NULL) ASC, a.issue_number ${dir('DESC')}, i.idx ASC, i.id ASC`
+          : `a.id ASC, i.idx ${dir('ASC')}, i.id ASC`;
     const total = this.db
       .prepare(`SELECT COUNT(*) AS c ${from}`)
       .get(...params).c;
@@ -1717,7 +2019,7 @@ export class FolioRepository {
          JOIN albums a ON a.id = i.album_id
          JOIN series s ON s.id = a.series_id
          JOIN models m ON m.id = a.model_id
-         WHERE i.id = ? AND a.present = 1`,
+         WHERE i.id = ? AND a.present = 1 AND s.enabled = 1`,
       )
       .get(id);
     return row ? this.#formatImageRow(row) : null;
@@ -1744,56 +2046,80 @@ export class FolioRepository {
         .get(entityId);
     if (entityType === 'image')
       return !!this.db
-        .prepare('SELECT 1 FROM images WHERE id = ?')
+        .prepare(
+          'SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id WHERE i.id = ? AND a.present = 1',
+        )
         .get(entityId);
     return false;
   }
 
-  setCuration(action, entityType, entityId, note = null) {
+  setCurationBatch(action, entityType, entityIds, note = null) {
     validateCurationArgs(action, entityType);
-    const resolvedId =
-      entityType === 'model'
-        ? (this.resolveModelRow(entityId)?.id ?? entityId)
-        : entityId;
-    if (!this.entityExists(entityType, resolvedId)) {
-      throw Object.assign(new Error(`${entityType} not found: ${entityId}`), {
-        status: 404,
-      });
-    }
-    this.db
-      .prepare(
+    const validNote = validateNote(note);
+    const ids = [...new Set(entityIds)];
+    const results = [];
+    this.transaction(() => {
+      const now = Date.now();
+      const stmt = this.db.prepare(
         `INSERT INTO curations (entity_type, entity_id, action, note, created_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(entity_type, entity_id, action) DO UPDATE SET note = COALESCE(excluded.note, curations.note)`,
-      )
-      .run(entityType, resolvedId, action, note, Date.now());
-    return {
-      action,
-      entityType,
-      entityId: resolvedId,
-      active: true,
-      summary: this.getCurationSummary(),
-    };
+      );
+      for (const rawId of ids) {
+        const resolvedId =
+          entityType === 'model'
+            ? (this.resolveModelRow(rawId)?.id ?? rawId)
+            : rawId;
+        if (!this.entityExists(entityType, resolvedId)) {
+          throw Object.assign(new Error(`${entityType} not found: ${rawId}`), {
+            status: 404,
+          });
+        }
+        stmt.run(entityType, resolvedId, action, validNote, now);
+        results.push({
+          action,
+          entityType,
+          entityId: resolvedId,
+          active: true,
+        });
+      }
+    });
+    const summary = this.getCurationSummary();
+    return results.map((r) => ({ ...r, summary }));
+  }
+
+  removeCurationBatch(action, entityType, entityIds) {
+    validateCurationArgs(action, entityType);
+    const ids = [...new Set(entityIds)];
+    const results = [];
+    this.transaction(() => {
+      const stmt = this.db.prepare(
+        'DELETE FROM curations WHERE entity_type = ? AND entity_id = ? AND action = ?',
+      );
+      for (const rawId of ids) {
+        const resolvedId =
+          entityType === 'model'
+            ? (this.resolveModelRow(rawId)?.id ?? rawId)
+            : rawId;
+        stmt.run(entityType, resolvedId, action);
+        results.push({
+          action,
+          entityType,
+          entityId: resolvedId,
+          active: false,
+        });
+      }
+    });
+    const summary = this.getCurationSummary();
+    return results.map((r) => ({ ...r, summary }));
+  }
+
+  setCuration(action, entityType, entityId, note = null) {
+    return this.setCurationBatch(action, entityType, [entityId], note)[0];
   }
 
   removeCuration(action, entityType, entityId) {
-    validateCurationArgs(action, entityType);
-    const resolvedId =
-      entityType === 'model'
-        ? (this.resolveModelRow(entityId)?.id ?? entityId)
-        : entityId;
-    this.db
-      .prepare(
-        'DELETE FROM curations WHERE entity_type = ? AND entity_id = ? AND action = ?',
-      )
-      .run(entityType, resolvedId, action);
-    return {
-      action,
-      entityType,
-      entityId: resolvedId,
-      active: false,
-      summary: this.getCurationSummary(),
-    };
+    return this.removeCurationBatch(action, entityType, [entityId])[0];
   }
 
   getCurationSummary() {
@@ -1810,11 +2136,7 @@ export class FolioRepository {
       .prepare(
         `SELECT c.action, c.entity_type, COUNT(*) AS c
          FROM curations c
-         WHERE (c.entity_type = 'series' AND EXISTS (SELECT 1 FROM series s WHERE s.id = c.entity_id))
-            OR (c.entity_type = 'model' AND EXISTS (SELECT 1 FROM models m WHERE m.id = c.entity_id))
-            OR (c.entity_type = 'album' AND EXISTS (SELECT 1 FROM albums a WHERE a.id = c.entity_id AND a.present = 1))
-            OR (c.entity_type = 'video' AND EXISTS (SELECT 1 FROM videos v WHERE v.id = c.entity_id AND v.present = 1))
-            OR (c.entity_type = 'image' AND EXISTS (SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id WHERE i.id = c.entity_id AND a.present = 1))
+         WHERE ${VISIBLE_CURATION_PREDICATE}
          GROUP BY c.action, c.entity_type`,
       )
       .all();
@@ -1844,19 +2166,20 @@ export class FolioRepository {
     if (entityType === 'series') {
       const total = this.db
         .prepare(
-          `SELECT COUNT(*) AS c FROM curations c JOIN series s ON s.id = c.entity_id WHERE c.action = ? AND c.entity_type = 'series'`,
+          `SELECT COUNT(*) AS c FROM curations c JOIN series s ON s.id = c.entity_id
+           WHERE c.action = ? AND c.entity_type = 'series' AND s.enabled = 1`,
         )
         .get(action).c;
       const meta = pageMeta(Number(total), paging.page, paging.pageSize);
       const orderBy =
         sort === 'name'
-          ? `s.name COLLATE NOCASE ${dir('ASC')}`
-          : `c.created_at ${dir('DESC')}, s.sort_order ASC`;
+          ? `s.name COLLATE NOCASE ${dir('ASC')}, s.id ASC`
+          : `c.created_at ${dir('DESC')}, s.sort_order ASC, s.id ASC`;
       const rows = this.db
         .prepare(
           `SELECT s.*, c.created_at AS curated_at, c.note
            FROM curations c JOIN series s ON s.id = c.entity_id
-           WHERE c.action = ? AND c.entity_type = 'series'
+           WHERE c.action = ? AND c.entity_type = 'series' AND s.enabled = 1
            ORDER BY ${orderBy}
            LIMIT ? OFFSET ?`,
         )
@@ -1877,23 +2200,17 @@ export class FolioRepository {
     }
 
     if (entityType === 'model') {
-      const flag = action === 'like' ? { liked: true } : { marked: true };
-      if (sort !== 'recent') {
-        return this.listModels({
-          ...flag,
-          includeFree: true,
-          sort,
-          order,
-          page: paging.page,
-          pageSize: paging.pageSize,
-        });
-      }
       const total = this.db
         .prepare(
-          `SELECT COUNT(*) AS c FROM curations c JOIN models m ON m.id = c.entity_id WHERE c.action = ? AND c.entity_type = 'model'`,
+          `SELECT COUNT(*) AS c FROM curations c JOIN models m ON m.id = c.entity_id
+           WHERE c.action = ? AND c.entity_type = 'model'`,
         )
         .get(action).c;
       const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const orderBy =
+        sort === 'name'
+          ? `m.name COLLATE NOCASE ${dir('ASC')}, m.id ASC`
+          : `c.created_at ${dir('DESC')}, m.name COLLATE NOCASE ASC, m.id ASC`;
       const rows = this.db
         .prepare(
           `SELECT m.*, c.created_at AS curated_at, c.note,
@@ -1906,7 +2223,7 @@ export class FolioRepository {
                   ${curationExistsSql('model', 'm.id', 'mark')} AS marked
            FROM curations c JOIN models m ON m.id = c.entity_id
            WHERE c.action = ? AND c.entity_type = 'model'
-           ORDER BY c.created_at ${dir('DESC')}, m.name COLLATE NOCASE ASC
+           ORDER BY ${orderBy}
            LIMIT ? OFFSET ?`,
         )
         .all(action, meta.pageSize, meta.offset);
@@ -1927,23 +2244,20 @@ export class FolioRepository {
     }
 
     if (entityType === 'album') {
-      if (sort !== 'recent') {
-        const flag = action === 'like' ? { liked: true } : { marked: true };
-        return this.listAlbums({
-          ...flag,
-          includeFree: true,
-          sort,
-          order,
-          page: paging.page,
-          pageSize: paging.pageSize,
-        });
-      }
       const total = this.db
         .prepare(
-          `SELECT COUNT(*) AS c FROM curations c JOIN albums a ON a.id = c.entity_id WHERE c.action = ? AND c.entity_type = 'album' AND a.present = 1`,
+          `SELECT COUNT(*) AS c
+           FROM curations c
+           JOIN albums a ON a.id = c.entity_id
+           JOIN series s ON s.id = a.series_id
+           WHERE c.action = ? AND c.entity_type = 'album' AND a.present = 1 AND s.enabled = 1`,
         )
         .get(action).c;
       const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const orderBy =
+        sort === 'name'
+          ? `a.title COLLATE NOCASE ${dir('ASC')}, a.id ASC`
+          : `c.created_at ${dir('DESC')}, a.id ASC`;
       const rows = this.db
         .prepare(
           `SELECT a.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
@@ -1954,8 +2268,8 @@ export class FolioRepository {
            JOIN albums a ON a.id = c.entity_id
            JOIN series s ON s.id = a.series_id
            JOIN models m ON m.id = a.model_id
-           WHERE c.action = ? AND c.entity_type = 'album' AND a.present = 1
-           ORDER BY c.created_at ${dir('DESC')}, a.id ASC
+           WHERE c.action = ? AND c.entity_type = 'album' AND a.present = 1 AND s.enabled = 1
+           ORDER BY ${orderBy}
            LIMIT ? OFFSET ?`,
         )
         .all(action, meta.pageSize, meta.offset);
@@ -1975,22 +2289,20 @@ export class FolioRepository {
     }
 
     if (entityType === 'video') {
-      if (sort !== 'recent') {
-        const flag = action === 'like' ? { liked: true } : { marked: true };
-        return this.listVideos({
-          ...flag,
-          sort,
-          order,
-          page: paging.page,
-          pageSize: paging.pageSize,
-        });
-      }
       const total = this.db
         .prepare(
-          `SELECT COUNT(*) AS c FROM curations c JOIN videos v ON v.id = c.entity_id WHERE c.action = ? AND c.entity_type = 'video' AND v.present = 1`,
+          `SELECT COUNT(*) AS c
+           FROM curations c
+           JOIN videos v ON v.id = c.entity_id
+           JOIN series s ON s.id = v.series_id
+           WHERE c.action = ? AND c.entity_type = 'video' AND v.present = 1 AND s.enabled = 1`,
         )
         .get(action).c;
       const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const orderBy =
+        sort === 'name'
+          ? `v.title COLLATE NOCASE ${dir('ASC')}, v.id ASC`
+          : `c.created_at ${dir('DESC')}, v.id ASC`;
       const rows = this.db
         .prepare(
           `SELECT v.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
@@ -2001,8 +2313,8 @@ export class FolioRepository {
            JOIN videos v ON v.id = c.entity_id
            JOIN series s ON s.id = v.series_id
            JOIN models m ON m.id = v.model_id
-           WHERE c.action = ? AND c.entity_type = 'video' AND v.present = 1
-           ORDER BY c.created_at ${dir('DESC')}, v.id ASC
+           WHERE c.action = ? AND c.entity_type = 'video' AND v.present = 1 AND s.enabled = 1
+           ORDER BY ${orderBy}
            LIMIT ? OFFSET ?`,
         )
         .all(action, meta.pageSize, meta.offset);
@@ -2028,13 +2340,14 @@ export class FolioRepository {
          FROM curations c
          JOIN images i ON i.id = c.entity_id
          JOIN albums a ON a.id = i.album_id
-         WHERE c.action = ? AND c.entity_type = 'image' AND a.present = 1`,
+         JOIN series s ON s.id = a.series_id
+         WHERE c.action = ? AND c.entity_type = 'image' AND a.present = 1 AND s.enabled = 1`,
       )
       .get(action).c;
     const meta = pageMeta(Number(total), paging.page, paging.pageSize);
     const orderBy =
       sort === 'name'
-        ? `i.filename COLLATE NOCASE ${dir('ASC')}`
+        ? `i.filename COLLATE NOCASE ${dir('ASC')}, i.id ASC`
         : `c.created_at ${dir('DESC')}, i.id ASC`;
     const rows = this.db
       .prepare(
@@ -2049,7 +2362,7 @@ export class FolioRepository {
          JOIN albums a ON a.id = i.album_id
          JOIN series s ON s.id = a.series_id
          JOIN models m ON m.id = a.model_id
-         WHERE c.action = ? AND c.entity_type = 'image' AND a.present = 1
+         WHERE c.action = ? AND c.entity_type = 'image' AND a.present = 1 AND s.enabled = 1
          ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`,
       )
@@ -2074,20 +2387,27 @@ export class FolioRepository {
   search(
     q,
     {
-      types = ENTITY_TYPES,
+      types = null,
       limit = 6,
       page = 1,
       pageSize = DEFAULT_PAGE_SIZE,
       mode = 'palette',
     } = {},
   ) {
+    let activeTypes = [...ENTITY_TYPES];
+    if (types !== null && types !== undefined) {
+      const requested = Array.isArray(types) ? types : [types];
+      for (const t of requested) {
+        if (!ENTITY_TYPES.includes(t)) {
+          throw Object.assign(new Error(`Invalid search entity type: ${t}`), {
+            status: 400,
+          });
+        }
+      }
+      if (requested.length) activeTypes = [...new Set(requested)];
+    }
+
     const clean = String(q || '').trim();
-    const wanted = new Set(
-      (Array.isArray(types) ? types : [types]).filter((t) =>
-        ENTITY_TYPES.includes(t),
-      ),
-    );
-    const activeTypes = wanted.size ? [...wanted] : [...ENTITY_TYPES];
     const emptyCounts = {
       series: 0,
       model: 0,
@@ -2114,39 +2434,51 @@ export class FolioRepository {
       const cond = tokenWhere(['id', 'name'], tokens, p);
       const rows = this.db
         .prepare(
-          `SELECT * FROM series WHERE enabled = 1 AND ${cond} ORDER BY sort_order, name COLLATE NOCASE`,
+          `SELECT * FROM series WHERE enabled = 1 AND ${cond} ORDER BY sort_order, name COLLATE NOCASE, id ASC`,
         )
         .all(...p);
       return rows.map((r) => this.#hydrateSeries(r));
     })();
 
-    const maxPerGroup =
+    const paging =
       mode === 'palette'
-        ? Math.min(20, Math.max(1, Math.trunc(Number(limit) || 6)))
-        : pageSize;
-    const targetPage = mode === 'palette' ? 1 : page;
+        ? {
+            page: 1,
+            pageSize: Math.min(20, Math.max(1, Math.trunc(Number(limit) || 6))),
+          }
+        : clampPage(page, pageSize);
+
+    const seriesMeta = pageMeta(
+      seriesMatches.length,
+      paging.page,
+      paging.pageSize,
+    );
+    const pagedSeries = seriesMatches.slice(
+      seriesMeta.offset,
+      seriesMeta.offset + seriesMeta.pageSize,
+    );
 
     const modelRes = this.listModels({
       q: clean,
       includeFree: true,
-      page: activeTypes.includes('model') ? targetPage : 1,
-      pageSize: activeTypes.includes('model') ? maxPerGroup : 1,
+      page: activeTypes.includes('model') ? paging.page : 1,
+      pageSize: activeTypes.includes('model') ? paging.pageSize : 1,
     });
     const albumRes = this.listAlbums({
       q: clean,
       includeFree: true,
-      page: activeTypes.includes('album') ? targetPage : 1,
-      pageSize: activeTypes.includes('album') ? maxPerGroup : 1,
+      page: activeTypes.includes('album') ? paging.page : 1,
+      pageSize: activeTypes.includes('album') ? paging.pageSize : 1,
     });
     const videoRes = this.listVideos({
       q: clean,
-      page: activeTypes.includes('video') ? targetPage : 1,
-      pageSize: activeTypes.includes('video') ? maxPerGroup : 1,
+      page: activeTypes.includes('video') ? paging.page : 1,
+      pageSize: activeTypes.includes('video') ? paging.pageSize : 1,
     });
     const imageRes = this.listImages({
       q: clean,
-      page: activeTypes.includes('image') ? targetPage : 1,
-      pageSize: activeTypes.includes('image') ? maxPerGroup : 1,
+      page: activeTypes.includes('image') ? paging.page : 1,
+      pageSize: activeTypes.includes('image') ? paging.pageSize : 1,
     });
 
     const counts = {
@@ -2163,14 +2495,6 @@ export class FolioRepository {
         imageRes.total,
     };
 
-    const pagedSeries =
-      mode === 'palette'
-        ? seriesMatches.slice(0, maxPerGroup)
-        : seriesMatches.slice(
-            (targetPage - 1) * maxPerGroup,
-            targetPage * maxPerGroup,
-          );
-
     return {
       query: clean,
       counts,
@@ -2183,7 +2507,7 @@ export class FolioRepository {
         ? {
             pagination:
               activeTypes[0] === 'series'
-                ? pageMeta(seriesMatches.length, targetPage, maxPerGroup)
+                ? seriesMeta
                 : activeTypes[0] === 'model'
                   ? pageMeta(modelRes.total, modelRes.page, modelRes.pageSize)
                   : activeTypes[0] === 'album'
@@ -2245,61 +2569,58 @@ export class FolioRepository {
   }
 
   doctor({ pruneOrphans = false } = {}) {
-    const missingSources = this.db
-      .prepare(
-        `SELECT s.id AS series_id, s.name AS series_name, ss.dir, ss.kind, ss.group_name
-         FROM series_sources ss
-         JOIN series s ON s.id = ss.series_id
-         WHERE s.enabled = 1 AND ss.found = 0`,
-      )
-      .all()
-      .map((r) => ({ ...r }));
+    let report;
+    this.transaction(() => {
+      const missingSources = this.db
+        .prepare(
+          `SELECT s.id AS series_id, s.name AS series_name, ss.dir, ss.kind, ss.group_name
+           FROM series_sources ss
+           JOIN series s ON s.id = ss.series_id
+           WHERE s.enabled = 1 AND ss.found = 0`,
+        )
+        .all()
+        .map((r) => ({ ...r }));
 
-    const orphanCurations = this.db
-      .prepare(
-        `SELECT c.entity_type, c.entity_id, c.action
-         FROM curations c
-         WHERE (c.entity_type = 'series' AND NOT EXISTS (SELECT 1 FROM series s WHERE s.id = c.entity_id))
-            OR (c.entity_type = 'model' AND NOT EXISTS (SELECT 1 FROM models m WHERE m.id = c.entity_id))
-            OR (c.entity_type = 'album' AND NOT EXISTS (SELECT 1 FROM albums a WHERE a.id = c.entity_id AND a.present = 1))
-            OR (c.entity_type = 'video' AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.id = c.entity_id AND v.present = 1))
-            OR (c.entity_type = 'image' AND NOT EXISTS (SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id WHERE i.id = c.entity_id AND a.present = 1))`,
-      )
-      .all()
-      .map((r) => ({
-        entityType: r.entity_type,
-        entityId: r.entity_id,
-        action: r.action,
-      }));
+      const orphanCurations = this.db
+        .prepare(
+          `SELECT entity_type, entity_id, action
+           FROM curations
+           WHERE ${ORPHAN_CURATION_PREDICATE}`,
+        )
+        .all()
+        .map((r) => ({
+          entityType: r.entity_type,
+          entityId: r.entity_id,
+          action: r.action,
+        }));
 
-    const uncachedDimensions = this.db
-      .prepare(
-        `SELECT COUNT(*) AS c
-         FROM images i JOIN albums a ON a.id = i.album_id
-         WHERE a.present = 1 AND (i.width IS NULL OR i.height IS NULL)`,
-      )
-      .get().c;
+      const uncachedDimensions = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM images i JOIN albums a ON a.id = i.album_id
+           WHERE a.present = 1 AND (i.width IS NULL OR i.height IS NULL)`,
+        )
+        .get().c;
 
-    let pruned = 0;
-    if (pruneOrphans && orphanCurations.length) {
-      const del = this.db.prepare(
-        'DELETE FROM curations WHERE entity_type = ? AND entity_id = ? AND action = ?',
-      );
-      this.transaction(() => {
-        for (const o of orphanCurations) {
-          pruned += Number(del.run(o.entityType, o.entityId, o.action).changes);
-        }
-      });
-    }
+      let pruned = 0;
+      if (pruneOrphans) {
+        pruned = Number(
+          this.db
+            .prepare(`DELETE FROM curations WHERE ${ORPHAN_CURATION_PREDICATE}`)
+            .run().changes,
+        );
+      }
 
-    return {
-      ok: missingSources.length === 0 && orphanCurations.length === 0,
-      missingSources,
-      orphanCurations,
-      prunedOrphans: pruned,
-      uncachedDimensions: Number(uncachedDimensions),
-      lastScan: this.lastScanRun(),
-    };
+      report = {
+        ok: missingSources.length === 0 && orphanCurations.length === 0,
+        missingSources,
+        orphanCurations,
+        prunedOrphans: pruned,
+        uncachedDimensions: Number(uncachedDimensions),
+        lastScan: this.lastScanRun(),
+      };
+    });
+    return report;
   }
 }
 

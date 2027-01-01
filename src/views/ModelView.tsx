@@ -40,6 +40,7 @@ export function ModelView({
   client,
   modelId,
   initialSeries,
+  scanRevision,
   onChangeSeriesScope,
   onOpenAlbum,
   onOpenVideo,
@@ -50,6 +51,7 @@ export function ModelView({
   client: Client;
   modelId: string;
   initialSeries?: string;
+  scanRevision: number;
   onChangeSeriesScope: (seriesId?: string) => void;
   onOpenAlbum: (v: AlbumSummary) => void;
   onOpenVideo: (v: Video) => void;
@@ -90,6 +92,7 @@ export function ModelView({
         sort: parsedAlbumSort.sort,
         order: parsedAlbumSort.order,
         videoSort: parsedVideoSort.sort,
+        videoOrder: parsedVideoSort.order,
         page: albumPage,
         videoPage,
         pageSize: PAGE_SIZE,
@@ -118,6 +121,7 @@ export function ModelView({
     videoSort,
     albumPage,
     videoPage,
+    scanRevision,
     onModelLoaded,
     onError,
   ]);

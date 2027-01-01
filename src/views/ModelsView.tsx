@@ -20,12 +20,14 @@ import { Choice, GalleryCard, Loading, PageBar } from '../components/ui';
 export function ModelsView({
   client,
   archive,
+  scanRevision,
   onOpenModel,
   onError,
   onScrollTop,
 }: {
   client: Client;
   archive: SeriesPayload;
+  scanRevision: number;
   onOpenModel: (m: Model) => void;
   onError: (e: unknown) => void;
   onScrollTop: () => void;
@@ -85,7 +87,7 @@ export function ModelsView({
     letter,
     sort,
     page,
-    archive.stats.lastScan?.finishedAt,
+    scanRevision,
     onError,
   ]);
 

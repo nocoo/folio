@@ -8,12 +8,12 @@ node bin/folio.mjs <command> [subcommand] [args...] [options]
 
 ## Global Options
 
-| Flag                  | Default                                  | Description                                       |
-| :-------------------- | :--------------------------------------- | :------------------------------------------------ |
-| `--data-dir <path>`   | `$DATA_DIR` or `./data`                  | Directory holding `folio.db`                      |
-| `--media-root <path>` | `$MEDIA_ROOT` or DB `settings.mediaRoot` | Override media root for scanning and `--abs-path` |
-| `--json`              | `false`                                  | Emit compact single-line JSON to stdout           |
-| `-h`, `--help`        | —                                        | Print usage summary                               |
+| Flag                  | Default                                  | Description                                                                                             |
+| :-------------------- | :--------------------------------------- | :------------------------------------------------------------------------------------------------------ |
+| `--data-dir <path>`   | `$DATA_DIR` or `./data`                  | Directory holding `folio.db`                                                                            |
+| `--media-root <path>` | `$MEDIA_ROOT` or DB `settings.mediaRoot` | Command-scoped media root override for `status`, `scan`, and `--abs-path` (never mutates DB `settings`) |
+| `--json`              | `false`                                  | Emit compact single-line JSON to stdout                                                                 |
+| `-h`, `--help`        | —                                        | Print usage summary                                                                                     |
 
 ## Exit Codes
 

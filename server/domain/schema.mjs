@@ -10,6 +10,8 @@ export const ENTITY_TYPES = Object.freeze([
 
 export const CURATION_ACTIONS = Object.freeze(['like', 'mark']);
 
+export const VALID_ADAPTERS = Object.freeze(['studio', 'generic']);
+
 const integer = (value) => Number.isInteger(value) && value >= 0;
 const text = (value) => typeof value === 'string';
 const list = (value) => Array.isArray(value);
@@ -20,17 +22,38 @@ function requireValue(condition, field) {
   if (!condition) throw new TypeError(`Invalid archive ${field}`);
 }
 
+function validateRegex(pattern, field) {
+  if (pattern === undefined || pattern === null || pattern === '') return;
+  requireValue(text(pattern), field);
+  try {
+    new RegExp(pattern, 'iu');
+  } catch {
+    throw new TypeError(`Invalid archive ${field}`);
+  }
+}
+
 export function SeriesConfig(value) {
   requireValue(
-    object(value) && text(value.id) && text(value.name) && list(value.sources),
+    object(value) &&
+      text(value.id) &&
+      value.id.trim().length > 0 &&
+      text(value.name) &&
+      value.name.trim().length > 0 &&
+      list(value.sources),
     'series',
   );
+  const adapter = value.adapter ?? 'generic';
+  requireValue(VALID_ADAPTERS.includes(adapter), 'adapter');
+  validateRegex(value.photoPattern, 'photoPattern');
+  validateRegex(value.videoPattern, 'videoPattern');
   for (const source of value.sources) {
     requireValue(
       object(source) &&
         text(source.dir) &&
+        source.dir.trim().length > 0 &&
         ['photo', 'free', 'video'].includes(source.kind) &&
-        text(source.group),
+        text(source.group) &&
+        source.group.trim().length > 0,
       'source',
     );
   }

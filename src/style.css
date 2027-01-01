@@ -1558,9 +1558,13 @@ textarea {
 }
 
 @media (hover: none) {
-  .photo-curation-overlay:not(.pinned) {
+  .masonry-tile .photo-curation-overlay:not(.pinned) {
     opacity: 0;
     pointer-events: none;
+  }
+  .curated-photo-card .photo-curation-overlay {
+    opacity: 0.92;
+    pointer-events: auto;
   }
 }
 
