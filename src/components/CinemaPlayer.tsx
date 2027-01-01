@@ -41,6 +41,7 @@ import type { Client } from '../api/client';
 import type {
   CinemaItem,
   PlaybackSessionResponse,
+  TimelineAsset,
   Video,
   WatchProgress,
 } from '../api/types';
@@ -69,6 +70,7 @@ import {
   resolveSeekStrategy,
   splitBilingualLines,
   studioVideoToStageSource,
+  timelineAssetToStageSource,
 } from '../viewmodels';
 import { useCurationItem } from './curation-context';
 import {
@@ -89,7 +91,8 @@ import {
 
 export type PlaybackSource =
   | { kind: 'cinema'; item: CinemaItem; playlist?: CinemaItem[] }
-  | { kind: 'video'; video: Video; playlist?: Video[] };
+  | { kind: 'video'; video: Video; playlist?: Video[] }
+  | { kind: 'timeline'; asset: TimelineAsset; playlist?: TimelineAsset[] };
 
 type HlsInstance = {
   loadSource(url: string): void;
@@ -136,6 +139,7 @@ export function CinemaPlayer({
   source,
   onSelectCinemaItem,
   onSelectVideo,
+  onSelectTimelineAsset,
   onProgressChange,
   onClose,
 }: {
@@ -143,6 +147,7 @@ export function CinemaPlayer({
   source: PlaybackSource;
   onSelectCinemaItem?: (next: CinemaItem) => void;
   onSelectVideo?: (next: Video) => void;
+  onSelectTimelineAsset?: (next: TimelineAsset) => void;
   onProgressChange?: (itemId: string, progress: WatchProgress) => void;
   onClose: () => void;
 }) {
@@ -150,7 +155,9 @@ export function CinemaPlayer({
     () =>
       source.kind === 'cinema'
         ? cinemaItemToStageSource(source.item)
-        : studioVideoToStageSource(source.video),
+        : source.kind === 'timeline'
+          ? timelineAssetToStageSource(source.asset)
+          : studioVideoToStageSource(source.video),
     [source],
   );
 
@@ -158,6 +165,10 @@ export function CinemaPlayer({
     if (source.kind === 'cinema') {
       const list = source.playlist?.length ? source.playlist : [source.item];
       return list.map(cinemaItemToStageSource);
+    }
+    if (source.kind === 'timeline') {
+      const list = source.playlist?.length ? source.playlist : [source.asset];
+      return list.map(timelineAssetToStageSource);
     }
     const list = source.playlist?.length ? source.playlist : [source.video];
     return list.map(studioVideoToStageSource);
@@ -277,17 +288,21 @@ export function CinemaPlayer({
       if (source.kind === 'cinema' && onSelectCinemaItem) {
         const match = source.playlist?.find((p) => p.id === entry.id);
         if (match) onSelectCinemaItem(match);
+      } else if (source.kind === 'timeline' && onSelectTimelineAsset) {
+        const match = source.playlist?.find((p) => p.id === entry.id);
+        if (match) onSelectTimelineAsset(match);
       } else if (source.kind === 'video' && onSelectVideo) {
         const match = source.playlist?.find((p) => p.id === entry.id);
         if (match) onSelectVideo(match);
       }
     },
-    [source, onSelectCinemaItem, onSelectVideo],
+    [source, onSelectCinemaItem, onSelectTimelineAsset, onSelectVideo],
   );
 
   const canSwitchPlaylist =
     playlistEntries.length > 1 &&
     ((source.kind === 'cinema' && Boolean(onSelectCinemaItem)) ||
+      (source.kind === 'timeline' && Boolean(onSelectTimelineAsset)) ||
       (source.kind === 'video' && Boolean(onSelectVideo)));
 
   const pushNotice = useCallback(
@@ -504,7 +519,9 @@ export function CinemaPlayer({
     }) =>
       currentEntry.kind === 'cinema'
         ? client.startPlayback(currentEntry.id, options)
-        : client.startVideoPlayback(currentEntry.id, options),
+        : currentEntry.kind === 'timeline'
+          ? client.startTimelinePlayback(currentEntry.id, options)
+          : client.startVideoPlayback(currentEntry.id, options),
     [client, currentEntry.id, currentEntry.kind],
   );
 

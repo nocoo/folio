@@ -11,6 +11,8 @@ export const CURATION_TABS: readonly { value: EntityType; label: string }[] = [
   { value: 'series', label: 'Series' },
   { value: 'model', label: 'Models' },
   { value: 'title', label: 'Cinema' },
+  { value: 'timeline_event', label: 'Events' },
+  { value: 'timeline_asset', label: 'Timeline' },
   { value: 'album', label: 'Albums' },
   { value: 'video', label: 'Films' },
   { value: 'image', label: 'Photos' },
@@ -25,6 +27,8 @@ export function emptyCurationCounts(): CurationCounts {
     image: 0,
     title: 0,
     media_item: 0,
+    timeline_event: 0,
+    timeline_asset: 0,
     total: 0,
   };
 }

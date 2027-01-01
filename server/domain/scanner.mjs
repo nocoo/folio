@@ -8,9 +8,25 @@ import {
   mediaItemIdFor,
   seasonIdFor,
   subtitleIdFor,
+  timelineAssetIdFor,
+  timelineEventIdFor,
   titleIdFor,
   videoIdFor,
 } from './db.mjs';
+import {
+  TIMELINE_IGNORED_SUBDIRS,
+  TIMELINE_RAW_SUBDIRS,
+  TIMELINE_SHALLOW_VIDEO_SUBDIRS,
+  fileStem,
+  isIgnoredEntry,
+  isTimelinePhoto,
+  isTimelineRaw,
+  isTimelineSidecar,
+  isTimelineVideo,
+  isYearDirName,
+  pairTimelineEventFiles,
+  parseTimelineEventName,
+} from './timeline.mjs';
 import {
   classifyLocalArtwork,
   matchSubtitleToItem,
@@ -1209,6 +1225,461 @@ async function scanCinemaSeriesDisk({ adapter, baseReal }) {
   };
 }
 
+async function scanTimelineSeriesDisk({
+  adapter,
+  baseReal,
+  repo,
+  readDimensions,
+  readExifMeta = null,
+}) {
+  const sourceStatus = [];
+  const readableSources = [];
+  const events = [];
+  const readErrors = [];
+  const failedEventDirs = new Set();
+
+  const timelineSources = adapter.sources.filter(
+    (s) => s.kind === 'timeline_year',
+  );
+  const activeSources = timelineSources.length
+    ? timelineSources
+    : [{ dir: '.', kind: 'timeline_year', group: 'Timeline' }];
+
+  const assetCache = !repo.closed
+    ? repo.getTimelineAssetCache(adapter.id)
+    : new Map();
+
+  const enrichFileEntry = async (
+    entry,
+    { allowExifSample = false, exifSamplesRef },
+  ) => {
+    const cached = assetCache.get(entry.relPath);
+    if (
+      cached &&
+      cached.sizeBytes === entry.sizeBytes &&
+      cached.mtimeMs === entry.mtimeMs
+    ) {
+      entry.width = cached.width;
+      entry.height = cached.height;
+      entry.capturedAt = cached.capturedAt;
+      return entry;
+    }
+    const isVisual =
+      isTimelinePhoto(entry.filename) || isTimelineRaw(entry.filename);
+    if (!isVisual) return entry;
+
+    if (readDimensions) {
+      try {
+        const dims = await readDimensions(entry.realPath);
+        if (dims) {
+          entry.width = dims[0];
+          entry.height = dims[1];
+        }
+      } catch {
+        // Ignore corrupt image header during scan.
+      }
+      if (readExifMeta) {
+        try {
+          const exif = readExifMeta(entry.realPath);
+          if (exif?.capturedAt) entry.capturedAt = exif.capturedAt;
+        } catch {
+          // Ignore EXIF read failures.
+        }
+      }
+    } else if (readExifMeta && allowExifSample && exifSamplesRef.count < 16) {
+      exifSamplesRef.count++;
+      try {
+        const exif = readExifMeta(entry.realPath);
+        if (exif?.capturedAt) entry.capturedAt = exif.capturedAt;
+      } catch {
+        // Ignore EXIF read failures.
+      }
+    }
+    return entry;
+  };
+
+  for (const source of activeSources) {
+    const located = await resolveSourceDetailed(baseReal, source);
+    if (located.status !== 'found') {
+      if (located.status === 'io') {
+        readErrors.push({
+          seriesId: adapter.id,
+          sourceDir: source.dir,
+          relPath: source.dir,
+          code: located.error?.code || 'IO_ERROR',
+          message: located.error?.message || 'Unable to read timeline source',
+        });
+      }
+      sourceStatus.push({ dir: source.dir, found: false });
+      continue;
+    }
+    sourceStatus.push({ dir: source.dir, found: true });
+
+    let topEntries;
+    try {
+      topEntries = await fs.readdir(located.path, { withFileTypes: true });
+    } catch (error) {
+      readErrors.push({
+        seriesId: adapter.id,
+        sourceDir: source.dir,
+        relPath: located.name || source.dir,
+        code: error?.code || 'IO_ERROR',
+        message: error?.message || 'Unable to list timeline root',
+      });
+      continue;
+    }
+
+    readableSources.push({
+      dir: source.dir,
+      locatedName: located.name,
+      kind: source.kind,
+    });
+
+    // Strictly scan only 4-digit year directories (e.g. 2003..2024).
+    const yearEntries = topEntries
+      .filter(
+        (e) => (e.isDirectory() || e.isSymbolicLink()) && isYearDirName(e.name),
+      )
+      .sort((a, b) => Number(b.name) - Number(a.name));
+
+    for (const yearEntry of yearEntries) {
+      const year = Number(yearEntry.name);
+      const yearRel = joinRel(located.name, yearEntry.name);
+      const yearCheck = await containedDirDetailed(
+        baseReal,
+        path.join(located.path, yearEntry.name),
+      );
+      if (!yearCheck.ok) {
+        if (yearCheck.reason === 'io') {
+          failedEventDirs.add(yearRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: yearRel,
+            code: yearCheck.error?.code || 'IO_ERROR',
+            message: yearCheck.error?.message || 'Unable to inspect year dir',
+          });
+        }
+        continue;
+      }
+
+      let yearChildren;
+      try {
+        yearChildren = await fs.readdir(yearCheck.path, {
+          withFileTypes: true,
+        });
+      } catch (error) {
+        failedEventDirs.add(yearRel);
+        readErrors.push({
+          seriesId: adapter.id,
+          sourceDir: source.dir,
+          relPath: yearRel,
+          code: error?.code || 'IO_ERROR',
+          message: error?.message || 'Unable to read year directory',
+        });
+        continue;
+      }
+
+      const looseYearTopFiles = [];
+      const eventFolders = [];
+      for (const child of yearChildren) {
+        if (isIgnoredEntry(child.name)) continue;
+        const lower = child.name.toLowerCase();
+        if (child.isDirectory() || child.isSymbolicLink()) {
+          if (TIMELINE_IGNORED_SUBDIRS.has(lower)) continue;
+          eventFolders.push(child);
+        } else if (child.isFile()) {
+          if (
+            isTimelinePhoto(child.name) ||
+            isTimelineVideo(child.name) ||
+            isTimelineRaw(child.name) ||
+            isTimelineSidecar(child.name)
+          ) {
+            const stat = await containedFileStatDetailed(
+              baseReal,
+              path.join(yearCheck.path, child.name),
+            );
+            if (stat.ok) {
+              looseYearTopFiles.push({
+                filename: child.name,
+                relPath: `${yearRel}/${child.name}`,
+                realPath: stat.realPath,
+                sizeBytes: stat.sizeBytes,
+                mtimeMs: stat.mtimeMs,
+              });
+            }
+          }
+        }
+      }
+
+      eventFolders.sort((a, b) => naturalSort(a.name, b.name));
+
+      const buildEventRecord = async ({
+        eventRel,
+        folderName,
+        parsedEvent,
+        topFiles,
+        rawFiles,
+        extraVideoFiles,
+      }) => {
+        const exifSamplesRef = { count: 0 };
+        const allowExifSample = !parsedEvent.hasDatePrefix;
+        const topPhotoStems = new Set(
+          topFiles
+            .filter((f) => isTimelinePhoto(f.filename))
+            .map((f) => fileStem(f.filename)),
+        );
+        for (const f of topFiles) {
+          await enrichFileEntry(f, { allowExifSample, exifSamplesRef });
+        }
+        for (const f of rawFiles) {
+          if (!topPhotoStems.has(fileStem(f.filename))) {
+            await enrichFileEntry(f, { allowExifSample, exifSamplesRef });
+          }
+        }
+
+        const paired = pairTimelineEventFiles({
+          topFiles,
+          rawFiles,
+          extraVideoFiles,
+          eventDate: parsedEvent.eventDate,
+          year,
+        });
+        if (!paired.assets.length) return;
+
+        const eventId = timelineEventIdFor(adapter.id, eventRel);
+        const assets = paired.assets.map((a) => ({
+          ...a,
+          id: timelineAssetIdFor(adapter.id, a.relPath),
+          seriesId: adapter.id,
+          eventId,
+          year,
+        }));
+        const coverAssetId = paired.coverAsset
+          ? timelineAssetIdFor(adapter.id, paired.coverAsset.relPath)
+          : null;
+
+        events.push({
+          id: eventId,
+          seriesId: adapter.id,
+          sourceDir: source.dir,
+          year,
+          eventDate: parsedEvent.eventDate,
+          effectiveDate: paired.effectiveDate,
+          folderName,
+          title: parsedEvent.title,
+          sortKey: `${paired.effectiveDate} ${pinyinSortKey(parsedEvent.title)}`,
+          relDir: eventRel,
+          coverAssetId,
+          photoCount: paired.photoCount,
+          liveCount: paired.liveCount,
+          videoCount: paired.videoCount,
+          rawCount: paired.rawCount,
+          rawOnlyCount: paired.rawOnlyCount,
+          assetCount: paired.assetCount,
+          sizeBytes: paired.sizeBytes,
+          latestMtimeMs: paired.latestMtimeMs,
+          assets,
+        });
+      };
+
+      if (looseYearTopFiles.length > 0) {
+        const parsedLoose = parseTimelineEventName(year, String(year));
+        await buildEventRecord({
+          eventRel: yearRel,
+          folderName: String(year),
+          parsedEvent: parsedLoose,
+          topFiles: looseYearTopFiles,
+          rawFiles: [],
+          extraVideoFiles: [],
+        });
+      }
+
+      for (const folder of eventFolders) {
+        const eventRel = `${yearRel}/${folder.name}`;
+        const eventCheck = await containedDirDetailed(
+          baseReal,
+          path.join(yearCheck.path, folder.name),
+        );
+        if (!eventCheck.ok) {
+          if (eventCheck.reason === 'io') {
+            failedEventDirs.add(eventRel);
+            readErrors.push({
+              seriesId: adapter.id,
+              sourceDir: source.dir,
+              relPath: eventRel,
+              code: eventCheck.error?.code || 'IO_ERROR',
+              message:
+                eventCheck.error?.message || 'Unable to inspect event folder',
+            });
+          }
+          continue;
+        }
+
+        let entries;
+        try {
+          entries = await fs.readdir(eventCheck.path, { withFileTypes: true });
+        } catch (error) {
+          failedEventDirs.add(eventRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: eventRel,
+            code: error?.code || 'IO_ERROR',
+            message: error?.message || 'Unable to read event folder',
+          });
+          continue;
+        }
+
+        const topFiles = [];
+        const rawFiles = [];
+        const extraVideoFiles = [];
+        let eventIoError = false;
+
+        for (const entry of entries) {
+          if (isIgnoredEntry(entry.name)) continue;
+          const abs = path.join(eventCheck.path, entry.name);
+          const lower = entry.name.toLowerCase();
+
+          if (entry.isDirectory() || entry.isSymbolicLink()) {
+            if (TIMELINE_IGNORED_SUBDIRS.has(lower)) continue;
+            if (TIMELINE_RAW_SUBDIRS.has(lower)) {
+              const rawDirCheck = await containedDirDetailed(baseReal, abs);
+              if (!rawDirCheck.ok) {
+                if (rawDirCheck.reason === 'io') eventIoError = true;
+                continue;
+              }
+              try {
+                const rawEntries = await fs.readdir(rawDirCheck.path, {
+                  withFileTypes: true,
+                });
+                for (const re of rawEntries) {
+                  if (isIgnoredEntry(re.name)) continue;
+                  if (!isTimelineRaw(re.name) && !isTimelineSidecar(re.name))
+                    continue;
+                  const st = await containedFileStatDetailed(
+                    baseReal,
+                    path.join(rawDirCheck.path, re.name),
+                  );
+                  if (st.ok) {
+                    rawFiles.push({
+                      filename: re.name,
+                      relPath: `${eventRel}/${entry.name}/${re.name}`,
+                      realPath: st.realPath,
+                      sizeBytes: st.sizeBytes,
+                      mtimeMs: st.mtimeMs,
+                    });
+                  } else if (st.reason === 'io') {
+                    eventIoError = true;
+                  }
+                }
+              } catch {
+                eventIoError = true;
+              }
+              continue;
+            }
+            if (TIMELINE_SHALLOW_VIDEO_SUBDIRS.has(lower)) {
+              const vidDirCheck = await containedDirDetailed(baseReal, abs);
+              if (!vidDirCheck.ok) {
+                if (vidDirCheck.reason === 'io') eventIoError = true;
+                continue;
+              }
+              try {
+                const vidEntries = await fs.readdir(vidDirCheck.path, {
+                  withFileTypes: true,
+                });
+                for (const ve of vidEntries) {
+                  if (isIgnoredEntry(ve.name) || !isTimelineVideo(ve.name))
+                    continue;
+                  const st = await containedFileStatDetailed(
+                    baseReal,
+                    path.join(vidDirCheck.path, ve.name),
+                  );
+                  if (st.ok) {
+                    extraVideoFiles.push({
+                      filename: ve.name,
+                      relPath: `${eventRel}/${entry.name}/${ve.name}`,
+                      realPath: st.realPath,
+                      sizeBytes: st.sizeBytes,
+                      mtimeMs: st.mtimeMs,
+                    });
+                  } else if (st.reason === 'io') {
+                    eventIoError = true;
+                  }
+                }
+              } catch {
+                eventIoError = true;
+              }
+            }
+            continue;
+          }
+
+          if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+          if (
+            !isTimelinePhoto(entry.name) &&
+            !isTimelineVideo(entry.name) &&
+            !isTimelineRaw(entry.name) &&
+            !isTimelineSidecar(entry.name)
+          ) {
+            continue;
+          }
+          const st = await containedFileStatDetailed(baseReal, abs);
+          if (!st.ok) {
+            if (st.reason === 'io') eventIoError = true;
+            continue;
+          }
+          topFiles.push({
+            filename: entry.name,
+            relPath: `${eventRel}/${entry.name}`,
+            realPath: st.realPath,
+            sizeBytes: st.sizeBytes,
+            mtimeMs: st.mtimeMs,
+          });
+        }
+
+        if (eventIoError) {
+          failedEventDirs.add(eventRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: eventRel,
+            code: 'EIO',
+            message: 'I/O error while reading timeline event directory',
+          });
+          continue;
+        }
+
+        const parsedEvent = parseTimelineEventName(year, folder.name);
+        await buildEventRecord({
+          eventRel,
+          folderName: folder.name,
+          parsedEvent,
+          topFiles,
+          rawFiles,
+          extraVideoFiles,
+        });
+      }
+    }
+  }
+
+  return {
+    isCinema: false,
+    isTimeline: true,
+    sourceStatus,
+    readableSources,
+    events,
+    titles: [],
+    albums: [],
+    videos: [],
+    unparsed: [],
+    readErrors,
+    failedAlbumPaths: new Set(),
+    failedVideoPaths: new Set(),
+    failedTitleDirs: new Set(),
+    failedEventDirs,
+  };
+}
+
 async function verifyExternalMediaRoot(rootConfig) {
   let baseReal;
   try {
@@ -1249,6 +1720,7 @@ export async function scan({
   mediaRoot,
   seriesId = null,
   readDimensions = null,
+  readExifMeta = null,
 }) {
   // Validate requested series before starting a scan run.
   const targetSeriesConfig = seriesId ? repo.getSeries(seriesId) : null;
@@ -1316,11 +1788,13 @@ export async function scan({
               adapter,
               scanned: {
                 isCinema: adapter.domain === 'cinema',
+                isTimeline: adapter.domain === 'timeline',
                 sourceStatus: adapter.sources.map((s) => ({
                   dir: s.dir,
                   found: false,
                 })),
                 readableSources: [],
+                events: [],
                 titles: [],
                 albums: [],
                 videos: [],
@@ -1337,6 +1811,7 @@ export async function scan({
                 failedAlbumPaths: new Set(),
                 failedVideoPaths: new Set(),
                 failedTitleDirs: new Set(),
+                failedEventDirs: new Set(),
               },
             });
             continue;
@@ -1353,11 +1828,13 @@ export async function scan({
               adapter,
               scanned: {
                 isCinema: adapter.domain === 'cinema',
+                isTimeline: adapter.domain === 'timeline',
                 sourceStatus: adapter.sources.map((s) => ({
                   dir: s.dir,
                   found: false,
                 })),
                 readableSources: [],
+                events: [],
                 titles: [],
                 albums: [],
                 videos: [],
@@ -1374,6 +1851,7 @@ export async function scan({
                 failedAlbumPaths: new Set(),
                 failedVideoPaths: new Set(),
                 failedTitleDirs: new Set(),
+                failedEventDirs: new Set(),
               },
             });
             continue;
@@ -1382,19 +1860,31 @@ export async function scan({
         effectiveBaseReal = verified.baseReal;
       }
 
+      const isTimeline =
+        adapter.domain === 'timeline' ||
+        adapter.sources.some((s) => s.kind === 'timeline_year');
       const isCinema =
-        adapter.domain === 'cinema' ||
-        adapter.sources.some(
-          (s) => s.kind === 'cinema_folder' || s.kind === 'cinema_tv',
-        );
-      const scanned = isCinema
-        ? await scanCinemaSeriesDisk({ adapter, baseReal: effectiveBaseReal })
-        : await scanSeriesDisk({
+        !isTimeline &&
+        (adapter.domain === 'cinema' ||
+          adapter.sources.some(
+            (s) => s.kind === 'cinema_folder' || s.kind === 'cinema_tv',
+          ));
+      const scanned = isTimeline
+        ? await scanTimelineSeriesDisk({
             adapter,
             baseReal: effectiveBaseReal,
             repo,
             readDimensions,
-          });
+            readExifMeta,
+          })
+        : isCinema
+          ? await scanCinemaSeriesDisk({ adapter, baseReal: effectiveBaseReal })
+          : await scanSeriesDisk({
+              adapter,
+              baseReal: effectiveBaseReal,
+              repo,
+              readDimensions,
+            });
       if (repo.closed) return null;
       diskSnapshots.push({ adapter, scanned });
     }
@@ -1424,6 +1914,10 @@ export async function scan({
     let removedTitles = 0;
     let totalMediaItems = 0;
     let totalSubtitles = 0;
+    let addedTimelineEvents = 0;
+    let updatedTimelineEvents = 0;
+    let removedTimelineEvents = 0;
+    let totalTimelineAssets = 0;
     const unparsed = [];
     const readErrors = [];
 
@@ -1590,11 +2084,54 @@ export async function scan({
             .all(adapter.id)
             .map((r) => [r.id, r]),
         );
+        const existingTimelineEvents = new Map(
+          repo.db
+            .prepare(
+              'SELECT id, source_dir, rel_dir, asset_count, size_bytes, latest_mtime_ms, effective_date FROM timeline_events WHERE series_id = ?',
+            )
+            .all(adapter.id)
+            .map((r) => [r.id, r]),
+        );
         perSeriesState.set(adapter.id, {
           existingAlbumMap,
           existingVideos,
           existingTitles,
+          existingTimelineEvents,
         });
+
+        if (scanned.isTimeline) {
+          const configuredTimelineDirs = new Set(
+            adapter.sources
+              .filter((s) => s.kind === 'timeline_year')
+              .map((s) => s.dir.toLocaleLowerCase('en-US')),
+          );
+          if (!configuredTimelineDirs.size) configuredTimelineDirs.add('.');
+          const readableTimelineDirs = new Set(
+            scanned.readableSources.map((s) =>
+              s.dir.toLocaleLowerCase('en-US'),
+            ),
+          );
+          const scannedEventIds = new Set(
+            (scanned.events || []).map((e) => e.id),
+          );
+          const delTlEvent = repo.db.prepare(
+            'DELETE FROM timeline_events WHERE id = ?',
+          );
+          for (const [id, row] of existingTimelineEvents) {
+            if (scannedEventIds.has(id)) continue;
+            const owner = (row.source_dir || '.').toLocaleLowerCase('en-US');
+            const detached = !configuredTimelineDirs.has(owner);
+            const inReadable = readableTimelineDirs.has(owner);
+            const yearDir = row.rel_dir.split('/')[0];
+            const failed =
+              scanned.failedEventDirs?.has(row.rel_dir) ||
+              scanned.failedEventDirs?.has(yearDir);
+            if (detached || (inReadable && !failed)) {
+              removedTimelineEvents += Number(delTlEvent.run(id).changes);
+            }
+          }
+          continue;
+        }
 
         if (scanned.isCinema) {
           const configuredCinemaDirs = new Set(
@@ -1834,9 +2371,169 @@ export async function scan({
         'DELETE FROM media_subtitles WHERE id = ?',
       );
 
+      const upsertTimelineEvent = repo.db.prepare(`
+        INSERT INTO timeline_events (
+          id, series_id, source_dir, year, event_date, effective_date,
+          folder_name, title, sort_key, rel_dir, cover_asset_id,
+          photo_count, live_count, video_count, raw_count, raw_only_count,
+          asset_count, size_bytes, latest_mtime_ms, present, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          source_dir = excluded.source_dir,
+          year = excluded.year,
+          event_date = excluded.event_date,
+          effective_date = excluded.effective_date,
+          folder_name = excluded.folder_name,
+          title = excluded.title,
+          sort_key = excluded.sort_key,
+          rel_dir = excluded.rel_dir,
+          cover_asset_id = excluded.cover_asset_id,
+          photo_count = excluded.photo_count,
+          live_count = excluded.live_count,
+          video_count = excluded.video_count,
+          raw_count = excluded.raw_count,
+          raw_only_count = excluded.raw_only_count,
+          asset_count = excluded.asset_count,
+          size_bytes = excluded.size_bytes,
+          latest_mtime_ms = excluded.latest_mtime_ms,
+          present = 1,
+          updated_at = excluded.updated_at
+      `);
+
+      const upsertTimelineAsset = repo.db.prepare(`
+        INSERT INTO timeline_assets (
+          id, series_id, event_id, year, idx, kind, filename, stem,
+          rel_path, ext, width, height, duration_sec, size_bytes, total_bytes,
+          mtime_ms, captured_at, live_video_rel_path, live_video_size_bytes,
+          raw_rel_path, raw_format, raw_size_bytes, xmp_rel_path,
+          present, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          event_id = excluded.event_id,
+          year = excluded.year,
+          idx = excluded.idx,
+          kind = excluded.kind,
+          filename = excluded.filename,
+          stem = excluded.stem,
+          rel_path = excluded.rel_path,
+          ext = excluded.ext,
+          width = CASE
+            WHEN excluded.width IS NOT NULL THEN excluded.width
+            WHEN timeline_assets.size_bytes = excluded.size_bytes AND timeline_assets.mtime_ms = excluded.mtime_ms THEN timeline_assets.width
+            ELSE NULL
+          END,
+          height = CASE
+            WHEN excluded.height IS NOT NULL THEN excluded.height
+            WHEN timeline_assets.size_bytes = excluded.size_bytes AND timeline_assets.mtime_ms = excluded.mtime_ms THEN timeline_assets.height
+            ELSE NULL
+          END,
+          duration_sec = COALESCE(excluded.duration_sec, timeline_assets.duration_sec),
+          size_bytes = excluded.size_bytes,
+          total_bytes = excluded.total_bytes,
+          mtime_ms = excluded.mtime_ms,
+          captured_at = excluded.captured_at,
+          live_video_rel_path = excluded.live_video_rel_path,
+          live_video_size_bytes = excluded.live_video_size_bytes,
+          raw_rel_path = excluded.raw_rel_path,
+          raw_format = excluded.raw_format,
+          raw_size_bytes = excluded.raw_size_bytes,
+          xmp_rel_path = excluded.xmp_rel_path,
+          present = 1,
+          updated_at = excluded.updated_at
+      `);
+
+      const delTimelineAsset = repo.db.prepare(
+        'DELETE FROM timeline_assets WHERE id = ?',
+      );
+
       for (const { adapter, scanned } of diskSnapshots) {
-        const { existingAlbumMap, existingVideos, existingTitles } =
-          perSeriesState.get(adapter.id);
+        const {
+          existingAlbumMap,
+          existingVideos,
+          existingTitles,
+          existingTimelineEvents,
+        } = perSeriesState.get(adapter.id);
+
+        if (scanned.isTimeline) {
+          for (const ev of scanned.events || []) {
+            const prev = existingTimelineEvents.get(ev.id);
+            if (!prev) addedTimelineEvents++;
+            else if (
+              prev.asset_count !== ev.assetCount ||
+              prev.size_bytes !== ev.sizeBytes ||
+              prev.latest_mtime_ms !== ev.latestMtimeMs ||
+              prev.effective_date !== ev.effectiveDate
+            ) {
+              updatedTimelineEvents++;
+            }
+
+            upsertTimelineEvent.run(
+              ev.id,
+              ev.seriesId,
+              ev.sourceDir,
+              ev.year,
+              ev.eventDate,
+              ev.effectiveDate,
+              ev.folderName,
+              ev.title,
+              ev.sortKey,
+              ev.relDir,
+              ev.coverAssetId,
+              ev.photoCount,
+              ev.liveCount,
+              ev.videoCount,
+              ev.rawCount,
+              ev.rawOnlyCount,
+              ev.assetCount,
+              ev.sizeBytes,
+              ev.latestMtimeMs,
+              now,
+              now,
+            );
+
+            const seenAssets = new Set();
+            for (const a of ev.assets) {
+              seenAssets.add(a.id);
+              upsertTimelineAsset.run(
+                a.id,
+                a.seriesId,
+                a.eventId,
+                a.year,
+                a.idx,
+                a.kind,
+                a.filename,
+                a.stem,
+                a.relPath,
+                a.ext,
+                a.width,
+                a.height,
+                a.durationSec,
+                a.sizeBytes,
+                a.totalBytes,
+                a.mtimeMs,
+                a.capturedAt,
+                a.liveVideoRelPath,
+                a.liveVideoSizeBytes,
+                a.rawRelPath,
+                a.rawFormat,
+                a.rawSizeBytes,
+                a.xmpRelPath,
+                now,
+                now,
+              );
+              totalTimelineAssets++;
+            }
+            for (const row of repo.db
+              .prepare('SELECT id FROM timeline_assets WHERE event_id = ?')
+              .all(ev.id)) {
+              if (!seenAssets.has(row.id)) delTimelineAsset.run(row.id);
+            }
+          }
+          repo.bumpSeriesScanGen(adapter.id);
+          continue;
+        }
 
         if (scanned.isCinema) {
           for (const t of scanned.titles) {
@@ -2121,6 +2818,10 @@ export async function scan({
       removedTitles,
       totalMediaItems,
       totalSubtitles,
+      addedTimelineEvents,
+      updatedTimelineEvents,
+      removedTimelineEvents,
+      totalTimelineAssets,
       incomplete,
       readErrorCount: readErrors.length,
       readErrors: readErrors.slice(0, 50),

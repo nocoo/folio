@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,8 +14,17 @@ import {
 import {
   ExifThumbCache,
   ensureExifOrientation,
+  isRawPath,
+  parseExifMeta,
   parseExifThumb,
+  readExifMetaSync,
+  readRawPreviewSync,
 } from '../../server/http/exif.mjs';
+import {
+  parseImageDimensions,
+  readImageDimensions,
+} from '../../server/http/dimensions.mjs';
+import { resolveMediaBinaries } from '../../server/http/playback.mjs';
 
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-media-'));
@@ -472,5 +482,211 @@ test('3-tier EXIF fast path, orientation injection, priority queue, abort cancel
     }
   } finally {
     await fs.rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test('EXIF metadata, orientation-aware dimensions, and CR3/TIFF RAW embedded preview extraction work', async () => {
+  const makeMinimalJpeg = (
+    width = 320,
+    height = 200,
+    { exifOrientation = 1, dateTimeOriginal = null } = {},
+  ) => {
+    const chunks = [Buffer.from([0xff, 0xd8])];
+    if (exifOrientation !== 1 || dateTimeOriginal) {
+      const entries = [];
+      if (exifOrientation !== 1) {
+        entries.push({ tag: 0x0112, type: 3, count: 1, val: exifOrientation });
+      }
+      const ifd0Count = entries.length + (dateTimeOriginal ? 1 : 0);
+      const ifd0Size = 2 + ifd0Count * 12 + 4;
+      const exifIfdOff = 8 + ifd0Size;
+      const dateStr = dateTimeOriginal ? `${dateTimeOriginal}\0` : '';
+      const dateOff = exifIfdOff + 2 + 12 + 4;
+      const tiffLen = dateTimeOriginal
+        ? dateOff + dateStr.length
+        : 8 + ifd0Size;
+      const tiff = Buffer.alloc(tiffLen);
+      tiff.write('II', 0, 'ascii');
+      tiff.writeUInt16LE(42, 2);
+      tiff.writeUInt32LE(8, 4);
+      tiff.writeUInt16LE(ifd0Count, 8);
+      let pos = 10;
+      for (const e of entries) {
+        tiff.writeUInt16LE(e.tag, pos);
+        tiff.writeUInt16LE(e.type, pos + 2);
+        tiff.writeUInt32LE(e.count, pos + 4);
+        tiff.writeUInt16LE(e.val, pos + 8);
+        pos += 12;
+      }
+      if (dateTimeOriginal) {
+        tiff.writeUInt16LE(0x8769, pos);
+        tiff.writeUInt16LE(4, pos + 2);
+        tiff.writeUInt32LE(1, pos + 4);
+        tiff.writeUInt32LE(exifIfdOff, pos + 8);
+        tiff.writeUInt16LE(1, exifIfdOff);
+        tiff.writeUInt16LE(0x9003, exifIfdOff + 2);
+        tiff.writeUInt16LE(2, exifIfdOff + 4);
+        tiff.writeUInt32LE(dateStr.length, exifIfdOff + 6);
+        tiff.writeUInt32LE(dateOff, exifIfdOff + 10);
+        tiff.write(dateStr, dateOff, 'ascii');
+      }
+      const app1Payload = Buffer.concat([
+        Buffer.from('Exif\0\0', 'ascii'),
+        tiff,
+      ]);
+      const app1Hdr = Buffer.alloc(4);
+      app1Hdr[0] = 0xff;
+      app1Hdr[1] = 0xe1;
+      app1Hdr.writeUInt16BE(app1Payload.length + 2, 2);
+      chunks.push(app1Hdr, app1Payload);
+    }
+    const sof = Buffer.alloc(19);
+    sof[0] = 0xff;
+    sof[1] = 0xc0;
+    sof.writeUInt16BE(17, 2);
+    sof[4] = 8;
+    sof.writeUInt16BE(height, 5);
+    sof.writeUInt16BE(width, 7);
+    sof[9] = 3;
+    chunks.push(sof);
+    const padBody = Buffer.alloc(1200, 0x41);
+    const comHdr = Buffer.alloc(4);
+    comHdr[0] = 0xff;
+    comHdr[1] = 0xfe;
+    comHdr.writeUInt16BE(padBody.length + 2, 2);
+    chunks.push(comHdr, padBody, Buffer.from([0xff, 0xd9]));
+    return Buffer.concat(chunks);
+  };
+
+  const buildSyntheticCr3 = (jpegBytes, orientation = 1) => {
+    const box = (type, payload) => {
+      const out = Buffer.alloc(8 + payload.length);
+      out.writeUInt32BE(out.length, 0);
+      out.write(type, 4, 4, 'ascii');
+      payload.copy(out, 8);
+      return out;
+    };
+    const ftyp = box(
+      'ftyp',
+      Buffer.from('crx \x00\x00\x00\x01crx isom', 'latin1'),
+    );
+    const cmt1Payload = Buffer.alloc(8 + 2 + 12 + 4);
+    cmt1Payload.write('II', 0, 'ascii');
+    cmt1Payload.writeUInt16LE(42, 2);
+    cmt1Payload.writeUInt32LE(8, 4);
+    cmt1Payload.writeUInt16LE(1, 8);
+    cmt1Payload.writeUInt16LE(0x0112, 10);
+    cmt1Payload.writeUInt16LE(3, 12);
+    cmt1Payload.writeUInt32LE(1, 14);
+    cmt1Payload.writeUInt16LE(orientation, 18);
+    const cmt1 = box('CMT1', cmt1Payload);
+    const prvw = box('PRVW', Buffer.concat([Buffer.alloc(16), jpegBytes]));
+    const uuid = box(
+      'uuid',
+      Buffer.concat([
+        Buffer.from('85c0b687820f11e08111f4ce462b6a48', 'hex'),
+        cmt1,
+        prvw,
+      ]),
+    );
+    return Buffer.concat([ftyp, box('moov', uuid)]);
+  };
+
+  const buildSyntheticTiffRaw = (jpegBytes, orientation = 6) => {
+    const headerLen = 8;
+    const ifdLen = 2 + 3 * 12 + 4;
+    const jpegOffset = headerLen + ifdLen;
+    const buf = Buffer.alloc(jpegOffset + jpegBytes.length);
+    buf.write('II', 0, 'ascii');
+    buf.writeUInt16LE(42, 2);
+    buf.writeUInt32LE(headerLen, 4);
+    buf.writeUInt16LE(3, headerLen);
+    let p = headerLen + 2;
+    buf.writeUInt16LE(0x0112, p);
+    buf.writeUInt16LE(3, p + 2);
+    buf.writeUInt32LE(1, p + 4);
+    buf.writeUInt16LE(orientation, p + 8);
+    p += 12;
+    buf.writeUInt16LE(0x0201, p);
+    buf.writeUInt16LE(4, p + 2);
+    buf.writeUInt32LE(1, p + 4);
+    buf.writeUInt32LE(jpegOffset, p + 8);
+    p += 12;
+    buf.writeUInt16LE(0x0202, p);
+    buf.writeUInt16LE(4, p + 2);
+    buf.writeUInt32LE(1, p + 4);
+    buf.writeUInt32LE(jpegBytes.length, p + 8);
+    jpegBytes.copy(buf, jpegOffset);
+    return buf;
+  };
+
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-raw-test-'));
+  try {
+    expect(isRawPath('photo.CR3')).toBe(true);
+    expect(isRawPath('photo.dng')).toBe(true);
+    expect(isRawPath('photo.jpg')).toBe(false);
+
+    const orientedJpeg = makeMinimalJpeg(320, 200, {
+      exifOrientation: 6,
+      dateTimeOriginal: '2021:01:24 14:30:05',
+    });
+    const meta = parseExifMeta(orientedJpeg);
+    expect(meta.orientation).toBe(6);
+    expect(meta.capturedAt).toBe(Date.UTC(2021, 0, 24, 14, 30, 5));
+    expect(parseImageDimensions(orientedJpeg)).toEqual([200, 320]);
+
+    const jpegPath = path.join(temp, 'oriented.jpg');
+    await fs.writeFile(jpegPath, orientedJpeg);
+    expect(readExifMetaSync(jpegPath).capturedAt).toBe(
+      Date.UTC(2021, 0, 24, 14, 30, 5),
+    );
+    expect(await readImageDimensions(jpegPath)).toEqual([200, 320]);
+
+    const plainJpeg = makeMinimalJpeg(400, 300);
+    const cr3Path = path.join(temp, 'studio.CR3');
+    await fs.writeFile(cr3Path, buildSyntheticCr3(plainJpeg, 8));
+    const cr3Preview = readRawPreviewSync(cr3Path);
+    expect(cr3Preview).not.toBeNull();
+    expect(cr3Preview.orientation).toBe(8);
+    expect(await readImageDimensions(cr3Path)).toEqual([300, 400]);
+
+    const cr2Path = path.join(temp, 'portrait.CR2');
+    await fs.writeFile(cr2Path, buildSyntheticTiffRaw(plainJpeg, 6));
+    const cr2Preview = readRawPreviewSync(cr2Path);
+    expect(cr2Preview).not.toBeNull();
+    expect(cr2Preview.orientation).toBe(6);
+    expect(await readImageDimensions(cr2Path)).toEqual([300, 400]);
+
+    const { ffmpegBin } = resolveMediaBinaries();
+    let hasFfmpeg = false;
+    try {
+      execFileSync(ffmpegBin, ['-version'], { stdio: 'ignore' });
+      hasFfmpeg = true;
+    } catch {
+      // Ignore if absent
+    }
+    if (hasFfmpeg) {
+      const realJpgPath = path.join(temp, 'real.jpg');
+      execFileSync(
+        ffmpegBin,
+        [
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          'color=c=0x2d6a4f:s=320x240:d=1',
+          '-frames:v',
+          '1',
+          realJpgPath,
+        ],
+        { stdio: 'ignore' },
+      );
+      const realJpg = await fs.readFile(realJpgPath);
+      const realCr3 = path.join(temp, 'real.CR3');
+      await fs.writeFile(realCr3, buildSyntheticCr3(realJpg, 1));
+      expect(await readImageDimensions(realCr3)).toEqual([320, 240]);
+    }
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
   }
 });

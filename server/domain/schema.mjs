@@ -1,4 +1,4 @@
-export const schemaVersion = 7;
+export const schemaVersion = 8;
 
 export const ENTITY_TYPES = Object.freeze([
   'series',
@@ -8,11 +8,13 @@ export const ENTITY_TYPES = Object.freeze([
   'image',
   'title',
   'media_item',
+  'timeline_event',
+  'timeline_asset',
 ]);
 
 export const CURATION_ACTIONS = Object.freeze(['like', 'mark']);
 
-export const VALID_DOMAINS = Object.freeze(['visual', 'cinema']);
+export const VALID_DOMAINS = Object.freeze(['visual', 'cinema', 'timeline']);
 
 export const VALID_UI_PRESETS = Object.freeze([
   'visual',
@@ -20,6 +22,7 @@ export const VALID_UI_PRESETS = Object.freeze([
   'tv',
   'education',
   'children',
+  'timeline',
 ]);
 
 export const VALID_SOURCE_KINDS = Object.freeze([
@@ -28,11 +31,24 @@ export const VALID_SOURCE_KINDS = Object.freeze([
   'video',
   'cinema_folder',
   'cinema_tv',
+  'timeline_year',
 ]);
 
-export const VALID_ADAPTERS = Object.freeze(['studio', 'generic', 'cinema']);
+export const VALID_ADAPTERS = Object.freeze([
+  'studio',
+  'generic',
+  'cinema',
+  'timeline',
+]);
 
 export const VALID_TITLE_KINDS = Object.freeze(['movie', 'collection', 'show']);
+
+export const VALID_TIMELINE_ASSET_KINDS = Object.freeze([
+  'photo',
+  'live_photo',
+  'raw_photo',
+  'video',
+]);
 
 const integer = (value) => Number.isInteger(value) && value >= 0;
 const text = (value) => typeof value === 'string';
@@ -80,9 +96,21 @@ export function SeriesConfig(value) {
   );
   const domain = value.domain ?? 'visual';
   requireValue(VALID_DOMAINS.includes(domain), 'domain');
-  const uiPreset = value.uiPreset ?? (domain === 'cinema' ? 'movie' : 'visual');
+  const uiPreset =
+    value.uiPreset ??
+    (domain === 'cinema'
+      ? 'movie'
+      : domain === 'timeline'
+        ? 'timeline'
+        : 'visual');
   requireValue(VALID_UI_PRESETS.includes(uiPreset), 'uiPreset');
-  const adapter = value.adapter ?? (domain === 'cinema' ? 'cinema' : 'generic');
+  const adapter =
+    value.adapter ??
+    (domain === 'cinema'
+      ? 'cinema'
+      : domain === 'timeline'
+        ? 'timeline'
+        : 'generic');
   requireValue(VALID_ADAPTERS.includes(adapter), 'adapter');
   if (
     value.rootId !== undefined &&

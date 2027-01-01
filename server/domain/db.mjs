@@ -45,6 +45,10 @@ export const subtitleIdFor = (itemId, relPath) =>
   hashId(`sub:${itemId}/${relPath}`);
 export const artworkIdFor = (entityType, entityId, role, source) =>
   hashId(`art:${entityType}:${entityId}:${role}:${source}`);
+export const timelineEventIdFor = (seriesId, relDir) =>
+  hashId(`tl-event:${seriesId}/${relDir}`);
+export const timelineAssetIdFor = (seriesId, relPath) =>
+  hashId(`tl-asset:${seriesId}/${relPath}`);
 
 function normalizeFilterList(list, single) {
   const out = [];
@@ -115,7 +119,7 @@ CREATE TABLE IF NOT EXISTS series_sources (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   series_id  TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
   dir        TEXT NOT NULL,
-  kind       TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video', 'cinema_folder', 'cinema_tv')),
+  kind       TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video', 'cinema_folder', 'cinema_tv', 'timeline_year')),
   group_name TEXT NOT NULL,
   found      INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
@@ -323,8 +327,72 @@ CREATE TABLE IF NOT EXISTS watch_progress (
   updated_at   INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS timeline_events (
+  id              TEXT PRIMARY KEY,
+  series_id       TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  source_dir      TEXT,
+  year            INTEGER NOT NULL,
+  event_date      TEXT,
+  effective_date  TEXT NOT NULL,
+  folder_name     TEXT NOT NULL,
+  title           TEXT NOT NULL,
+  sort_key        TEXT NOT NULL DEFAULT '',
+  rel_dir         TEXT NOT NULL,
+  cover_asset_id  TEXT,
+  photo_count     INTEGER NOT NULL DEFAULT 0,
+  live_count      INTEGER NOT NULL DEFAULT 0,
+  video_count     INTEGER NOT NULL DEFAULT 0,
+  raw_count       INTEGER NOT NULL DEFAULT 0,
+  raw_only_count  INTEGER NOT NULL DEFAULT 0,
+  asset_count     INTEGER NOT NULL DEFAULT 0,
+  size_bytes      INTEGER NOT NULL DEFAULT 0,
+  latest_mtime_ms INTEGER NOT NULL DEFAULT 0,
+  present         INTEGER NOT NULL DEFAULT 1,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  UNIQUE(series_id, rel_dir)
+);
+
+CREATE TABLE IF NOT EXISTS timeline_assets (
+  id                    TEXT PRIMARY KEY,
+  series_id             TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  event_id              TEXT NOT NULL REFERENCES timeline_events(id) ON DELETE CASCADE,
+  year                  INTEGER NOT NULL,
+  idx                   INTEGER NOT NULL,
+  kind                  TEXT NOT NULL CHECK (kind IN ('photo', 'live_photo', 'raw_photo', 'video')),
+  filename              TEXT NOT NULL,
+  stem                  TEXT NOT NULL,
+  rel_path              TEXT NOT NULL,
+  ext                   TEXT NOT NULL DEFAULT '',
+  width                 INTEGER,
+  height                INTEGER,
+  duration_sec          INTEGER,
+  size_bytes            INTEGER NOT NULL DEFAULT 0,
+  total_bytes           INTEGER NOT NULL DEFAULT 0,
+  mtime_ms              INTEGER NOT NULL DEFAULT 0,
+  captured_at           INTEGER NOT NULL DEFAULT 0,
+  live_video_rel_path   TEXT,
+  live_video_size_bytes INTEGER NOT NULL DEFAULT 0,
+  raw_rel_path          TEXT,
+  raw_format            TEXT,
+  raw_size_bytes        INTEGER NOT NULL DEFAULT 0,
+  xmp_rel_path          TEXT,
+  video_codec           TEXT,
+  video_profile         TEXT,
+  video_tag             TEXT,
+  audio_codec           TEXT,
+  audio_channels        INTEGER,
+  bitrate               INTEGER,
+  streams_json          TEXT,
+  probed_at             INTEGER,
+  present               INTEGER NOT NULL DEFAULT 1,
+  created_at            INTEGER NOT NULL,
+  updated_at            INTEGER NOT NULL,
+  UNIQUE(series_id, rel_path)
+);
+
 CREATE TABLE IF NOT EXISTS curations (
-  entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image', 'title', 'media_item')),
+  entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image', 'title', 'media_item', 'timeline_event', 'timeline_asset')),
   entity_id   TEXT NOT NULL,
   action      TEXT NOT NULL CHECK (action IN ('like', 'mark')),
   note        TEXT,
@@ -365,6 +433,13 @@ CREATE INDEX IF NOT EXISTS idx_seasons_title ON media_seasons(title_id, season_n
 CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title_id, season_id, episode_number, part_index);
 CREATE INDEX IF NOT EXISTS idx_media_subtitles_item ON media_subtitles(item_id);
 CREATE INDEX IF NOT EXISTS idx_media_subtitles_title ON media_subtitles(title_id);
+CREATE INDEX IF NOT EXISTS idx_tl_events_series_date ON timeline_events(series_id, effective_date DESC, sort_key DESC);
+CREATE INDEX IF NOT EXISTS idx_tl_events_series_year ON timeline_events(series_id, year DESC, effective_date DESC);
+CREATE INDEX IF NOT EXISTS idx_tl_assets_series_captured ON timeline_assets(series_id, captured_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_tl_assets_series_year ON timeline_assets(series_id, year DESC, captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tl_assets_event_idx ON timeline_assets(event_id, idx ASC);
+CREATE INDEX IF NOT EXISTS idx_tl_assets_series_kind ON timeline_assets(series_id, kind);
+CREATE INDEX IF NOT EXISTS idx_tl_assets_filename ON timeline_assets(filename COLLATE NOCASE);
 `;
 
 const ORPHAN_CURATION_PREDICATE = `
@@ -375,6 +450,8 @@ const ORPHAN_CURATION_PREDICATE = `
   OR (entity_type = 'image' AND NOT EXISTS (SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id WHERE i.id = curations.entity_id AND a.present = 1))
   OR (entity_type = 'title' AND NOT EXISTS (SELECT 1 FROM media_titles t WHERE t.id = curations.entity_id AND t.present = 1))
   OR (entity_type = 'media_item' AND NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.id = curations.entity_id AND mi.present = 1))
+  OR (entity_type = 'timeline_event' AND NOT EXISTS (SELECT 1 FROM timeline_events te WHERE te.id = curations.entity_id AND te.present = 1))
+  OR (entity_type = 'timeline_asset' AND NOT EXISTS (SELECT 1 FROM timeline_assets ta WHERE ta.id = curations.entity_id AND ta.present = 1))
 `;
 
 const VISIBLE_CURATION_PREDICATE = `
@@ -385,6 +462,8 @@ const VISIBLE_CURATION_PREDICATE = `
   OR (c.entity_type = 'image' AND EXISTS (SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id JOIN series s ON s.id = a.series_id WHERE i.id = c.entity_id AND a.present = 1 AND s.enabled = 1))
   OR (c.entity_type = 'title' AND EXISTS (SELECT 1 FROM media_titles t JOIN series s ON s.id = t.series_id WHERE t.id = c.entity_id AND t.present = 1 AND s.enabled = 1))
   OR (c.entity_type = 'media_item' AND EXISTS (SELECT 1 FROM media_items mi JOIN series s ON s.id = mi.series_id WHERE mi.id = c.entity_id AND mi.present = 1 AND s.enabled = 1))
+  OR (c.entity_type = 'timeline_event' AND EXISTS (SELECT 1 FROM timeline_events te JOIN series s ON s.id = te.series_id WHERE te.id = c.entity_id AND te.present = 1 AND s.enabled = 1))
+  OR (c.entity_type = 'timeline_asset' AND EXISTS (SELECT 1 FROM timeline_assets ta JOIN series s ON s.id = ta.series_id WHERE ta.id = c.entity_id AND ta.present = 1 AND s.enabled = 1))
 `;
 
 function escapeLike(value) {
@@ -597,29 +676,29 @@ export class FolioRepository {
       this.db.exec('ALTER TABLE series ADD COLUMN root_id TEXT;');
     }
 
-    // Upgrade legacy CHECK constraints on series_sources and curations when migrating from v6 -> v7.
+    // Upgrade legacy CHECK constraints on series_sources and curations when migrating from v6/v7 -> v8.
     const sourcesSql =
       this.db
         .prepare(
           "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'series_sources'",
         )
         .get()?.sql || '';
-    if (sourcesSql && !sourcesSql.includes('cinema_folder')) {
+    if (sourcesSql && !sourcesSql.includes('timeline_year')) {
       this.db.exec(`
-        CREATE TABLE series_sources_v7 (
+        CREATE TABLE series_sources_v8 (
           id         INTEGER PRIMARY KEY AUTOINCREMENT,
           series_id  TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
           dir        TEXT NOT NULL,
-          kind       TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video', 'cinema_folder', 'cinema_tv')),
+          kind       TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video', 'cinema_folder', 'cinema_tv', 'timeline_year')),
           group_name TEXT NOT NULL,
           found      INTEGER NOT NULL DEFAULT 0,
           sort_order INTEGER NOT NULL DEFAULT 0,
           UNIQUE(series_id, dir)
         );
-        INSERT INTO series_sources_v7 (id, series_id, dir, kind, group_name, found, sort_order)
+        INSERT INTO series_sources_v8 (id, series_id, dir, kind, group_name, found, sort_order)
         SELECT id, series_id, dir, kind, group_name, found, sort_order FROM series_sources;
         DROP TABLE series_sources;
-        ALTER TABLE series_sources_v7 RENAME TO series_sources;
+        ALTER TABLE series_sources_v8 RENAME TO series_sources;
         CREATE INDEX IF NOT EXISTS idx_sources_series ON series_sources(series_id, sort_order);
       `);
     }
@@ -630,20 +709,20 @@ export class FolioRepository {
           "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'curations'",
         )
         .get()?.sql || '';
-    if (curationsSql && !curationsSql.includes("'title'")) {
+    if (curationsSql && !curationsSql.includes("'timeline_event'")) {
       this.db.exec(`
-        CREATE TABLE curations_v7 (
-          entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image', 'title', 'media_item')),
+        CREATE TABLE curations_v8 (
+          entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image', 'title', 'media_item', 'timeline_event', 'timeline_asset')),
           entity_id   TEXT NOT NULL,
           action      TEXT NOT NULL CHECK (action IN ('like', 'mark')),
           note        TEXT,
           created_at  INTEGER NOT NULL,
           PRIMARY KEY (entity_type, entity_id, action)
         );
-        INSERT INTO curations_v7 (entity_type, entity_id, action, note, created_at)
+        INSERT INTO curations_v8 (entity_type, entity_id, action, note, created_at)
         SELECT entity_type, entity_id, action, note, created_at FROM curations;
         DROP TABLE curations;
-        ALTER TABLE curations_v7 RENAME TO curations;
+        ALTER TABLE curations_v8 RENAME TO curations;
         CREATE INDEX IF NOT EXISTS idx_curations_action_type ON curations(action, entity_type, created_at DESC);
       `);
     }
@@ -905,7 +984,9 @@ export class FolioRepository {
     const row = this.db
       .prepare(
         `SELECT EXISTS (SELECT 1 FROM albums WHERE present = 1)
-             OR EXISTS (SELECT 1 FROM videos WHERE present = 1) AS has_media`,
+             OR EXISTS (SELECT 1 FROM videos WHERE present = 1)
+             OR EXISTS (SELECT 1 FROM media_titles WHERE present = 1)
+             OR EXISTS (SELECT 1 FROM timeline_events WHERE present = 1) AS has_media`,
       )
       .get();
     return !!row.has_media;
@@ -917,6 +998,7 @@ export class FolioRepository {
         `SELECT EXISTS (SELECT 1 FROM albums)
              OR EXISTS (SELECT 1 FROM videos)
              OR EXISTS (SELECT 1 FROM media_titles)
+             OR EXISTS (SELECT 1 FROM timeline_events)
              OR EXISTS (SELECT 1 FROM scan_runs WHERE status IN ('ok', 'partial')) AS has_data`,
       )
       .get();
@@ -1049,13 +1131,16 @@ export class FolioRepository {
       WHERE entity_type IN ('model', 'album', 'video', 'image')
          OR (entity_type = 'series' AND entity_id IN (SELECT id FROM series WHERE root_id IS NULL))
          OR (entity_type = 'title' AND entity_id IN (SELECT id FROM media_titles WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)))
-         OR (entity_type = 'media_item' AND entity_id IN (SELECT id FROM media_items WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)));
+         OR (entity_type = 'media_item' AND entity_id IN (SELECT id FROM media_items WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)))
+         OR (entity_type = 'timeline_event' AND entity_id IN (SELECT id FROM timeline_events WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)))
+         OR (entity_type = 'timeline_asset' AND entity_id IN (SELECT id FROM timeline_assets WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)));
       DELETE FROM images;
       DELETE FROM albums;
       DELETE FROM videos;
       DELETE FROM model_aliases;
       DELETE FROM models;
       DELETE FROM media_titles WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL);
+      DELETE FROM timeline_events WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL);
       UPDATE series_sources SET found = 0 WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL);
     `);
     this.bumpCurationRevision();
@@ -1347,6 +1432,11 @@ export class FolioRepository {
         .filter((s) => s.kind === 'cinema_folder' || s.kind === 'cinema_tv')
         .map((s) => s.dir.toLocaleLowerCase('en-US')),
     );
+    const timelineDirs = new Set(
+      configured
+        .filter((s) => s.kind === 'timeline_year')
+        .map((s) => s.dir.toLocaleLowerCase('en-US')),
+    );
     const affectedModels = new Set();
     let changed = false;
 
@@ -1403,6 +1493,21 @@ export class FolioRepository {
       }
     }
 
+    const delTlEvent = this.db.prepare(
+      'DELETE FROM timeline_events WHERE id = ?',
+    );
+    for (const row of this.db
+      .prepare(
+        'SELECT id, source_dir, rel_dir FROM timeline_events WHERE series_id = ?',
+      )
+      .all(seriesId)) {
+      const owner = (row.source_dir || '.').toLocaleLowerCase('en-US');
+      if (!timelineDirs.has(owner)) {
+        delTlEvent.run(row.id);
+        changed = true;
+      }
+    }
+
     if (changed) {
       this.pruneUnmanagedEmptyModels();
       for (const modelId of affectedModels) {
@@ -1426,11 +1531,20 @@ export class FolioRepository {
         config.domain !== undefined
           ? config.domain
           : existing?.domain ||
-            (config.adapter === 'cinema' ? 'cinema' : 'visual');
+            (config.adapter === 'cinema'
+              ? 'cinema'
+              : config.adapter === 'timeline'
+                ? 'timeline'
+                : 'visual');
       const uiPreset =
         config.uiPreset !== undefined
           ? config.uiPreset
-          : existing?.ui_preset || (domain === 'cinema' ? 'movie' : 'visual');
+          : existing?.ui_preset ||
+            (domain === 'cinema'
+              ? 'movie'
+              : domain === 'timeline'
+                ? 'timeline'
+                : 'visual');
       const rootId =
         config.rootId !== undefined
           ? config.rootId || null
@@ -1443,7 +1557,12 @@ export class FolioRepository {
         adapter:
           config.adapter !== undefined
             ? config.adapter
-            : existing?.adapter || (domain === 'cinema' ? 'cinema' : 'generic'),
+            : existing?.adapter ||
+              (domain === 'cinema'
+                ? 'cinema'
+                : domain === 'timeline'
+                  ? 'timeline'
+                  : 'generic'),
         enabled:
           config.enabled !== undefined
             ? config.enabled
@@ -1501,7 +1620,12 @@ export class FolioRepository {
           domain,
           uiPreset,
           rootId,
-          valid.adapter || (domain === 'cinema' ? 'cinema' : 'generic'),
+          valid.adapter ||
+            (domain === 'cinema'
+              ? 'cinema'
+              : domain === 'timeline'
+                ? 'timeline'
+                : 'generic'),
           valid.enabled === false ? 0 : 1,
           valid.photoPattern || null,
           valid.videoPattern || null,
@@ -1726,6 +1850,20 @@ export class FolioRepository {
       .all(row.id)) {
       groups[g.group_name] = (groups[g.group_name] || 0) + g.c;
     }
+    const timelineStats = this.db
+      .prepare(
+        `SELECT COUNT(*) AS events,
+                COUNT(DISTINCT year) AS years,
+                COALESCE(SUM(photo_count), 0) AS photos,
+                COALESCE(SUM(live_count), 0) AS live_photos,
+                COALESCE(SUM(video_count), 0) AS tl_videos,
+                COALESCE(SUM(raw_count), 0) AS raws,
+                COALESCE(SUM(raw_only_count), 0) AS raw_only,
+                COALESCE(SUM(asset_count), 0) AS assets,
+                COALESCE(SUM(size_bytes), 0) AS tl_bytes
+         FROM timeline_events WHERE series_id = ? AND present = 1`,
+      )
+      .get(row.id);
     const rootInfo = row.root_id ? this.getRoot(row.root_id) : null;
     const coverRow = this.db
       .prepare(
@@ -1735,6 +1873,17 @@ export class FolioRepository {
          LIMIT 1`,
       )
       .get(row.id);
+    const tlCoverRow =
+      row.domain === 'timeline'
+        ? this.db
+            .prepare(
+              `SELECT cover_asset_id FROM timeline_events
+               WHERE series_id = ? AND present = 1 AND cover_asset_id IS NOT NULL
+               ORDER BY effective_date DESC, sort_key DESC
+               LIMIT 1`,
+            )
+            .get(row.id)
+        : null;
     const liked = !!this.db
       .prepare(
         "SELECT 1 FROM curations WHERE entity_type = 'series' AND entity_id = ? AND action = 'like'",
@@ -1766,12 +1915,22 @@ export class FolioRepository {
       seasons: Number(cinemaStats.seasons),
       mediaItems: Number(cinemaStats.media_items),
       subtitles: Number(cinemaStats.subtitles),
+      timelineEvents: Number(timelineStats.events),
+      timelineYears: Number(timelineStats.years),
+      timelineAssets: Number(timelineStats.assets),
+      timelinePhotos: Number(timelineStats.photos),
+      timelineLivePhotos: Number(timelineStats.live_photos),
+      timelineVideos: Number(timelineStats.tl_videos),
+      timelineRaws: Number(timelineStats.raws),
+      timelineRawOnly: Number(timelineStats.raw_only),
       sizeBytes:
         Number(albumStats.album_bytes) +
         Number(videoStats.video_bytes) +
-        Number(cinemaStats.cinema_bytes),
+        Number(cinemaStats.cinema_bytes) +
+        Number(timelineStats.tl_bytes),
       cover: coverRow ? coverRow.id : null,
       coverIndex: coverRow ? coverRow.cover_index : 0,
+      ...(tlCoverRow ? { coverAssetId: tlCoverRow.cover_asset_id } : {}),
       liked,
       marked,
     };
@@ -3061,7 +3220,516 @@ export class FolioRepository {
       return !!this.db
         .prepare('SELECT 1 FROM media_items WHERE id = ? AND present = 1')
         .get(entityId);
+    if (entityType === 'timeline_event')
+      return !!this.db
+        .prepare('SELECT 1 FROM timeline_events WHERE id = ? AND present = 1')
+        .get(entityId);
+    if (entityType === 'timeline_asset')
+      return !!this.db
+        .prepare('SELECT 1 FROM timeline_assets WHERE id = ? AND present = 1')
+        .get(entityId);
     return false;
+  }
+
+  // ── Timeline Events & Assets (Contract C) ────────────────────────────────
+
+  #formatTimelineEventRow(r) {
+    return {
+      id: r.id,
+      series: r.series_id,
+      seriesName: r.series_name || r.series_id,
+      sourceDir: r.source_dir || '.',
+      year: Number(r.year),
+      eventDate: r.event_date || null,
+      effectiveDate: r.effective_date,
+      folderName: r.folder_name,
+      title: r.title,
+      relDir: r.rel_dir,
+      coverAssetId: r.cover_asset_id || null,
+      photoCount: Number(r.photo_count || 0),
+      liveCount: Number(r.live_count || 0),
+      videoCount: Number(r.video_count || 0),
+      rawCount: Number(r.raw_count || 0),
+      rawOnlyCount: Number(r.raw_only_count || 0),
+      assetCount: Number(r.asset_count || 0),
+      sizeBytes: Number(r.size_bytes || 0),
+      latestMtimeMs: Number(r.latest_mtime_ms || 0),
+      liked: !!r.liked,
+      marked: !!r.marked,
+    };
+  }
+
+  #formatTimelineAssetRow(r) {
+    let streams = null;
+    if (r.streams_json) {
+      try {
+        streams = JSON.parse(r.streams_json);
+      } catch {
+        streams = null;
+      }
+    }
+    return {
+      id: r.id,
+      series: r.series_id,
+      seriesName: r.series_name || r.series_id,
+      eventId: r.event_id,
+      eventTitle: r.event_title || '',
+      eventDate: r.event_date || null,
+      effectiveDate: r.effective_date || null,
+      year: Number(r.year),
+      idx: Number(r.idx),
+      kind: r.kind,
+      filename: r.filename,
+      stem: r.stem,
+      relPath: r.rel_path,
+      ext: r.ext || '',
+      width: r.width ?? null,
+      height: r.height ?? null,
+      durationSec: r.duration_sec ?? null,
+      sizeBytes: Number(r.size_bytes || 0),
+      totalBytes: Number(r.total_bytes || 0),
+      mtimeMs: Number(r.mtime_ms || 0),
+      capturedAt: Number(r.captured_at || 0),
+      hasLiveVideo: !!r.live_video_rel_path,
+      liveVideoRelPath: r.live_video_rel_path || null,
+      liveVideoSizeBytes: Number(r.live_video_size_bytes || 0),
+      hasRaw: !!r.raw_rel_path,
+      rawRelPath: r.raw_rel_path || null,
+      rawFormat: r.raw_format || null,
+      rawSizeBytes: Number(r.raw_size_bytes || 0),
+      xmpRelPath: r.xmp_rel_path || null,
+      videoCodec: r.video_codec || null,
+      videoProfile: r.video_profile || null,
+      videoTag: r.video_tag || null,
+      audioCodec: r.audio_codec || null,
+      audioChannels: r.audio_channels ?? null,
+      bitrate: r.bitrate ?? null,
+      streams,
+      probedAt: r.probed_at ?? null,
+      liked: !!r.liked,
+      marked: !!r.marked,
+    };
+  }
+
+  getTimelineAssetCache(seriesId) {
+    const map = new Map();
+    const rows = this.db
+      .prepare(
+        `SELECT rel_path, size_bytes, mtime_ms, width, height, captured_at
+         FROM timeline_assets
+         WHERE series_id = ?`,
+      )
+      .all(seriesId);
+    for (const r of rows) {
+      map.set(r.rel_path, {
+        sizeBytes: Number(r.size_bytes || 0),
+        mtimeMs: Number(r.mtime_ms || 0),
+        width: r.width ?? null,
+        height: r.height ?? null,
+        capturedAt: Number(r.captured_at || 0) || null,
+      });
+    }
+    return map;
+  }
+
+  getTimelineYears(seriesId) {
+    const series = seriesId ? this.getSeries(seriesId) : null;
+    if (seriesId && (!series || !series.enabled)) return null;
+    const scopeWhere = seriesId
+      ? 'e.present = 1 AND e.series_id = ?'
+      : 'e.present = 1 AND s.enabled = 1';
+    const scopeParams = seriesId ? [seriesId] : [];
+    const rows = this.db
+      .prepare(
+        `SELECT e.year,
+                COUNT(*) AS events,
+                COALESCE(SUM(e.asset_count), 0) AS assets,
+                COALESCE(SUM(e.photo_count), 0) AS photos,
+                COALESCE(SUM(e.live_count), 0) AS live_photos,
+                COALESCE(SUM(e.video_count), 0) AS videos,
+                COALESCE(SUM(e.raw_count), 0) AS raws,
+                COALESCE(SUM(e.raw_only_count), 0) AS raw_only,
+                COALESCE(SUM(e.size_bytes), 0) AS size_bytes,
+                MIN(e.effective_date) AS first_date,
+                MAX(e.effective_date) AS last_date
+         FROM timeline_events e
+         JOIN series s ON s.id = e.series_id
+         WHERE ${scopeWhere}
+         GROUP BY e.year
+         ORDER BY e.year DESC`,
+      )
+      .all(...scopeParams);
+
+    const coverStmt = seriesId
+      ? this.db.prepare(
+          `SELECT cover_asset_id FROM timeline_events
+           WHERE series_id = ? AND year = ? AND present = 1 AND cover_asset_id IS NOT NULL
+           ORDER BY effective_date DESC, sort_key DESC
+           LIMIT 1`,
+        )
+      : this.db.prepare(
+          `SELECT e.cover_asset_id FROM timeline_events e
+           JOIN series s ON s.id = e.series_id
+           WHERE e.year = ? AND e.present = 1 AND s.enabled = 1 AND e.cover_asset_id IS NOT NULL
+           ORDER BY e.effective_date DESC, e.sort_key DESC
+           LIMIT 1`,
+        );
+
+    const totals = {
+      years: rows.length,
+      events: 0,
+      assets: 0,
+      photos: 0,
+      livePhotos: 0,
+      videos: 0,
+      raws: 0,
+      rawOnly: 0,
+      sizeBytes: 0,
+    };
+
+    const years = rows.map((r) => {
+      const y = Number(r.year);
+      const cover = seriesId ? coverStmt.get(seriesId, y) : coverStmt.get(y);
+      const entry = {
+        year: y,
+        events: Number(r.events),
+        assets: Number(r.assets),
+        photos: Number(r.photos),
+        livePhotos: Number(r.live_photos),
+        videos: Number(r.videos),
+        raws: Number(r.raws),
+        rawOnly: Number(r.raw_only),
+        sizeBytes: Number(r.size_bytes),
+        coverAssetId: cover?.cover_asset_id || null,
+        firstDate: r.first_date || null,
+        lastDate: r.last_date || null,
+      };
+      totals.events += entry.events;
+      totals.assets += entry.assets;
+      totals.photos += entry.photos;
+      totals.livePhotos += entry.livePhotos;
+      totals.videos += entry.videos;
+      totals.raws += entry.raws;
+      totals.rawOnly += entry.rawOnly;
+      totals.sizeBytes += entry.sizeBytes;
+      return entry;
+    });
+
+    return { series, totals, years };
+  }
+
+  listTimelineEvents({
+    seriesId = null,
+    year = null,
+    q = '',
+    hasRaw = false,
+    hasLive = false,
+    hasVideo = false,
+    rawOnly = false,
+    liked = false,
+    marked = false,
+    sort = 'date',
+    order = null,
+    page = 1,
+    pageSize = DEFAULT_PAGE_SIZE,
+  } = {}) {
+    const paging = clampPage(page, pageSize);
+    const params = [];
+    const where = ['e.present = 1', 's.enabled = 1'];
+    if (seriesId) {
+      where.push('e.series_id = ?');
+      params.push(seriesId);
+    }
+    if (year !== null && year !== undefined && year !== '') {
+      const y = Number(year);
+      if (Number.isInteger(y)) {
+        where.push('e.year = ?');
+        params.push(y);
+      }
+    }
+    if (hasRaw) where.push('e.raw_count > 0');
+    if (hasLive) where.push('e.live_count > 0');
+    if (hasVideo) where.push('e.video_count > 0');
+    if (rawOnly) where.push('e.raw_only_count > 0');
+    if (liked) where.push(curationExistsSql('timeline_event', 'e.id', 'like'));
+    if (marked) where.push(curationExistsSql('timeline_event', 'e.id', 'mark'));
+
+    const tokens = queryTokens(q);
+    if (tokens.length) {
+      where.push(
+        tokenWhere(
+          [
+            'e.title',
+            'e.folder_name',
+            'e.effective_date',
+            'CAST(e.year AS TEXT)',
+          ],
+          tokens,
+          params,
+        ),
+      );
+    }
+
+    const from = `
+      FROM timeline_events e
+      JOIN series s ON s.id = e.series_id
+      WHERE ${where.join(' AND ')}
+    `;
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+    const orderBy =
+      sort === 'oldest'
+        ? `e.effective_date ${dir('ASC')}, e.sort_key ASC, e.id ASC`
+        : sort === 'assets'
+          ? `e.asset_count ${dir('DESC')}, e.effective_date DESC, e.id ASC`
+          : sort === 'size'
+            ? `e.size_bytes ${dir('DESC')}, e.effective_date DESC, e.id ASC`
+            : sort === 'title'
+              ? `e.sort_key ${dir('ASC')}, e.id ASC`
+              : `e.effective_date ${dir('DESC')}, e.sort_key DESC, e.id ASC`;
+
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS c ${from}`)
+      .get(...params).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const rows = this.db
+      .prepare(
+        `SELECT e.*, s.name AS series_name,
+                ${curationExistsSql('timeline_event', 'e.id', 'like')} AS liked,
+                ${curationExistsSql('timeline_event', 'e.id', 'mark')} AS marked
+         ${from}
+         ORDER BY ${orderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, meta.pageSize, meta.offset);
+
+    return {
+      items: rows.map((r) => this.#formatTimelineEventRow(r)),
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+    };
+  }
+
+  getTimelineEvent(eventId) {
+    const row = this.db
+      .prepare(
+        `SELECT e.*, s.name AS series_name,
+                ${curationExistsSql('timeline_event', 'e.id', 'like')} AS liked,
+                ${curationExistsSql('timeline_event', 'e.id', 'mark')} AS marked
+         FROM timeline_events e
+         JOIN series s ON s.id = e.series_id
+         WHERE e.id = ? AND e.present = 1 AND s.enabled = 1`,
+      )
+      .get(eventId);
+    if (!row) return null;
+    const series = this.getSeries(row.series_id);
+    const ordered = this.db
+      .prepare(
+        `SELECT id, title, effective_date, year
+         FROM timeline_events
+         WHERE series_id = ? AND present = 1
+         ORDER BY effective_date DESC, sort_key DESC, id ASC`,
+      )
+      .all(row.series_id);
+    const idx = ordered.findIndex((o) => o.id === row.id);
+    const prevRow = idx > 0 ? ordered[idx - 1] : null;
+    const nextRow =
+      idx >= 0 && idx + 1 < ordered.length ? ordered[idx + 1] : null;
+    const pickAdj = (adj) =>
+      adj
+        ? {
+            id: adj.id,
+            title: adj.title,
+            effectiveDate: adj.effective_date,
+            year: Number(adj.year),
+          }
+        : null;
+    return {
+      event: this.#formatTimelineEventRow(row),
+      series,
+      prevEvent: pickAdj(prevRow),
+      nextEvent: pickAdj(nextRow),
+    };
+  }
+
+  listTimelineAssets({
+    seriesId = null,
+    eventId = null,
+    year = null,
+    q = '',
+    kind = 'all',
+    hasRaw = false,
+    hasLive = false,
+    liked = false,
+    marked = false,
+    sort = null,
+    order = null,
+    page = 1,
+    pageSize = DEFAULT_PAGE_SIZE,
+  } = {}) {
+    const paging = clampPage(page, pageSize);
+    const params = [];
+    const where = ['a.present = 1', 'e.present = 1', 's.enabled = 1'];
+    if (seriesId) {
+      where.push('a.series_id = ?');
+      params.push(seriesId);
+    }
+    if (eventId) {
+      where.push('a.event_id = ?');
+      params.push(eventId);
+    }
+    if (year !== null && year !== undefined && year !== '') {
+      const y = Number(year);
+      if (Number.isInteger(y)) {
+        where.push('a.year = ?');
+        params.push(y);
+      }
+    }
+    if (kind === 'photos') {
+      where.push("a.kind IN ('photo', 'live_photo', 'raw_photo')");
+    } else if (
+      kind === 'photo' ||
+      kind === 'live_photo' ||
+      kind === 'raw_photo' ||
+      kind === 'video'
+    ) {
+      where.push('a.kind = ?');
+      params.push(kind);
+    }
+    if (hasRaw) where.push('a.raw_rel_path IS NOT NULL');
+    if (hasLive) where.push("a.kind = 'live_photo'");
+    if (liked) where.push(curationExistsSql('timeline_asset', 'a.id', 'like'));
+    if (marked) where.push(curationExistsSql('timeline_asset', 'a.id', 'mark'));
+
+    const tokens = queryTokens(q);
+    if (tokens.length) {
+      where.push(
+        tokenWhere(
+          [
+            'a.filename',
+            'e.title',
+            'e.folder_name',
+            'e.effective_date',
+            'CAST(a.year AS TEXT)',
+          ],
+          tokens,
+          params,
+        ),
+      );
+    }
+
+    const from = `
+      FROM timeline_assets a
+      JOIN timeline_events e ON e.id = a.event_id
+      JOIN series s ON s.id = a.series_id
+      WHERE ${where.join(' AND ')}
+    `;
+    const effectiveSort = sort || (eventId ? 'idx' : 'date');
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+    const orderBy =
+      effectiveSort === 'idx'
+        ? `a.idx ${dir('ASC')}, a.id ASC`
+        : effectiveSort === 'oldest'
+          ? `e.effective_date ${dir('ASC')}, a.captured_at ASC, a.idx ASC, a.id ASC`
+          : effectiveSort === 'name'
+            ? `a.filename COLLATE NOCASE ${dir('ASC')}, a.id ASC`
+            : effectiveSort === 'size'
+              ? `a.total_bytes ${dir('DESC')}, a.id ASC`
+              : `e.effective_date ${dir('DESC')}, a.captured_at DESC, a.idx ASC, a.id ASC`;
+
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS c ${from}`)
+      .get(...params).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const rows = this.db
+      .prepare(
+        `SELECT a.*, s.name AS series_name,
+                e.title AS event_title, e.event_date, e.effective_date,
+                ${curationExistsSql('timeline_asset', 'a.id', 'like')} AS liked,
+                ${curationExistsSql('timeline_asset', 'a.id', 'mark')} AS marked
+         ${from}
+         ORDER BY ${orderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, meta.pageSize, meta.offset);
+
+    return {
+      items: rows.map((r) => this.#formatTimelineAssetRow(r)),
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+    };
+  }
+
+  getTimelineAsset(assetId) {
+    const row = this.db
+      .prepare(
+        `SELECT a.*, s.name AS series_name,
+                e.title AS event_title, e.event_date, e.effective_date,
+                ${curationExistsSql('timeline_asset', 'a.id', 'like')} AS liked,
+                ${curationExistsSql('timeline_asset', 'a.id', 'mark')} AS marked
+         FROM timeline_assets a
+         JOIN timeline_events e ON e.id = a.event_id
+         JOIN series s ON s.id = a.series_id
+         WHERE a.id = ? AND a.present = 1 AND e.present = 1 AND s.enabled = 1`,
+      )
+      .get(assetId);
+    return row ? this.#formatTimelineAssetRow(row) : null;
+  }
+
+  updateTimelineAssetDimensions(assetId, width, height) {
+    if (!(width > 0 && height > 0)) return;
+    this.db
+      .prepare(
+        'UPDATE timeline_assets SET width = ?, height = ?, updated_at = ? WHERE id = ?',
+      )
+      .run(Math.trunc(width), Math.trunc(height), Date.now(), assetId);
+  }
+
+  updateTimelineAssetProbe(assetId, probe) {
+    const video = probe?.video || null;
+    const primaryAudio = probe?.audioTracks?.[0] || null;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE timeline_assets SET
+           width = COALESCE(?, width),
+           height = COALESCE(?, height),
+           duration_sec = COALESCE(?, duration_sec),
+           video_codec = COALESCE(?, video_codec),
+           video_profile = ?,
+           video_tag = ?,
+           audio_codec = COALESCE(?, audio_codec),
+           audio_channels = ?,
+           bitrate = ?,
+           streams_json = ?,
+           probed_at = ?,
+           updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        video?.width || null,
+        video?.height || null,
+        probe?.durationSec ? Math.round(probe.durationSec) : null,
+        video?.codec || null,
+        video?.profile || null,
+        video?.tag || null,
+        primaryAudio?.codec || null,
+        primaryAudio?.channels || null,
+        probe?.bitrate || null,
+        JSON.stringify(probe),
+        now,
+        now,
+        assetId,
+      );
   }
 
   // ── Cinema Titles, Seasons, Items & Faceted Filters ──────────────────────
@@ -3815,6 +4483,8 @@ export class FolioRepository {
         image: 0,
         title: 0,
         media_item: 0,
+        timeline_event: 0,
+        timeline_asset: 0,
         total: 0,
       });
       const out = {
@@ -4116,6 +4786,97 @@ export class FolioRepository {
       };
     }
 
+    if (entityType === 'timeline_event') {
+      const total = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM curations c
+           JOIN timeline_events e ON e.id = c.entity_id
+           JOIN series s ON s.id = e.series_id
+           WHERE c.action = ? AND c.entity_type = 'timeline_event' AND e.present = 1 AND s.enabled = 1`,
+        )
+        .get(action).c;
+      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const orderBy =
+        sort === 'name'
+          ? `e.sort_key ${dir('ASC')}, e.id ASC`
+          : `c.created_at ${dir('DESC')}, e.effective_date DESC, e.id ASC`;
+      const rows = this.db
+        .prepare(
+          `SELECT e.*, s.name AS series_name,
+                  c.created_at AS curated_at, c.note,
+                  ${curationExistsSql('timeline_event', 'e.id', 'like')} AS liked,
+                  ${curationExistsSql('timeline_event', 'e.id', 'mark')} AS marked
+           FROM curations c
+           JOIN timeline_events e ON e.id = c.entity_id
+           JOIN series s ON s.id = e.series_id
+           WHERE c.action = ? AND c.entity_type = 'timeline_event' AND e.present = 1 AND s.enabled = 1
+           ORDER BY ${orderBy}
+           LIMIT ? OFFSET ?`,
+        )
+        .all(action, meta.pageSize, meta.offset);
+      return {
+        items: rows.map((r) => ({
+          ...this.#formatTimelineEventRow(r),
+          curatedAt: r.curated_at,
+          note: r.note ?? null,
+        })),
+        total: meta.total,
+        page: meta.page,
+        pageSize: meta.pageSize,
+        pages: meta.pages,
+        start: meta.start,
+        end: meta.end,
+      };
+    }
+
+    if (entityType === 'timeline_asset') {
+      const total = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM curations c
+           JOIN timeline_assets a ON a.id = c.entity_id
+           JOIN timeline_events e ON e.id = a.event_id
+           JOIN series s ON s.id = a.series_id
+           WHERE c.action = ? AND c.entity_type = 'timeline_asset' AND a.present = 1 AND e.present = 1 AND s.enabled = 1`,
+        )
+        .get(action).c;
+      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const orderBy =
+        sort === 'name'
+          ? `a.filename COLLATE NOCASE ${dir('ASC')}, a.id ASC`
+          : `c.created_at ${dir('DESC')}, a.id ASC`;
+      const rows = this.db
+        .prepare(
+          `SELECT a.*, s.name AS series_name,
+                  e.title AS event_title, e.event_date, e.effective_date,
+                  c.created_at AS curated_at, c.note,
+                  ${curationExistsSql('timeline_asset', 'a.id', 'like')} AS liked,
+                  ${curationExistsSql('timeline_asset', 'a.id', 'mark')} AS marked
+           FROM curations c
+           JOIN timeline_assets a ON a.id = c.entity_id
+           JOIN timeline_events e ON e.id = a.event_id
+           JOIN series s ON s.id = a.series_id
+           WHERE c.action = ? AND c.entity_type = 'timeline_asset' AND a.present = 1 AND e.present = 1 AND s.enabled = 1
+           ORDER BY ${orderBy}
+           LIMIT ? OFFSET ?`,
+        )
+        .all(action, meta.pageSize, meta.offset);
+      return {
+        items: rows.map((r) => ({
+          ...this.#formatTimelineAssetRow(r),
+          curatedAt: r.curated_at,
+          note: r.note ?? null,
+        })),
+        total: meta.total,
+        page: meta.page,
+        pageSize: meta.pageSize,
+        pages: meta.pages,
+        start: meta.start,
+        end: meta.end,
+      };
+    }
+
     // image
     const total = this.db
       .prepare(
@@ -4199,6 +4960,8 @@ export class FolioRepository {
       image: 0,
       title: 0,
       media_item: 0,
+      timeline_event: 0,
+      timeline_asset: 0,
       total: 0,
     };
     if (!clean) {
@@ -4211,6 +4974,8 @@ export class FolioRepository {
         videos: [],
         images: [],
         titles: [],
+        timelineEvents: [],
+        timelineAssets: [],
       };
     }
 
@@ -4271,6 +5036,16 @@ export class FolioRepository {
       page: activeTypes.includes('title') ? paging.page : 1,
       pageSize: activeTypes.includes('title') ? paging.pageSize : 1,
     });
+    const timelineEventRes = this.listTimelineEvents({
+      q: clean,
+      page: activeTypes.includes('timeline_event') ? paging.page : 1,
+      pageSize: activeTypes.includes('timeline_event') ? paging.pageSize : 1,
+    });
+    const timelineAssetRes = this.listTimelineAssets({
+      q: clean,
+      page: activeTypes.includes('timeline_asset') ? paging.page : 1,
+      pageSize: activeTypes.includes('timeline_asset') ? paging.pageSize : 1,
+    });
 
     const counts = {
       series: seriesMatches.length,
@@ -4280,13 +5055,17 @@ export class FolioRepository {
       image: imageRes.total,
       title: titleRes.total,
       media_item: 0,
+      timeline_event: timelineEventRes.total,
+      timeline_asset: timelineAssetRes.total,
       total:
         seriesMatches.length +
         modelRes.total +
         albumRes.total +
         videoRes.total +
         imageRes.total +
-        titleRes.total,
+        titleRes.total +
+        timelineEventRes.total +
+        timelineAssetRes.total,
     };
 
     return {
@@ -4298,6 +5077,12 @@ export class FolioRepository {
       videos: activeTypes.includes('video') ? videoRes.items : [],
       images: activeTypes.includes('image') ? imageRes.items : [],
       titles: activeTypes.includes('title') ? titleRes.items : [],
+      timelineEvents: activeTypes.includes('timeline_event')
+        ? timelineEventRes.items
+        : [],
+      timelineAssets: activeTypes.includes('timeline_asset')
+        ? timelineAssetRes.items
+        : [],
       ...(mode === 'page' && activeTypes.length === 1
         ? {
             pagination:
@@ -4319,11 +5104,23 @@ export class FolioRepository {
                             titleRes.page,
                             titleRes.pageSize,
                           )
-                        : pageMeta(
-                            imageRes.total,
-                            imageRes.page,
-                            imageRes.pageSize,
-                          ),
+                        : activeTypes[0] === 'timeline_event'
+                          ? pageMeta(
+                              timelineEventRes.total,
+                              timelineEventRes.page,
+                              timelineEventRes.pageSize,
+                            )
+                          : activeTypes[0] === 'timeline_asset'
+                            ? pageMeta(
+                                timelineAssetRes.total,
+                                timelineAssetRes.page,
+                                timelineAssetRes.pageSize,
+                              )
+                            : pageMeta(
+                                imageRes.total,
+                                imageRes.page,
+                                imageRes.pageSize,
+                              ),
           }
         : {}),
     };
@@ -4373,6 +5170,16 @@ export class FolioRepository {
            WHERE t.present = 1 AND s.enabled = 1`,
         )
         .get();
+      const timelineStats = this.db
+        .prepare(
+          `SELECT COUNT(*) AS events,
+                  COUNT(DISTINCT e.year) AS years,
+                  COALESCE(SUM(e.asset_count), 0) AS assets,
+                  COALESCE(SUM(e.size_bytes), 0) AS tl_bytes
+           FROM timeline_events e JOIN series s ON s.id = e.series_id
+           WHERE e.present = 1 AND s.enabled = 1`,
+        )
+        .get();
       return {
         series: Number(seriesCount),
         models: Number(modelCount),
@@ -4383,10 +5190,14 @@ export class FolioRepository {
         seasons: Number(cinemaStats.seasons),
         mediaItems: Number(cinemaStats.media_items),
         subtitles: Number(cinemaStats.subtitles),
+        timelineEvents: Number(timelineStats.events),
+        timelineYears: Number(timelineStats.years),
+        timelineAssets: Number(timelineStats.assets),
         sizeBytes:
           Number(albumStats.album_bytes) +
           Number(videoStats.video_bytes) +
-          Number(cinemaStats.cinema_bytes),
+          Number(cinemaStats.cinema_bytes) +
+          Number(timelineStats.tl_bytes),
         curations: this.getCurationSummary(),
         lastScan: this.lastScanRun(),
         indexRevision: this.getIndexRevision(),
@@ -4427,6 +5238,16 @@ export class FolioRepository {
            WHERE a.present = 1 AND (i.width IS NULL OR i.height IS NULL)`,
         )
         .get().c;
+      const uncachedTimelineDimensions = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM timeline_assets a
+           JOIN timeline_events e ON e.id = a.event_id
+           WHERE a.present = 1 AND e.present = 1
+             AND a.kind IN ('photo', 'live_photo', 'raw_photo')
+             AND (a.width IS NULL OR a.height IS NULL)`,
+        )
+        .get().c;
 
       let pruned = 0;
       if (pruneOrphans) {
@@ -4444,6 +5265,7 @@ export class FolioRepository {
         orphanCurations,
         prunedOrphans: pruned,
         uncachedDimensions: Number(uncachedDimensions),
+        uncachedTimelineDimensions: Number(uncachedTimelineDimensions),
         lastScan: this.lastScanRun(),
       };
     });

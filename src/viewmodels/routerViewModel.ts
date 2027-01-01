@@ -1,4 +1,5 @@
 import type { EntityType } from '../api/types';
+import type { TimelineViewMode } from './timelineViewModel';
 
 export type SeriesViewMode = 'models' | 'albums';
 
@@ -6,6 +7,13 @@ export type Route =
   | { page: 'series'; id: string; view: SeriesViewMode }
   | { page: 'cinema'; id: string }
   | { page: 'title'; id: string }
+  | {
+      page: 'timeline';
+      id: string;
+      view: TimelineViewMode;
+      year?: number;
+    }
+  | { page: 'timeline_event'; id: string }
   | { page: 'models' }
   | { page: 'model'; id: string; series?: string }
   | { page: 'album'; id: string; photo?: number }
@@ -22,6 +30,8 @@ const VALID_TYPES = new Set<EntityType>([
   'image',
   'title',
   'media_item',
+  'timeline_event',
+  'timeline_asset',
 ]);
 
 function safeDecode(segment: string): string {
@@ -59,6 +69,24 @@ export function parseRoute(input: string): Route {
     }
     if (parts[1]) {
       return { page: 'cinema', id: parts[1] };
+    }
+  }
+  if (parts[0] === 'timeline') {
+    if (parts[1] === 'events' && parts[2]) {
+      return { page: 'timeline_event', id: parts[2] };
+    }
+    if (parts[1]) {
+      const view: TimelineViewMode =
+        params.get('view') === 'grid' ? 'grid' : 'waterfall';
+      const rawYear = params.get('year');
+      const year =
+        rawYear && /^\d{4}$/.test(rawYear) ? Number(rawYear) : undefined;
+      return {
+        page: 'timeline',
+        id: parts[1],
+        view,
+        ...(year !== undefined ? { year } : {}),
+      };
     }
   }
   if (parts[0] === 'models') {
@@ -106,6 +134,16 @@ export function formatRoute(route: Route): string {
       return `/cinema/${encodeURIComponent(route.id)}`;
     case 'title':
       return `/cinema/titles/${encodeURIComponent(route.id)}`;
+    case 'timeline': {
+      const base = `/timeline/${encodeURIComponent(route.id)}`;
+      const params = new URLSearchParams();
+      if (route.view === 'grid') params.set('view', 'grid');
+      if (route.year !== undefined) params.set('year', String(route.year));
+      const qs = params.toString();
+      return qs ? `${base}?${qs}` : base;
+    }
+    case 'timeline_event':
+      return `/timeline/events/${encodeURIComponent(route.id)}`;
     case 'models':
       return '/models';
     case 'model': {

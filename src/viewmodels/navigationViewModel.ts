@@ -297,9 +297,21 @@ export function resolveFallbackBackRoute(
   context: {
     album?: { model: string; modelName: string; series: string } | null;
     title?: { series: string; seriesName: string } | null;
+    timelineEvent?: { series: string; seriesName: string; year: number } | null;
     seriesName?: string | null;
   } = {},
 ): { route: Route; label: string } | null {
+  if (route.page === 'timeline_event' && context.timelineEvent) {
+    return {
+      route: {
+        page: 'timeline',
+        id: context.timelineEvent.series,
+        view: 'grid',
+        year: context.timelineEvent.year,
+      },
+      label: `Back to ${context.timelineEvent.seriesName || 'Timeline'}`,
+    };
+  }
   if (route.page === 'title' && context.title) {
     return {
       route: { page: 'cinema', id: context.title.series },

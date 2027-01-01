@@ -14,6 +14,7 @@ import {
 } from '@nocoo/basalt';
 import {
   ArrowRight,
+  Calendar,
   Camera,
   Film,
   FolderOpen,
@@ -21,7 +22,13 @@ import {
   Search,
   Users,
 } from '@nocoo/basalt/icons';
-import { type Client, THUMB_SMALL, thumb, thumbById } from '../api/client';
+import {
+  type Client,
+  THUMB_SMALL,
+  thumb,
+  thumbById,
+  timelineThumbUrl,
+} from '../api/client';
 import type {
   AlbumSummary,
   CinemaTitle,
@@ -29,6 +36,8 @@ import type {
   Model,
   SearchResponse,
   Series,
+  TimelineAsset,
+  TimelineEvent,
   Video,
 } from '../api/types';
 import { emptySearchResponse, plural, searchViewModel } from '../viewmodels';
@@ -41,6 +50,8 @@ export function GlobalSearch({
   onSelectSeries,
   onSelectModel,
   onSelectTitle,
+  onSelectTimelineEvent,
+  onSelectTimelineAsset,
   onSelectAlbum,
   onSelectVideo,
   onSelectImage,
@@ -53,6 +64,8 @@ export function GlobalSearch({
   onSelectSeries: (s: Series) => void;
   onSelectModel: (m: Model) => void;
   onSelectTitle?: (t: CinemaTitle) => void;
+  onSelectTimelineEvent?: (ev: TimelineEvent) => void;
+  onSelectTimelineAsset?: (asset: TimelineAsset, list: TimelineAsset[]) => void;
   onSelectAlbum: (a: AlbumSummary) => void;
   onSelectVideo: (v: Video) => void;
   onSelectImage: (img: ImageItem, list: ImageItem[]) => void;
@@ -162,11 +175,17 @@ export function GlobalSearch({
                 <CommandItemMeta>
                   {s.domain === 'cinema'
                     ? plural(s.titles || 0, 'title')
-                    : `${plural(s.models, 'model')} · ${plural(s.albums, 'set')}`}
+                    : s.domain === 'timeline'
+                      ? `${plural(s.timelineEvents || 0, 'event')} · ${plural(s.timelineAssets || 0, 'item')}`
+                      : `${plural(s.models, 'model')} · ${plural(s.albums, 'set')}`}
                 </CommandItemMeta>
                 <CommandItemTrailing>
                   <Badge variant="outline">
-                    {s.domain === 'cinema' ? 'Cinema' : 'Series'}
+                    {s.domain === 'cinema'
+                      ? 'Cinema'
+                      : s.domain === 'timeline'
+                        ? 'Timeline'
+                        : 'Series'}
                   </Badge>
                 </CommandItemTrailing>
               </CommandItem>
@@ -200,6 +219,87 @@ export function GlobalSearch({
             ))}
           </CommandGroup>
         )}
+
+        {matched &&
+          (result.timelineEvents?.length || 0) > 0 &&
+          onSelectTimelineEvent && (
+            <CommandGroup
+              heading={`Timeline Events · ${result.counts.timeline_event || 0}`}
+            >
+              {(result.timelineEvents || []).map((ev) => (
+                <CommandItem
+                  key={`timeline_event:${ev.id}`}
+                  value={`timeline_event:${ev.id}`}
+                  onSelect={() => closeAnd(() => onSelectTimelineEvent(ev))}
+                >
+                  {ev.coverAssetId ? (
+                    <img
+                      src={timelineThumbUrl(
+                        ev.coverAssetId,
+                        THUMB_SMALL,
+                        ev.latestMtimeMs,
+                      )}
+                      alt=""
+                      className="search-item-thumb"
+                    />
+                  ) : (
+                    <Calendar size={15} strokeWidth={1.5} aria-hidden="true" />
+                  )}
+                  <span className="search-item-label">{ev.title}</span>
+                  <CommandItemMeta>
+                    {ev.eventDate || ev.effectiveDate} · {ev.seriesName}
+                  </CommandItemMeta>
+                  <CommandItemTrailing>
+                    <Badge variant="outline">
+                      {plural(ev.assetCount, 'item')}
+                    </Badge>
+                  </CommandItemTrailing>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+
+        {matched &&
+          (result.timelineAssets?.length || 0) > 0 &&
+          onSelectTimelineAsset && (
+            <CommandGroup
+              heading={`Timeline Media · ${result.counts.timeline_asset || 0}`}
+            >
+              {(result.timelineAssets || []).map((asset) => (
+                <CommandItem
+                  key={`timeline_asset:${asset.id}`}
+                  value={`timeline_asset:${asset.id}`}
+                  onSelect={() =>
+                    closeAnd(() =>
+                      onSelectTimelineAsset(asset, result.timelineAssets || []),
+                    )
+                  }
+                >
+                  <img
+                    src={timelineThumbUrl(asset.id, THUMB_SMALL, asset.mtimeMs)}
+                    alt=""
+                    className="search-item-thumb"
+                  />
+                  <span className="search-item-label">{asset.filename}</span>
+                  <CommandItemMeta>
+                    {asset.eventDate || asset.effectiveDate} ·{' '}
+                    {asset.eventTitle}
+                  </CommandItemMeta>
+                  <CommandItemTrailing>
+                    <Badge variant="outline">
+                      {asset.kind === 'live_photo'
+                        ? 'LIVE'
+                        : asset.kind === 'raw_photo'
+                          ? asset.rawFormat || 'RAW'
+                          : asset.kind === 'video'
+                            ? 'VID'
+                            : 'PHOTO'}
+                    </Badge>
+                  </CommandItemTrailing>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
 
         {matched && result.models.length > 0 && (
           <CommandGroup heading={`Models · ${result.counts.model}`}>

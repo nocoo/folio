@@ -201,6 +201,81 @@ await fs.writeFile(
   'mock-children',
 );
 
+// Synthetic multi-year Timeline fixture (Contract C)
+const timelineRoot = path.join(fixture, 'timeline');
+let sampleTimelineJpg;
+try {
+  const jpgPath = path.join(fixture, 'sample-tl.jpg');
+  execFileSync(
+    ffmpegBin,
+    [
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=0x2d4f6c:s=480x360:d=1',
+      '-frames:v',
+      '1',
+      jpgPath,
+    ],
+    { stdio: 'ignore' },
+  );
+  sampleTimelineJpg = await fs.readFile(jpgPath);
+} catch {
+  sampleTimelineJpg = fixturePng(64);
+}
+const cr3Box = (type, payload) => {
+  const out = Buffer.alloc(8 + payload.length);
+  out.writeUInt32BE(out.length, 0);
+  out.write(type, 4, 4, 'ascii');
+  payload.copy(out, 8);
+  return out;
+};
+const sampleTimelineCr3 = Buffer.concat([
+  cr3Box('ftyp', Buffer.from('crx \x00\x00\x00\x01crx isom', 'latin1')),
+  cr3Box(
+    'moov',
+    cr3Box(
+      'uuid',
+      Buffer.concat([
+        Buffer.from('85c0b687820f11e08111f4ce462b6a48', 'hex'),
+        cr3Box('PRVW', Buffer.concat([Buffer.alloc(16), sampleTimelineJpg])),
+      ]),
+    ),
+  ),
+]);
+await fs.mkdir(path.join(timelineRoot, 'Lightroom'), { recursive: true });
+await fs.writeFile(
+  path.join(timelineRoot, 'Lightroom', 'ignored.jpg'),
+  sampleTimelineJpg,
+);
+const tlEv2021 = path.join(timelineRoot, '2021', '2021-01-24 City Museum');
+await fs.mkdir(path.join(tlEv2021, 'raw'), { recursive: true });
+await fs.mkdir(path.join(tlEv2021, 'Originals'), { recursive: true });
+await fs.writeFile(path.join(tlEv2021, 'IMG_0001.JPG'), sampleTimelineJpg);
+await fs.copyFile(sampleMp4, path.join(tlEv2021, 'IMG_0001.MOV'));
+await fs.writeFile(
+  path.join(tlEv2021, 'raw', 'IMG_0001.CR3'),
+  sampleTimelineCr3,
+);
+await fs.writeFile(path.join(tlEv2021, 'IMG_0002.JPG'), sampleTimelineJpg);
+await fs.writeFile(
+  path.join(tlEv2021, 'Originals', 'IMG_0002.JPG'),
+  sampleTimelineJpg,
+);
+await fs.copyFile(sampleMp4, path.join(tlEv2021, 'CLIP_0009.MP4'));
+
+const tlEv2024 = path.join(timelineRoot, '2024', '2024-06-26 Studio Session');
+await fs.mkdir(path.join(tlEv2024, 'raw'), { recursive: true });
+await fs.writeFile(
+  path.join(tlEv2024, 'raw', 'RAW_001.CR3'),
+  sampleTimelineCr3,
+);
+await fs.writeFile(
+  path.join(tlEv2024, 'raw', 'RAW_002.CR3'),
+  sampleTimelineCr3,
+);
+
 const server = await createApp({
   mediaRoot: media,
   dataDir: data,
@@ -257,6 +332,21 @@ for (const lib of [
     sources: [{ dir: lib.dir, kind: lib.kind, group: lib.group }],
   });
 }
+server.folio.repo.upsertRoot({
+  id: 'timeline',
+  name: 'Timeline Volume',
+  path: timelineRoot,
+});
+server.folio.repo.upsertSeries({
+  id: 'timeline',
+  name: 'Photo Timeline',
+  domain: 'timeline',
+  uiPreset: 'timeline',
+  rootId: 'timeline',
+  adapter: 'timeline',
+  enabled: true,
+  sources: [{ dir: '.', kind: 'timeline_year', group: 'Timeline' }],
+});
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 await server.folio.refresh();
 const url = `http://127.0.0.1:${server.address().port}`;
@@ -469,9 +559,14 @@ try {
         `Expected Cinema sidebar group first, got ${JSON.stringify(sidebarGroups)}`,
       );
       assert.equal(
-        /^Photos(?:\s|\d|$)/i.test(sidebarGroups[1] || ''),
+        /^Timeline(?:\s|\d|$)/i.test(sidebarGroups[1] || ''),
         true,
-        `Expected Photos sidebar group second (containing All Models + visual series), got ${JSON.stringify(sidebarGroups)}`,
+        `Expected Timeline sidebar group second, got ${JSON.stringify(sidebarGroups)}`,
+      );
+      assert.equal(
+        /^Photos(?:\s|\d|$)/i.test(sidebarGroups[2] || ''),
+        true,
+        `Expected Photos sidebar group third (containing All Models + visual series), got ${JSON.stringify(sidebarGroups)}`,
       );
       assert.equal(
         sidebarGroups.some((g) => /^Models$/i.test(g)),
@@ -1205,6 +1300,99 @@ try {
         .locator('[data-cinema-player="true"]')
         .waitFor({ state: 'hidden' });
     }
+
+    // Verify independent Timeline module: default Waterfall + Live Photo/RAW Stage + Events Grid + Event Detail
+    if (width >= 768) {
+      await page
+        .getByRole('button', { name: /Photo Timeline/ })
+        .first()
+        .click();
+    } else {
+      await page.getByRole('button', { name: 'Open navigation' }).click();
+      await page
+        .getByRole('dialog')
+        .getByRole('button', { name: /Photo Timeline/ })
+        .click();
+    }
+    await page
+      .getByRole('heading', { name: 'Photo Timeline', level: 1 })
+      .waitFor();
+    await page.locator('.timeline-tile').first().waitFor();
+    await page.waitForFunction(
+      () => {
+        const imgs = [
+          ...document.querySelectorAll('.timeline-tile img.natural-photo'),
+        ];
+        return (
+          imgs.length >= 3 &&
+          imgs.every((img) => img.complete && img.naturalWidth > 0)
+        );
+      },
+      undefined,
+      { timeout: 10000 },
+    );
+    const tlBadges = await page.evaluate(() =>
+      [...document.querySelectorAll('.timeline-tile .tl-badge')].map((el) =>
+        el.textContent?.trim(),
+      ),
+    );
+    assert.ok(
+      tlBadges.some((b) => b?.includes('LIVE')),
+      `${width} Timeline waterfall should show LIVE badge`,
+    );
+    assert.ok(
+      tlBadges.some((b) => b?.includes('CR3')),
+      `${width} Timeline waterfall should show CR3 RAW badge`,
+    );
+    await checkLayout(page, 'timeline-waterfall', width);
+
+    // Open Live Photo in Folio Stage and verify LIVE toggle + CR3 download controls
+    if (width === 1440) {
+      await page
+        .getByRole('button', { name: 'Open IMG_0001.JPG' })
+        .first()
+        .click();
+      await page.getByRole('dialog', { name: 'Image viewer' }).waitFor();
+      await page
+        .getByRole('button', { name: 'Play Live Photo motion' })
+        .waitFor();
+      await page.getByRole('link', { name: 'Download CR3 original' }).waitFor();
+      await checkLayout(page, 'timeline-stage-live', width);
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('dialog', { name: 'Image viewer' })
+        .waitFor({ state: 'hidden' });
+    }
+
+    // Switch to Events Grid view -> Year-grouped event cover cards -> drill into City Museum event waterfall
+    await page.getByRole('button', { name: 'Events', exact: true }).click();
+    await page.locator('.timeline-event-card').first().waitFor();
+    await checkLayout(page, 'timeline-grid', width);
+
+    await page
+      .locator('.timeline-event-card')
+      .filter({ hasText: 'City Museum' })
+      .locator('.card-media')
+      .click();
+    await page
+      .getByRole('heading', { name: 'City Museum', level: 1 })
+      .waitFor();
+    await page.locator('.timeline-tile').first().waitFor();
+    await page.waitForFunction(
+      () => {
+        const imgs = [
+          ...document.querySelectorAll('.timeline-tile img.natural-photo'),
+        ];
+        return (
+          imgs.length >= 2 &&
+          imgs.every((img) => img.complete && img.naturalWidth > 0)
+        );
+      },
+      undefined,
+      { timeout: 10000 },
+    );
+    await page.waitForTimeout(300);
+    await checkLayout(page, 'timeline-event', width);
 
     if (width >= 768) {
       await page.getByRole('button', { name: 'Settings' }).first().click();

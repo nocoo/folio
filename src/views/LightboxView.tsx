@@ -10,6 +10,7 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Disc,
   Download,
   FolderOpen,
   GalleryHorizontalEnd,
@@ -78,6 +79,7 @@ const LIGHTBOX_SHORTCUTS: readonly [string, string][] = [
   ['0', 'Fit to screen'],
   ['Dbl-click', 'Zoom to point / fit'],
   ['R', 'Rotate view'],
+  ['V', 'Play / pause Live Photo'],
   ['L', 'Like'],
   ['M', 'Mark'],
   ['I', 'Info panel'],
@@ -114,6 +116,13 @@ function formatModifiedDate(ms?: number | null): string | null {
   });
 }
 
+function photoThumbSrcFor(item: LightboxPhoto, width: number): string {
+  if (item.thumbUrl) {
+    return item.thumbUrl.replace(/([?&]w=)\d+/, `$1${width}`);
+  }
+  return thumbById(item.id, width, item.mtimeMs);
+}
+
 export function LightboxView({
   photos,
   index,
@@ -121,6 +130,7 @@ export function LightboxView({
   playing: initialPlaying = false,
   onClose,
   onOpenAlbum,
+  openAlbumLabel = 'Open album',
 }: {
   photos: LightboxPhoto[];
   index: number;
@@ -128,6 +138,7 @@ export function LightboxView({
   playing?: boolean;
   onClose: () => void;
   onOpenAlbum?: (albumId: string) => void;
+  openAlbumLabel?: string;
 }) {
   const count = photos.length;
   const initialIdx = clampStageValue(index, 0, Math.max(0, count - 1));
@@ -194,6 +205,7 @@ export function LightboxView({
 
   const [preferOriginal, setPreferOriginal] = useState(false);
   const [alwaysOriginal, setAlwaysOriginal] = useState(false);
+  const [livePlaying, setLivePlaying] = useState(false);
   const [ambientOn, setAmbientOn] = useState(true);
   const [filmOpen, setFilmOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -229,7 +241,7 @@ export function LightboxView({
   const lastShotPhotoIdRef = useRef<string | null>(photo?.id ?? null);
 
   const [ambientLayers, setAmbientLayers] = useState<[string, string]>(() => {
-    const first = photo ? thumbById(photo.id, THUMB_MEDIUM, photo.mtimeMs) : '';
+    const first = photo ? photoThumbSrcFor(photo, THUMB_MEDIUM) : '';
     return [first, ''];
   });
   const [ambientFlip, setAmbientFlip] = useState<0 | 1>(0);
@@ -256,18 +268,19 @@ export function LightboxView({
   }, []);
 
   const { liked, marked, toggleLike, toggleMark } = useCurationItem(
-    'image',
+    photo?.entityType || 'image',
     photo?.id || '',
     photo?.liked ?? false,
     photo?.marked ?? false,
   );
 
-  const hdEligible = shouldUseHdPreview(photo);
+  const hdEligible = !photo?.viewUrl && shouldUseHdPreview(photo);
   const effectivePreferOriginal = preferOriginal || alwaysOriginal;
   const usingHdPreview = hdEligible && !effectivePreferOriginal && zoom <= 1;
 
   const photoSrcFor = useCallback(
     (item: LightboxPhoto, forceOriginal = false) => {
+      if (item.viewUrl) return item.viewUrl;
       const useHd =
         shouldUseHdPreview(item) &&
         !forceOriginal &&
@@ -281,7 +294,15 @@ export function LightboxView({
   );
 
   const currentSrc = photo ? photoSrcFor(photo) : '';
-  const downloadSrc = photo ? `${fullById(photo.id)}?download=1` : '';
+  const downloadSrc = photo
+    ? photo.downloadUrl || `${fullById(photo.id)}?download=1`
+    : '';
+  const hasLivePhoto = Boolean(photo?.liveVideoUrl);
+  const hasCompanionRaw = Boolean(photo?.rawDownloadUrl);
+
+  useEffect(() => {
+    setLivePlaying(false);
+  }, [photo?.id]);
 
   const showFeedback = useCallback((ico: ReactNode, text: string) => {
     const key = ++feedbackSeqRef.current;
@@ -331,7 +352,7 @@ export function LightboxView({
         ...prev.map((s) => ({ ...s, leaving: true, dir })),
         { uid, photo: nextPhoto, dir, kind, leaving: false, kx, ky },
       ]);
-      const thumbUrl = thumbById(nextPhoto.id, THUMB_MEDIUM, nextPhoto.mtimeMs);
+      const thumbUrl = photoThumbSrcFor(nextPhoto, THUMB_MEDIUM);
       setAmbientFlip((prevFlip) => {
         const nextFlip: 0 | 1 = prevFlip === 0 ? 1 : 0;
         setAmbientLayers((layers) => {
@@ -720,6 +741,17 @@ export function LightboxView({
         '-': () => zoomTo(zoom - 0.5),
         '0': fit,
         r: rotateView,
+        v: () => {
+          if (!photo.liveVideoUrl) return;
+          setLivePlaying((prev) => {
+            const next = !prev;
+            showFeedback(
+              <Disc size={18} strokeWidth={1.8} aria-hidden="true" />,
+              next ? 'Live Photo' : 'Still frame',
+            );
+            return next;
+          });
+        },
         l: handleToggleLike,
         m: handleToggleMark,
         i: () => setInfoOpen((o) => !o),
@@ -757,6 +789,7 @@ export function LightboxView({
     rotateView,
     handleToggleLike,
     handleToggleMark,
+    showFeedback,
     toggleFullscreen,
     exitSlideshow,
     onClose,
@@ -971,11 +1004,12 @@ export function LightboxView({
               : shot.photo.id === photo.id
                 ? currentSrc
                 : photoSrcFor(shot.photo);
-            const preSrc = thumbById(
-              shot.photo.id,
-              THUMB_MEDIUM,
-              shot.photo.mtimeMs,
-            );
+            const preSrc = photoThumbSrcFor(shot.photo, THUMB_MEDIUM);
+            const showLiveVideo =
+              !shot.leaving &&
+              shot.photo.id === photo.id &&
+              livePlaying &&
+              Boolean(shot.photo.liveVideoUrl);
             const ready = Boolean(loadedSrcs[fullSrc]);
             const shotClasses = [
               'fs-shot',
@@ -1029,6 +1063,16 @@ export function LightboxView({
                         )
                       }
                     />
+                    {showLiveVideo && shot.photo.liveVideoUrl && (
+                      <video
+                        className="photo light-photo fs-live-video"
+                        src={shot.photo.liveVideoUrl}
+                        autoPlay
+                        loop
+                        playsInline
+                        onError={() => setLivePlaying(false)}
+                      />
+                    )}
                   </div>
                 </div>
               </div>
@@ -1110,6 +1154,10 @@ export function LightboxView({
               <strong key={photo.title} className="fs-swap" title={photo.title}>
                 {photo.title}
               </strong>
+              {hasLivePhoto && <span className="fs-chip gold">LIVE</span>}
+              {hasCompanionRaw && (
+                <span className="fs-chip">{photo.rawFormat || 'RAW'}</span>
+              )}
               {liked && <span className="fs-chip red">Liked</span>}
               {marked && <span className="fs-chip gold">Marked</span>}
             </div>
@@ -1171,8 +1219,8 @@ export function LightboxView({
               <button
                 type="button"
                 className="fs-btn"
-                aria-label="Open owning album"
-                data-tip="Open album"
+                aria-label={openAlbumLabel}
+                data-tip={openAlbumLabel}
                 onClick={() => {
                   onClose();
                   onOpenAlbum(photo.albumId);
@@ -1263,7 +1311,7 @@ export function LightboxView({
             }}
           >
             <img
-              src={thumbById(photo.id, THUMB_SMALL, photo.mtimeMs)}
+              src={photoThumbSrcFor(photo, THUMB_SMALL)}
               alt=""
               className={oddRotation ? 'q' : undefined}
               style={
@@ -1370,12 +1418,25 @@ export function LightboxView({
           <dl>
             <dt>Source</dt>
             <dd>
-              {hdEligible
-                ? usingHdPreview
-                  ? 'HD preview (fast)'
-                  : 'Full original'
-                : 'Original'}
+              {photo.isRawOnly
+                ? `Pure RAW (${photo.rawFormat || 'RAW'} preview)`
+                : hdEligible
+                  ? usingHdPreview
+                    ? 'HD preview (fast)'
+                    : 'Full original'
+                  : 'Original'}
             </dd>
+            {hasCompanionRaw && !photo.isRawOnly && (
+              <>
+                <dt>RAW negative</dt>
+                <dd>
+                  {photo.rawFormat || 'RAW'}
+                  {formatStageBytes(photo.rawSizeBytes)
+                    ? ` · ${formatStageBytes(photo.rawSizeBytes)}`
+                    : ''}
+                </dd>
+              </>
+            )}
             <dt>Zoom</dt>
             <dd>{zoom > 1.01 ? `${zoomPercent}%` : 'Fit to screen'}</dd>
           </dl>
@@ -1390,8 +1451,14 @@ export function LightboxView({
                 }}
               >
                 <FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" />
-                Open album
+                {openAlbumLabel}
               </button>
+            )}
+            {photo.rawDownloadUrl && !photo.isRawOnly && (
+              <a className="fs-pill-btn" href={photo.rawDownloadUrl} download>
+                <Download size={14} strokeWidth={1.8} aria-hidden="true" />
+                Download {photo.rawFormat || 'RAW'}
+              </a>
             )}
             <a
               className="fs-pill-btn"
@@ -1399,7 +1466,9 @@ export function LightboxView({
               download={photo.filename}
             >
               <Download size={14} strokeWidth={1.8} aria-hidden="true" />
-              Download original
+              {photo.isRawOnly
+                ? `Download ${photo.rawFormat || 'RAW'}`
+                : 'Download original'}
             </a>
           </div>
         </aside>
@@ -1429,7 +1498,7 @@ export function LightboxView({
                 >
                   <img
                     loading="lazy"
-                    src={thumbById(item.id, THUMB_SMALL, item.mtimeMs)}
+                    src={photoThumbSrcFor(item, THUMB_SMALL)}
                     alt=""
                   />
                   <span className="flag">
@@ -1545,7 +1614,7 @@ export function LightboxView({
                     style={{
                       width: `${hoverWidth}px`,
                       height: `${hoverHeight}px`,
-                      backgroundImage: `url("${thumbById(hoverPhoto.id, THUMB_SMALL, hoverPhoto.mtimeMs)}")`,
+                      backgroundImage: `url("${photoThumbSrcFor(hoverPhoto, THUMB_SMALL)}")`,
                     }}
                   />
                   <div className="cap">
@@ -1567,7 +1636,7 @@ export function LightboxView({
                 className="fs-next-peek ss-only"
                 data-tip="Up next"
                 style={{
-                  backgroundImage: `url("${thumbById(nextPhoto.id, THUMB_SMALL, nextPhoto.mtimeMs)}")`,
+                  backgroundImage: `url("${photoThumbSrcFor(nextPhoto, THUMB_SMALL)}")`,
                 }}
               />
             )}
@@ -1738,6 +1807,44 @@ export function LightboxView({
               <Shuffle size={18} strokeWidth={1.7} aria-hidden="true" />
             </button>
 
+            {hasLivePhoto && (
+              <button
+                type="button"
+                className={`fs-btn text vw-only${livePlaying ? ' on' : ''}`}
+                aria-label={
+                  livePlaying
+                    ? 'Stop Live Photo motion'
+                    : 'Play Live Photo motion'
+                }
+                aria-pressed={livePlaying}
+                data-tip={livePlaying ? 'Stop Live Photo' : 'Play Live Photo'}
+                data-kbd="V"
+                onClick={() => {
+                  setLivePlaying((prev) => {
+                    const next = !prev;
+                    showFeedback(
+                      <Disc size={18} strokeWidth={1.8} aria-hidden="true" />,
+                      next ? 'Live Photo' : 'Still frame',
+                    );
+                    return next;
+                  });
+                }}
+              >
+                <Disc size={14} strokeWidth={1.9} aria-hidden="true" />
+                <span>LIVE</span>
+              </button>
+            )}
+            {photo.rawDownloadUrl && !photo.isRawOnly && (
+              <a
+                className="fs-btn text vw-only"
+                href={photo.rawDownloadUrl}
+                download
+                aria-label={`Download ${photo.rawFormat || 'RAW'} original`}
+                data-tip={`Download ${photo.rawFormat || 'RAW'}${formatStageBytes(photo.rawSizeBytes) ? ` · ${formatStageBytes(photo.rawSizeBytes)}` : ''}`}
+              >
+                {photo.rawFormat || 'RAW'}
+              </a>
+            )}
             {hdEligible && (
               <button
                 type="button"

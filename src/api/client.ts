@@ -18,10 +18,17 @@ import type {
   SearchResponse,
   Series,
   SeriesAlbumsResponse,
+  SeriesDomain,
   SeriesModelsResponse,
   SeriesPayload,
   SeriesTitlesResponse,
+  SeriesUiPreset,
   Settings,
+  TimelineAssetsResponse,
+  TimelineEventDetailResponse,
+  TimelineEventPreviewsResponse,
+  TimelineEventsResponse,
+  TimelineYearsResponse,
   WatchProgress,
 } from './types';
 
@@ -116,12 +123,12 @@ export function createClient(
     saveSeries: (config: {
       id: string;
       name: string;
-      domain?: 'visual' | 'cinema';
-      uiPreset?: 'visual' | 'movie' | 'tv' | 'education' | 'children';
+      domain?: SeriesDomain;
+      uiPreset?: SeriesUiPreset;
       rootId?: string | null;
       adapter?: string;
       enabled?: boolean;
-      sources: { dir: string; kind: string; group: string }[];
+      sources?: { dir: string; kind: string; group: string }[];
     }) =>
       send<{ series: Series; allSeries: Series[] }>(
         'POST',
@@ -200,6 +207,44 @@ export function createClient(
       send<PlaybackSessionResponse>(
         'POST',
         `/api/video/${encodeURIComponent(videoId)}/play`,
+        options,
+      ),
+    timelineYears: (seriesId: string) =>
+      request<TimelineYearsResponse>(
+        `/api/timeline/${encodeURIComponent(seriesId)}/years`,
+      ),
+    timelineEvents: (seriesId: string, params?: QueryParams) =>
+      request<TimelineEventsResponse>(
+        `/api/timeline/${encodeURIComponent(seriesId)}/events${buildQuery(params)}`,
+      ),
+    timelineAssets: (seriesId: string, params?: QueryParams) =>
+      request<TimelineAssetsResponse>(
+        `/api/timeline/${encodeURIComponent(seriesId)}/assets${buildQuery(params)}`,
+      ),
+    timelineEvent: (eventId: string) =>
+      request<TimelineEventDetailResponse>(
+        `/api/timeline/events/${encodeURIComponent(eventId)}`,
+      ),
+    timelineEventPreviews: (
+      eventId: string,
+      params?: { page?: number; limit?: number },
+    ) =>
+      request<TimelineEventPreviewsResponse>(
+        `/api/timeline/events/${encodeURIComponent(eventId)}/previews${buildQuery(params)}`,
+      ),
+    startTimelinePlayback: (
+      assetId: string,
+      options: {
+        client?: ClientMediaCapabilities;
+        quality?: string;
+        audioIndex?: number | null;
+        startSec?: number;
+        previousSessionId?: string | null;
+      } = {},
+    ) =>
+      send<PlaybackSessionResponse>(
+        'POST',
+        `/api/timeline/assets/${encodeURIComponent(assetId)}/play`,
         options,
       ),
     closePlaybackSession: (sessionId: string) =>
@@ -298,3 +343,29 @@ export const fullById = (imageId: string, version?: number | null) =>
 
 export const cinemaStreamUrl = (itemId: string, download = false) =>
   `/api/cinema/items/${encodeURIComponent(itemId)}/stream${download ? '?download=1' : ''}`;
+
+export const timelineThumbUrl = (
+  assetId: string,
+  width = THUMB_MEDIUM,
+  version?: number | null,
+) =>
+  `/api/timeline/assets/${encodeURIComponent(assetId)}/thumb?w=${width}${version ? `&v=${version}` : ''}`;
+
+export const timelineViewUrl = (
+  assetId: string,
+  version?: number | null,
+  download = false,
+) =>
+  `/api/timeline/assets/${encodeURIComponent(assetId)}/view${buildQuery({
+    v: version ?? undefined,
+    download: download || undefined,
+  })}`;
+
+export const timelineLiveUrl = (assetId: string, version?: number | null) =>
+  `/api/timeline/assets/${encodeURIComponent(assetId)}/live${version ? `?v=${version}` : ''}`;
+
+export const timelineRawUrl = (assetId: string) =>
+  `/api/timeline/assets/${encodeURIComponent(assetId)}/raw`;
+
+export const timelineStreamUrl = (assetId: string, download = false) =>
+  `/api/timeline/assets/${encodeURIComponent(assetId)}/stream${download ? '?download=1' : ''}`;

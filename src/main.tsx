@@ -46,6 +46,7 @@ import { LoadingScreen } from '@nocoo/basalt/components/loading-screen';
 import {
   ArrowUp,
   Bookmark,
+  Calendar,
   Camera,
   Film,
   GraduationCap,
@@ -78,6 +79,8 @@ import type {
   SeriesPayload,
   SeriesUiPreset,
   Settings,
+  TimelineAsset,
+  TimelineEventDetailResponse,
 } from './api/types';
 import {
   type NavMode,
@@ -100,6 +103,7 @@ import {
   resolveFallbackBackRoute,
   resolveInternalHref,
   settingsViewModel,
+  timelineAssetToLightboxPhoto,
 } from './viewmodels';
 import {
   CurationProvider,
@@ -116,6 +120,8 @@ import { ModelView } from './views/ModelView';
 import { AlbumView } from './views/AlbumView';
 import { CinemaView } from './views/CinemaView';
 import { CinemaTitleView } from './views/CinemaTitleView';
+import { TimelineView } from './views/TimelineView';
+import { TimelineEventView } from './views/TimelineEventView';
 import { LightboxView } from './views/LightboxView';
 import { SearchView } from './views/SearchView';
 import { SettingsView } from './views/SettingsView';
@@ -244,6 +250,7 @@ type LightboxSession = {
   index: number;
   playing: boolean;
   allowOpenAlbum?: boolean;
+  openContainerKind?: 'album' | 'timeline_event';
 };
 
 function App() {
@@ -277,6 +284,8 @@ function App() {
   );
   const [loadedTitle, setLoadedTitle] =
     useState<CinemaTitleDetailResponse | null>(null);
+  const [loadedTimelineEvent, setLoadedTimelineEvent] =
+    useState<TimelineEventDetailResponse | null>(null);
   const [album, setAlbum] = useState<AlbumDetail | null>(null);
   const [playerSource, setPlayerSource] = useState<PlaybackSource | null>(null);
   const [lightbox, setLightbox] = useState<LightboxSession | null>(null);
@@ -476,18 +485,27 @@ function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [router, getIslandScrollTop]);
 
-  // Canonicalize bare root '/' to default Cinema library first (falling back to visual series) so Cinema opens by default.
+  // Canonicalize bare root '/' to default Cinema library first (falling back to timeline/visual series).
   const firstCinemaSeries = archiveData.series.find(
     (s) => s.enabled && s.domain === 'cinema',
   );
-  const firstVisualSeries = archiveData.series.find(
-    (s) => s.enabled && s.domain !== 'cinema',
+  const firstTimelineSeries = archiveData.series.find(
+    (s) => s.enabled && s.domain === 'timeline',
   );
-  const firstEnabledSeries = firstCinemaSeries || firstVisualSeries;
+  const firstVisualSeries = archiveData.series.find(
+    (s) => s.enabled && s.domain !== 'cinema' && s.domain !== 'timeline',
+  );
+  const firstEnabledSeries =
+    firstCinemaSeries || firstTimelineSeries || firstVisualSeries;
   useEffect(() => {
     if (route.page === 'series' && !route.id && firstEnabledSeries) {
       if (firstEnabledSeries.domain === 'cinema') {
         navigate({ page: 'cinema', id: firstEnabledSeries.id }, 'replace');
+      } else if (firstEnabledSeries.domain === 'timeline') {
+        navigate(
+          { page: 'timeline', id: firstEnabledSeries.id, view: 'waterfall' },
+          'replace',
+        );
       } else {
         navigate(
           { page: 'series', id: firstEnabledSeries.id, view: route.view },
@@ -751,27 +769,36 @@ function App() {
     async (config: {
       id: string;
       name: string;
+      domain?: 'cinema' | 'timeline';
       uiPreset: SeriesUiPreset;
       rootId: string | null;
       dir: string;
-      kind: 'cinema_folder' | 'cinema_tv';
+      kind: 'cinema_folder' | 'cinema_tv' | 'timeline_year';
       group: string;
     }) => {
       try {
+        const isTimeline =
+          config.domain === 'timeline' || config.kind === 'timeline_year';
         await client.saveSeries({
           id: config.id,
           name: config.name,
-          domain: 'cinema',
-          uiPreset: config.uiPreset,
+          domain: isTimeline ? 'timeline' : 'cinema',
+          uiPreset: isTimeline ? 'timeline' : config.uiPreset,
           rootId: config.rootId,
-          adapter: 'cinema',
+          adapter: isTimeline ? 'timeline' : 'cinema',
           enabled: true,
           sources: [
-            { dir: config.dir, kind: config.kind, group: config.group },
+            {
+              dir: config.dir || '.',
+              kind: config.kind,
+              group: config.group,
+            },
           ],
         });
         await refreshConfigAndArchive();
-        toast.success('Cinema library added');
+        toast.success(
+          isTimeline ? 'Timeline library added' : 'Cinema library added',
+        );
         setScanning(true);
         try {
           await client.scan(config.id);
@@ -816,11 +843,60 @@ function App() {
     (s: Series, mode: NavMode = 'push') => {
       if (s.domain === 'cinema') {
         navigate({ page: 'cinema', id: s.id }, mode);
+      } else if (s.domain === 'timeline') {
+        navigate({ page: 'timeline', id: s.id, view: 'waterfall' }, mode);
       } else {
         navigate({ page: 'series', id: s.id, view: 'models' }, mode);
       }
     },
     [navigate],
+  );
+
+  const openTimelineEvent = useCallback(
+    (eventId: string) => {
+      navigate({ page: 'timeline_event', id: eventId }, 'push');
+    },
+    [navigate],
+  );
+
+  const openTimelinePhoto = useCallback(
+    (
+      asset: TimelineAsset,
+      list: TimelineAsset[],
+      allowOpenEvent = true,
+      playing = false,
+    ) => {
+      const visual = list.filter((a) => a.kind !== 'video');
+      const photos = visual.map(timelineAssetToLightboxPhoto);
+      const idx = Math.max(
+        0,
+        visual.findIndex((a) => a.id === asset.id),
+      );
+      openLightbox({
+        photos,
+        index: idx,
+        playing,
+        allowOpenAlbum: allowOpenEvent,
+        openContainerKind: 'timeline_event',
+      });
+    },
+    [openLightbox],
+  );
+
+  const openTimelineAssetAny = useCallback(
+    (asset: TimelineAsset, list: TimelineAsset[]) => {
+      if (asset.kind === 'video') {
+        const videos = list.filter((a) => a.kind === 'video');
+        openVideoPlayer({
+          kind: 'timeline',
+          asset,
+          playlist: videos.length ? videos : [asset],
+        });
+      } else {
+        openTimelinePhoto(asset, list, true, false);
+      }
+    },
+    [openTimelinePhoto, openVideoPlayer],
   );
 
   const openTitle = useCallback(
@@ -897,8 +973,11 @@ function App() {
   }
 
   const enabledSeries = archiveData.series.filter((s) => s.enabled);
-  const visualSeries = enabledSeries.filter((s) => s.domain !== 'cinema');
+  const visualSeries = enabledSeries.filter(
+    (s) => s.domain !== 'cinema' && s.domain !== 'timeline',
+  );
   const cinemaSeries = enabledSeries.filter((s) => s.domain === 'cinema');
+  const timelineSeries = enabledSeries.filter((s) => s.domain === 'timeline');
   const defaultSeriesId =
     visualSeries[0]?.id || enabledSeries[0]?.id || 'studio';
   const activeSeriesId =
@@ -906,13 +985,18 @@ function App() {
       ? route.id || defaultSeriesId
       : route.page === 'cinema'
         ? route.id
-        : route.page === 'title' && loadedTitle?.title.id === route.id
-          ? loadedTitle.title.series
-          : route.page === 'model' && route.series
-            ? route.series
-            : route.page === 'album' && album
-              ? album.series
-              : '';
+        : route.page === 'timeline'
+          ? route.id
+          : route.page === 'timeline_event' &&
+              loadedTimelineEvent?.event.id === route.id
+            ? loadedTimelineEvent.event.series
+            : route.page === 'title' && loadedTitle?.title.id === route.id
+              ? loadedTitle.title.series
+              : route.page === 'model' && route.series
+                ? route.series
+                : route.page === 'album' && album
+                  ? album.series
+                  : '';
   const activeSeries = enabledSeries.find((s) => s.id === activeSeriesId);
 
   const trail: { href?: string; label: string }[] = [];
@@ -922,6 +1006,26 @@ function App() {
     trail.push({ label: activeSeries?.name || 'Archive' });
   } else if (route.page === 'cinema') {
     trail.push({ label: activeSeries?.name || 'Cinema' });
+  } else if (route.page === 'timeline') {
+    trail.push({ label: activeSeries?.name || 'Timeline' });
+    if (route.year !== undefined) {
+      trail.push({ label: String(route.year) });
+    }
+  } else if (route.page === 'timeline_event') {
+    if (loadedTimelineEvent?.event.id === route.id) {
+      trail.push({
+        label: loadedTimelineEvent.event.seriesName,
+        href: formatRoute({
+          page: 'timeline',
+          id: loadedTimelineEvent.event.series,
+          view: 'grid',
+          year: loadedTimelineEvent.event.year,
+        }),
+      });
+      trail.push({ label: loadedTimelineEvent.event.title });
+    } else {
+      trail.push({ label: 'Timeline' });
+    }
   } else if (route.page === 'title') {
     if (loadedTitle?.title.id === route.id) {
       trail.push({
@@ -987,6 +1091,16 @@ function App() {
             ? {
                 series: loadedTitle.title.series,
                 seriesName: loadedTitle.title.seriesName,
+              }
+            : null,
+        timelineEvent:
+          loadedTimelineEvent &&
+          loadedTimelineEvent.event.id ===
+            (route.page === 'timeline_event' ? route.id : '')
+            ? {
+                series: loadedTimelineEvent.event.series,
+                seriesName: loadedTimelineEvent.event.seriesName,
+                year: loadedTimelineEvent.event.year,
               }
             : null,
         seriesName: activeSeries?.name,
@@ -1072,6 +1186,31 @@ function App() {
                 }
                 onClick={() =>
                   navigate({ page: 'cinema', id: item.id }, 'root')
+                }
+              />
+            ))}
+          </SidebarGroup>
+        )}
+
+        {timelineSeries.length > 0 && (
+          <SidebarGroup label="Timeline" count={timelineSeries.length}>
+            {timelineSeries.map((item) => (
+              <SidebarItem
+                key={item.id}
+                icon={
+                  <Calendar size={16} strokeWidth={1.5} aria-hidden="true" />
+                }
+                label={item.name}
+                count={item.timelineEvents || 0}
+                active={
+                  activeSeriesId === item.id &&
+                  (route.page === 'timeline' || route.page === 'timeline_event')
+                }
+                onClick={() =>
+                  navigate(
+                    { page: 'timeline', id: item.id, view: 'waterfall' },
+                    'root',
+                  )
                 }
               />
             ))}
@@ -1286,6 +1425,72 @@ function App() {
                     onLoaded={setLoadedTitle}
                     onError={handleError}
                   />
+                ) : route.page === 'timeline' ? (
+                  <TimelineView
+                    key={route.id}
+                    client={client}
+                    archive={archiveData}
+                    seriesId={route.id}
+                    viewMode={route.view}
+                    selectedYear={route.year}
+                    columns={grid}
+                    setColumns={setGrid}
+                    scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    onChangeView={(view, year) =>
+                      navigate(
+                        {
+                          page: 'timeline',
+                          id: route.id,
+                          view,
+                          ...(year !== undefined ? { year } : {}),
+                        },
+                        'replace',
+                      )
+                    }
+                    onOpenEvent={openTimelineEvent}
+                    onOpenPhoto={(asset, list) =>
+                      openTimelinePhoto(asset, list, true, false)
+                    }
+                    onStartSlideshow={(list) => {
+                      if (list.length)
+                        openTimelinePhoto(list[0], list, true, true);
+                    }}
+                    onOpenVideo={(asset, playlist) =>
+                      openVideoPlayer({ kind: 'timeline', asset, playlist })
+                    }
+                    onScan={scan}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'timeline_event' ? (
+                  <TimelineEventView
+                    key={route.id}
+                    client={client}
+                    eventId={route.id}
+                    columns={grid}
+                    setColumns={setGrid}
+                    scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    onOpenEvent={openTimelineEvent}
+                    onOpenPhoto={(asset, list) =>
+                      openTimelinePhoto(asset, list, false, false)
+                    }
+                    onStartSlideshow={(list) => {
+                      if (list.length)
+                        openTimelinePhoto(list[0], list, false, true);
+                    }}
+                    onOpenVideo={(asset, playlist) =>
+                      openVideoPlayer({ kind: 'timeline', asset, playlist })
+                    }
+                    onLoaded={setLoadedTimelineEvent}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
                 ) : route.page === 'models' ? (
                   <ModelsView
                     client={client}
@@ -1371,6 +1576,8 @@ function App() {
                     onOpenSeries={(s) => openSeries(s, 'push')}
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
+                    onOpenTimelineEvent={openTimelineEvent}
+                    onOpenTimelineAsset={openTimelineAssetAny}
                     onOpenAlbum={openAlbum}
                     onOpenVideo={(v, list) => {
                       openVideoPlayer({
@@ -1402,6 +1609,8 @@ function App() {
                     onOpenSeries={(s) => openSeries(s, 'push')}
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
+                    onOpenTimelineEvent={openTimelineEvent}
+                    onOpenTimelineAsset={openTimelineAssetAny}
                     onOpenAlbum={openAlbum}
                     onOpenVideo={(v, list) => {
                       openVideoPlayer({
@@ -1447,6 +1656,8 @@ function App() {
         onSelectSeries={(s) => openSeries(s, 'push')}
         onSelectModel={(m) => openModel(m)}
         onSelectTitle={openTitle}
+        onSelectTimelineEvent={(ev) => openTimelineEvent(ev.id)}
+        onSelectTimelineAsset={openTimelineAssetAny}
         onSelectAlbum={openAlbum}
         onSelectVideo={(v) => {
           openVideoPlayer({ kind: 'video', video: v, playlist: [v] });
@@ -1472,6 +1683,13 @@ function App() {
               prev?.kind === 'video'
                 ? { ...prev, video: next }
                 : { kind: 'video', video: next, playlist: [next] },
+            )
+          }
+          onSelectTimelineAsset={(next) =>
+            setPlayerSource((prev) =>
+              prev?.kind === 'timeline'
+                ? { ...prev, asset: next }
+                : { kind: 'timeline', asset: next, playlist: [next] },
             )
           }
           onProgressChange={(itemId, progress) => {
@@ -1510,7 +1728,18 @@ function App() {
           index={lightbox.index}
           playing={lightbox.playing}
           interval={settings?.slideInterval || 3}
-          onOpenAlbum={lightbox.allowOpenAlbum ? openAlbum : undefined}
+          onOpenAlbum={
+            lightbox.allowOpenAlbum
+              ? lightbox.openContainerKind === 'timeline_event'
+                ? openTimelineEvent
+                : openAlbum
+              : undefined
+          }
+          openAlbumLabel={
+            lightbox.openContainerKind === 'timeline_event'
+              ? 'Open event'
+              : 'Open album'
+          }
           onClose={() => {
             setLightbox(null);
             if (document.fullscreenElement)

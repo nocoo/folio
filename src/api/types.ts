@@ -1,12 +1,21 @@
 export type EntityType =
-  'series' | 'model' | 'album' | 'video' | 'image' | 'title' | 'media_item';
+  | 'series'
+  | 'model'
+  | 'album'
+  | 'video'
+  | 'image'
+  | 'title'
+  | 'media_item'
+  | 'timeline_event'
+  | 'timeline_asset';
 export type CurationAction = 'like' | 'mark';
-export type SeriesDomain = 'visual' | 'cinema';
+export type SeriesDomain = 'visual' | 'cinema' | 'timeline';
 export type SeriesUiPreset =
-  'visual' | 'movie' | 'tv' | 'education' | 'children';
+  'visual' | 'movie' | 'tv' | 'education' | 'children' | 'timeline';
 export type SeriesSourceKind =
-  'photo' | 'free' | 'video' | 'cinema_folder' | 'cinema_tv';
+  'photo' | 'free' | 'video' | 'cinema_folder' | 'cinema_tv' | 'timeline_year';
 export type CinemaTitleKind = 'movie' | 'collection' | 'show';
+export type TimelineAssetKind = 'photo' | 'live_photo' | 'raw_photo' | 'video';
 
 export type MediaRoot = {
   id: string;
@@ -34,6 +43,8 @@ export type CurationCounts = {
   image: number;
   title?: number;
   media_item?: number;
+  timeline_event?: number;
+  timeline_asset?: number;
   total: number;
 };
 
@@ -71,9 +82,18 @@ export type Series = {
   seasons?: number;
   mediaItems?: number;
   subtitles?: number;
+  timelineEvents?: number;
+  timelineYears?: number;
+  timelineAssets?: number;
+  timelinePhotos?: number;
+  timelineLivePhotos?: number;
+  timelineVideos?: number;
+  timelineRaws?: number;
+  timelineRawOnly?: number;
   sizeBytes?: number;
   cover: string | null;
   coverIndex: number;
+  coverAssetId?: string | null;
   liked: boolean;
   marked: boolean;
   curatedAt?: number;
@@ -412,6 +432,128 @@ export type ImageItem = {
   note?: string | null;
 };
 
+export type TimelineYearSummary = {
+  year: number;
+  events: number;
+  assets: number;
+  photos: number;
+  livePhotos: number;
+  videos: number;
+  raws: number;
+  rawOnly: number;
+  sizeBytes: number;
+  coverAssetId: string | null;
+  firstDate: string | null;
+  lastDate: string | null;
+};
+
+export type TimelineYearsResponse = {
+  series: Series | null;
+  totals: {
+    years: number;
+    events: number;
+    assets: number;
+    photos: number;
+    livePhotos: number;
+    videos: number;
+    raws: number;
+    rawOnly: number;
+    sizeBytes: number;
+  };
+  years: TimelineYearSummary[];
+};
+
+export type TimelineEvent = {
+  id: string;
+  series: string;
+  seriesName: string;
+  sourceDir: string;
+  year: number;
+  eventDate: string | null;
+  effectiveDate: string;
+  folderName: string;
+  title: string;
+  relDir: string;
+  coverAssetId: string | null;
+  photoCount: number;
+  liveCount: number;
+  videoCount: number;
+  rawCount: number;
+  rawOnlyCount: number;
+  assetCount: number;
+  sizeBytes: number;
+  latestMtimeMs: number;
+  liked: boolean;
+  marked: boolean;
+  curatedAt?: number;
+  note?: string | null;
+};
+
+export type TimelineAsset = {
+  id: string;
+  series: string;
+  seriesName: string;
+  eventId: string;
+  eventTitle: string;
+  eventDate: string | null;
+  effectiveDate: string | null;
+  year: number;
+  idx: number;
+  kind: TimelineAssetKind;
+  filename: string;
+  stem: string;
+  relPath: string;
+  ext: string;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+  sizeBytes: number;
+  totalBytes: number;
+  mtimeMs: number;
+  capturedAt: number;
+  hasLiveVideo: boolean;
+  liveVideoRelPath: string | null;
+  liveVideoSizeBytes: number;
+  hasRaw: boolean;
+  rawRelPath: string | null;
+  rawFormat: string | null;
+  rawSizeBytes: number;
+  xmpRelPath: string | null;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  liked: boolean;
+  marked: boolean;
+  curatedAt?: number;
+  note?: string | null;
+};
+
+export type TimelineEventsResponse = PageResult<TimelineEvent> & {
+  series: Series;
+};
+
+export type TimelineAssetsResponse = PageResult<TimelineAsset> & {
+  series: Series;
+};
+
+export type TimelineAdjacentEvent = {
+  id: string;
+  title: string;
+  effectiveDate: string;
+  year: number;
+};
+
+export type TimelineEventDetailResponse = {
+  event: TimelineEvent;
+  series: Series;
+  prevEvent: TimelineAdjacentEvent | null;
+  nextEvent: TimelineAdjacentEvent | null;
+};
+
+export type TimelineEventPreviewsResponse = {
+  eventId: string;
+  previews: Record<string, string>;
+};
+
 export type LightboxPhoto = {
   id: string;
   albumId: string;
@@ -425,6 +567,15 @@ export type LightboxPhoto = {
   mtimeMs?: number | null;
   liked: boolean;
   marked: boolean;
+  entityType?: 'image' | 'timeline_asset';
+  viewUrl?: string;
+  thumbUrl?: string;
+  downloadUrl?: string;
+  liveVideoUrl?: string | null;
+  rawDownloadUrl?: string | null;
+  rawFormat?: string | null;
+  rawSizeBytes?: number;
+  isRawOnly?: boolean;
 };
 
 export type AlbumPreviewsResponse = {
@@ -451,6 +602,9 @@ export type ArchiveStats = {
   seasons?: number;
   mediaItems?: number;
   subtitles?: number;
+  timelineEvents?: number;
+  timelineYears?: number;
+  timelineAssets?: number;
   sizeBytes?: number;
   curations: CurationSummary;
   lastScan: ScanRun | null;
@@ -503,6 +657,8 @@ export type SearchResponse = {
   videos: Video[];
   images: ImageItem[];
   titles?: CinemaTitle[];
+  timelineEvents?: TimelineEvent[];
+  timelineAssets?: TimelineAsset[];
   pagination?: {
     total: number;
     page: number;

@@ -3,8 +3,14 @@ import { fileURLToPath } from 'node:url';
 import { StudioSeriesAdapter } from './studio.mjs';
 import { GenericSeriesAdapter } from './generic.mjs';
 import { CinemaSeriesAdapter } from './cinema.mjs';
+import { TimelineSeriesAdapter } from './timeline.mjs';
 
-export { StudioSeriesAdapter, GenericSeriesAdapter, CinemaSeriesAdapter };
+export {
+  StudioSeriesAdapter,
+  GenericSeriesAdapter,
+  CinemaSeriesAdapter,
+  TimelineSeriesAdapter,
+};
 export {
   SeriesAdapter,
   collator,
@@ -31,6 +37,7 @@ export class SeriesRegistry {
       studio: StudioSeriesAdapter,
       generic: GenericSeriesAdapter,
       cinema: CinemaSeriesAdapter,
+      timeline: TimelineSeriesAdapter,
       ...adapters,
     };
     this.series = new Map();

@@ -13,6 +13,8 @@ export function emptySearchResponse(query = ''): SearchResponse {
     videos: [],
     images: [],
     titles: [],
+    timelineEvents: [],
+    timelineAssets: [],
   };
 }
 

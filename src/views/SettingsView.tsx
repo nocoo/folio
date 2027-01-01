@@ -58,10 +58,11 @@ export function SettingsView({
   onAddCinemaLibrary?: (config: {
     id: string;
     name: string;
+    domain?: 'cinema' | 'timeline';
     uiPreset: SeriesUiPreset;
     rootId: string | null;
     dir: string;
-    kind: 'cinema_folder' | 'cinema_tv';
+    kind: 'cinema_folder' | 'cinema_tv' | 'timeline_year';
     group: string;
   }) => Promise<void>;
   onToggleSeries?: (id: string, enabled: boolean) => Promise<void>;
@@ -69,8 +70,12 @@ export function SettingsView({
 }) {
   const roots: MediaRoot[] = settings?.roots ?? [];
   const allSeries = settings?.series ?? [];
-  const visualSeries = allSeries.filter((s) => s.domain !== 'cinema');
-  const cinemaSeries = allSeries.filter((s) => s.domain === 'cinema');
+  const visualSeries = allSeries.filter(
+    (s) => s.domain !== 'cinema' && s.domain !== 'timeline',
+  );
+  const managedSeries = allSeries.filter(
+    (s) => s.domain === 'cinema' || s.domain === 'timeline',
+  );
   const sources = visualSeries
     .filter((s) => s.enabled)
     .flatMap((s) => s.sources.map((source) => ({ id: s.id, ...source })));
@@ -85,9 +90,9 @@ export function SettingsView({
   const [libPreset, setLibPreset] = useState<SeriesUiPreset>('movie');
   const [libRootId, setLibRootId] = useState<string>('');
   const [libDir, setLibDir] = useState('');
-  const [libKind, setLibKind] = useState<'cinema_folder' | 'cinema_tv'>(
-    'cinema_folder',
-  );
+  const [libKind, setLibKind] = useState<
+    'cinema_folder' | 'cinema_tv' | 'timeline_year'
+  >('cinema_folder');
   const [savingLib, setSavingLib] = useState(false);
 
   const handleAddRoot = async (e: React.FormEvent) => {
@@ -110,23 +115,27 @@ export function SettingsView({
 
   const handleAddLibrary = async (e: React.FormEvent) => {
     e.preventDefault();
+    const effectiveDir =
+      libDir.trim() || (libKind === 'timeline_year' ? '.' : '');
     if (
       !onAddCinemaLibrary ||
       !libId.trim() ||
       !libName.trim() ||
-      !libDir.trim()
+      !effectiveDir
     )
       return;
     setSavingLib(true);
     try {
+      const isTimeline = libKind === 'timeline_year';
       await onAddCinemaLibrary({
         id: libId.trim().toLowerCase(),
         name: libName.trim(),
-        uiPreset: libPreset,
+        domain: isTimeline ? 'timeline' : 'cinema',
+        uiPreset: isTimeline ? 'timeline' : libPreset,
         rootId: libRootId || null,
-        dir: libDir.trim(),
+        dir: effectiveDir,
         kind: libKind,
-        group: libName.trim(),
+        group: isTimeline ? 'Timeline' : libName.trim(),
       });
       setLibId('');
       setLibName('');
@@ -233,7 +242,9 @@ export function SettingsView({
 
       <LayerCard>
         <LayerCard.Header divided>
-          <LayerCard.Title>Cinema Roots &amp; Libraries</LayerCard.Title>
+          <LayerCard.Title>
+            Media Roots, Cinema &amp; Timeline Libraries
+          </LayerCard.Title>
         </LayerCard.Header>
         <LayerCard.Body className="settings-body">
           {roots.length > 0 && (
@@ -309,9 +320,9 @@ export function SettingsView({
             </form>
           )}
 
-          {cinemaSeries.length > 0 && (
+          {managedSeries.length > 0 && (
             <LayerCard.Well className="source-list">
-              {cinemaSeries.map((s) => (
+              {managedSeries.map((s) => (
                 <div key={s.id} className="source-row">
                   <span className="source-dir">
                     <strong>{s.name}</strong>
@@ -322,7 +333,10 @@ export function SettingsView({
                   </span>
                   <div className="cinema-settings-row-actions">
                     <Badge variant="outline">
-                      {s.rootId || 'default'} · {s.titles || 0} titles
+                      {s.rootId || 'default'} ·{' '}
+                      {s.domain === 'timeline'
+                        ? `${s.timelineEvents || 0} events · ${s.timelineAssets || 0} items`
+                        : `${s.titles || 0} titles`}
                     </Badge>
                     {onToggleSeries && (
                       <Switch
@@ -357,24 +371,28 @@ export function SettingsView({
           {onAddCinemaLibrary && (
             <form className="cinema-settings-form" onSubmit={handleAddLibrary}>
               <span className="cinema-settings-heading">
-                Add Cinema directory (Contract A / Contract B)
+                Add Cinema or Timeline library (Contract A / B / C)
               </span>
               <div className="cinema-settings-grid">
                 <Input
                   aria-label="Library ID"
-                  placeholder="ID (e.g. anime)"
+                  placeholder="ID (e.g. timeline or anime)"
                   value={libId}
                   onChange={(e) => setLibId(e.target.value)}
                 />
                 <Input
                   aria-label="Library name"
-                  placeholder="Name (e.g. Anime)"
+                  placeholder="Name (e.g. Photo Timeline)"
                   value={libName}
                   onChange={(e) => setLibName(e.target.value)}
                 />
                 <Input
                   aria-label="Relative directory"
-                  placeholder="Subdir (e.g. anime or .)"
+                  placeholder={
+                    libKind === 'timeline_year'
+                      ? 'Subdir (default .)'
+                      : 'Subdir (e.g. anime or .)'
+                  }
                   className="mono-input"
                   value={libDir}
                   onChange={(e) => setLibDir(e.target.value)}
@@ -382,29 +400,45 @@ export function SettingsView({
                 <Choice
                   label="Directory structure contract"
                   value={libKind}
-                  change={(v) => setLibKind(v as 'cinema_folder' | 'cinema_tv')}
+                  change={(v) => {
+                    const next = v as
+                      'cinema_folder' | 'cinema_tv' | 'timeline_year';
+                    setLibKind(next);
+                    if (next === 'timeline_year') {
+                      setLibPreset('timeline');
+                      if (!libDir.trim()) setLibDir('.');
+                    } else if (libPreset === 'timeline') {
+                      setLibPreset('movie');
+                    }
+                  }}
                   options={[
                     {
                       value: 'cinema_folder',
-                      label: 'Contract A · 1-level folder',
+                      label: 'Contract A · 1-level Cinema',
                     },
                     {
                       value: 'cinema_tv',
                       label: 'Contract B · 3-level TV',
                     },
+                    {
+                      value: 'timeline_year',
+                      label: 'Contract C · Year / Event Timeline',
+                    },
                   ]}
                 />
-                <Choice
-                  label="Category preset"
-                  value={libPreset}
-                  change={(v) => setLibPreset(v as SeriesUiPreset)}
-                  options={[
-                    { value: 'movie', label: 'Movies' },
-                    { value: 'tv', label: 'TV' },
-                    { value: 'education', label: 'Education' },
-                    { value: 'children', label: 'Children' },
-                  ]}
-                />
+                {libKind !== 'timeline_year' && (
+                  <Choice
+                    label="Category preset"
+                    value={libPreset}
+                    change={(v) => setLibPreset(v as SeriesUiPreset)}
+                    options={[
+                      { value: 'movie', label: 'Movies' },
+                      { value: 'tv', label: 'TV' },
+                      { value: 'education', label: 'Education' },
+                      { value: 'children', label: 'Children' },
+                    ]}
+                  />
+                )}
                 <Choice
                   label="Media root"
                   value={libRootId || '__default__'}
@@ -429,7 +463,11 @@ export function SettingsView({
                       aria-hidden="true"
                     />
                   }
-                  disabled={!libId.trim() || !libName.trim() || !libDir.trim()}
+                  disabled={
+                    !libId.trim() ||
+                    !libName.trim() ||
+                    (libKind !== 'timeline_year' && !libDir.trim())
+                  }
                 >
                   Add library
                 </Button>

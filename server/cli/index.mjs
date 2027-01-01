@@ -3,6 +3,7 @@ import { DEFAULT_PAGE_SIZE, openRepository } from '../domain/db.mjs';
 import { ENTITY_TYPES } from '../domain/schema.mjs';
 import { safePath, scan, verifyArchiveRoot } from '../domain/scanner.mjs';
 import { readImageDimensions } from '../http/dimensions.mjs';
+import { readExifMetaSync } from '../http/exif.mjs';
 
 const BOOL_FLAGS = new Set([
   'json',
@@ -19,6 +20,10 @@ const BOOL_FLAGS = new Set([
   'enabled',
   'disabled',
   'include-free',
+  'has-raw',
+  'has-live',
+  'has-video',
+  'raw-only',
 ]);
 
 const VALUE_FLAGS = new Set([
@@ -48,6 +53,8 @@ const VALUE_FLAGS = new Set([
   'max-year',
   'min-items',
   'max-items',
+  'year',
+  'event',
   'q',
   'letter',
   'sort',
@@ -82,6 +89,10 @@ const COMMAND_ARITY = {
   'root:rm': [3, 3],
   'titles:list': [2, 2],
   'titles:show': [3, 3],
+  'timeline:years': [2, 2],
+  'timeline:events': [2, 2],
+  'timeline:event': [3, 3],
+  'timeline:assets': [2, 2],
   'models:list': [2, 2],
   'models:show': [3, 3],
   'models:rename': [4, 4],
@@ -148,6 +159,38 @@ const COMMAND_FLAGS = {
     'limit',
   ],
   'titles:show': [],
+  'timeline:years': ['series'],
+  'timeline:events': [
+    'series',
+    'year',
+    'q',
+    'has-raw',
+    'has-live',
+    'has-video',
+    'raw-only',
+    'liked',
+    'marked',
+    'sort',
+    'order',
+    'page',
+    'limit',
+  ],
+  'timeline:event': [],
+  'timeline:assets': [
+    'series',
+    'event',
+    'year',
+    'q',
+    'kind',
+    'has-raw',
+    'has-live',
+    'liked',
+    'marked',
+    'sort',
+    'order',
+    'page',
+    'limit',
+  ],
   'series:enable': [],
   'series:disable': [],
   'series:rm': [],
@@ -376,6 +419,7 @@ Commands:
   series ...             list | show | add | enable | disable | rm | source add|rm
   root ...               list | add | rm
   titles ...             list | show
+  timeline ...           years | events | event | assets
   models ...             list | show | rename | merge | alias list|add|rm
   albums ...             list | show
   videos ...             list
@@ -500,6 +544,7 @@ export async function runCli(
         mediaRoot: effectiveMediaRoot,
         seriesId: flags.series ? String(flags.series) : null,
         readDimensions: flags.dimensions ? readImageDimensions : null,
+        readExifMeta: readExifMetaSync,
       });
       emit(result);
       return 0;
@@ -594,6 +639,72 @@ export async function runCli(
       }
     }
 
+    if (cmd === 'timeline') {
+      if (sub === 'years') {
+        const data = repo.getTimelineYears(
+          flags.series ? String(flags.series) : null,
+        );
+        if (!data)
+          throw Object.assign(
+            new Error(`Timeline series not found: ${flags.series}`),
+            { status: 404 },
+          );
+        emit(data);
+        return 0;
+      }
+      if (sub === 'events') {
+        emit(
+          repo.listTimelineEvents({
+            seriesId: flags.series ? String(flags.series) : null,
+            year: flags.year !== undefined ? Number(flags.year) : null,
+            q: flags.q ? String(flags.q) : '',
+            hasRaw: !!flags['has-raw'],
+            hasLive: !!flags['has-live'],
+            hasVideo: !!flags['has-video'],
+            rawOnly: !!flags['raw-only'],
+            liked: !!flags.liked,
+            marked: !!flags.marked,
+            sort: flags.sort ? String(flags.sort) : 'date',
+            order: flags.order ? String(flags.order) : null,
+            page: Number(flags.page || 1),
+            pageSize: Number(flags.limit || DEFAULT_PAGE_SIZE),
+          }),
+        );
+        return 0;
+      }
+      if (sub === 'event') {
+        const id = requireArg(positionals[2], '<eventId>');
+        const detail = repo.getTimelineEvent(id);
+        if (!detail)
+          throw Object.assign(new Error(`Timeline event not found: ${id}`), {
+            status: 404,
+          });
+        emit(detail);
+        return 0;
+      }
+      if (sub === 'assets') {
+        emit(
+          repo.listTimelineAssets({
+            seriesId: flags.series ? String(flags.series) : null,
+            eventId: flags.event ? String(flags.event) : null,
+            year: flags.year !== undefined ? Number(flags.year) : null,
+            q: flags.q ? String(flags.q) : '',
+            kind: flags.kind ? String(flags.kind) : 'all',
+            hasRaw: !!flags['has-raw'],
+            hasLive: !!flags['has-live'],
+            liked: !!flags.liked,
+            marked: !!flags.marked,
+            sort: flags.sort ? String(flags.sort) : null,
+            order: flags.order ? String(flags.order) : null,
+            page: Number(flags.page || 1),
+            pageSize: Number(flags.limit || DEFAULT_PAGE_SIZE),
+          }),
+        );
+        return 0;
+      }
+      throw usageError('Usage: folio timeline <years|events|event|assets>');
+    }
+
     if (cmd === 'series') {
       if (sub === 'list') {
         emit(repo.listSeries({ includeDisabled: !!flags.all }));
@@ -612,6 +723,7 @@ export async function runCli(
       if (sub === 'add') {
         const id = requireArg(positionals[2], '<seriesId>');
         const name = requireArg(flags.name, '--name <name>');
+        const existingSeries = repo.getSeries(id);
         const patch = { id, name: String(name) };
         if (flags.domain !== undefined) patch.domain = String(flags.domain);
         if (flags.preset !== undefined) patch.uiPreset = String(flags.preset);
@@ -623,6 +735,14 @@ export async function runCli(
           patch.photoPattern = String(flags['photo-pattern']);
         if (flags['video-pattern'] !== undefined)
           patch.videoPattern = String(flags['video-pattern']);
+        if (
+          !existingSeries &&
+          (patch.domain === 'timeline' || patch.adapter === 'timeline')
+        ) {
+          patch.sources = [
+            { dir: '.', kind: 'timeline_year', group: 'Timeline' },
+          ];
+        }
         emit(repo.upsertSeries(patch));
         return 0;
       }

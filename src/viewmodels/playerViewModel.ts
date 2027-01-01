@@ -7,9 +7,9 @@ import type {
 import { formatEpisodeCode } from './cinemaViewModel';
 
 export type StageVideoSource = {
-  kind: 'cinema' | 'video';
+  kind: 'cinema' | 'video' | 'timeline';
   id: string;
-  curationKind: 'media_item' | 'video';
+  curationKind: 'media_item' | 'video' | 'timeline_asset';
   title: string;
   collectionTitle: string;
   subtitle: string;

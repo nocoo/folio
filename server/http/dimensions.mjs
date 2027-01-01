@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { isRawPath, parseExifMeta, readRawPreviewSync } from './exif.mjs';
 
 const cache = new Map();
 const MAX_CACHE = 5000;
@@ -93,11 +94,28 @@ function parseJpeg(buf) {
 }
 
 export function parseImageDimensions(buf) {
-  return parsePng(buf) || parseJpeg(buf) || parseWebp(buf) || parseGif(buf);
+  const png = parsePng(buf);
+  if (png) return png;
+  const jpeg = parseJpeg(buf);
+  if (jpeg) {
+    const { orientation } = parseExifMeta(buf);
+    if (orientation >= 5 && orientation <= 8) {
+      return [jpeg[1], jpeg[0]];
+    }
+    return jpeg;
+  }
+  return parseWebp(buf) || parseGif(buf);
 }
 
 export async function readImageDimensions(filePath) {
   if (cache.has(filePath)) return cache.get(filePath);
+  if (isRawPath(filePath)) {
+    const preview = readRawPreviewSync(filePath);
+    const dims = preview?.jpeg ? parseImageDimensions(preview.jpeg) : null;
+    if (cache.size >= MAX_CACHE) cache.clear();
+    cache.set(filePath, dims);
+    return dims;
+  }
   let handle;
   try {
     handle = await fs.open(filePath, 'r');

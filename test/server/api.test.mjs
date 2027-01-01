@@ -1281,3 +1281,306 @@ test('real FFmpeg HLS-fMP4 zero-copy remux streams segments and cleans up sessio
     await f.close();
   }
 });
+
+test('GET /api/live enforces system1-live contract: no PIN, exact headers/schema, and 503 on DB error', async () => {
+  const pkg = JSON.parse(
+    await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'),
+  );
+  // 1. Healthy 200 even with PIN enabled and zero cookies/auth headers!
+  const f = await start({ settings: { pinEnabled: true, pin: '4321' } });
+  try {
+    const res = await fetch(`${f.url}/api/live`, { redirect: 'manual' });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe(
+      'application/json; charset=utf-8',
+    );
+    expect(res.headers.get('cache-control')).toContain('no-store');
+    expect(res.headers.get('x-robots-tag')).toContain('noindex');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    const raw = await res.text();
+    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(4096);
+    const body = JSON.parse(raw);
+    expect(body).toEqual({
+      status: 'ok',
+      version: pkg.version,
+      checks: { db: 'ok' },
+    });
+    expect(body.version).toMatch(/^\d+\.\d+\.\d+$/);
+
+    // HEAD probe also returns 200 with required headers
+    const headRes = await fetch(`${f.url}/api/live`, {
+      method: 'HEAD',
+      redirect: 'manual',
+    });
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get('x-robots-tag')).toContain('noindex');
+
+    // Existing /api/health remains unaffected
+    const health = await (await fetch(`${f.url}/api/health`)).json();
+    expect(health.ok).toBe(true);
+    expect(health.version).toBe(pkg.version);
+  } finally {
+    await f.close();
+  }
+
+  // 2. Degraded/Down 503 when DB check fails
+  const origError = console.error;
+  const errCalls = [];
+  console.error = (...args) => errCalls.push(args);
+  const fDown = await start({
+    settings: { pinEnabled: true },
+    liveDbCheck: () => {
+      throw new Error('simulated_db_failure');
+    },
+  });
+  try {
+    const res = await fetch(`${fDown.url}/api/live`, { redirect: 'manual' });
+    expect(res.status).toBe(503);
+    expect(res.headers.get('content-type')).toBe(
+      'application/json; charset=utf-8',
+    );
+    expect(res.headers.get('cache-control')).toContain('no-store');
+    expect(res.headers.get('x-robots-tag')).toContain('noindex');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    const body = await res.json();
+    expect(body).toEqual({
+      status: 'down',
+      version: pkg.version,
+      checks: { db: 'error' },
+    });
+    expect(errCalls.length).toBeGreaterThanOrEqual(1);
+  } finally {
+    console.error = origError;
+    await fDown.close();
+  }
+});
+
+test('Timeline API serves years, events, waterfall assets, Live Photo Range, pure RAW .CR3 preview/download, and video playback', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolveMediaBinaries } =
+    await import('../../server/http/playback.mjs');
+  const { ffmpegBin } = resolveMediaBinaries();
+
+  const f = await start({ settings: { pinEnabled: false } });
+  const tlVol = path.join(f.root, 'timeline-vol');
+  try {
+    let sampleJpg;
+    try {
+      const jpgPath = path.join(f.root, 'sample-tl.jpg');
+      execFileSync(
+        ffmpegBin,
+        [
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          'color=c=0x1e3a5f:s=320x240:d=1',
+          '-frames:v',
+          '1',
+          jpgPath,
+        ],
+        { stdio: 'ignore' },
+      );
+      sampleJpg = await fs.readFile(jpgPath);
+    } catch {
+      const sof = Buffer.alloc(19);
+      sof[0] = 0xff;
+      sof[1] = 0xc0;
+      sof.writeUInt16BE(17, 2);
+      sof[4] = 8;
+      sof.writeUInt16BE(240, 5);
+      sof.writeUInt16BE(320, 7);
+      sof[9] = 3;
+      const pad = Buffer.alloc(1200, 0x42);
+      const com = Buffer.alloc(4);
+      com[0] = 0xff;
+      com[1] = 0xfe;
+      com.writeUInt16BE(pad.length + 2, 2);
+      sampleJpg = Buffer.concat([
+        Buffer.from([0xff, 0xd8]),
+        sof,
+        com,
+        pad,
+        Buffer.from([0xff, 0xd9]),
+      ]);
+    }
+
+    const box = (type, payload) => {
+      const out = Buffer.alloc(8 + payload.length);
+      out.writeUInt32BE(out.length, 0);
+      out.write(type, 4, 4, 'ascii');
+      payload.copy(out, 8);
+      return out;
+    };
+    const sampleCr3 = Buffer.concat([
+      box('ftyp', Buffer.from('crx \x00\x00\x00\x01crx isom', 'latin1')),
+      box(
+        'moov',
+        box(
+          'uuid',
+          Buffer.concat([
+            Buffer.from('85c0b687820f11e08111f4ce462b6a48', 'hex'),
+            box('PRVW', Buffer.concat([Buffer.alloc(16), sampleJpg])),
+          ]),
+        ),
+      ),
+    ]);
+
+    await fs.mkdir(path.join(tlVol, 'Lightroom'), { recursive: true });
+    await fs.writeFile(path.join(tlVol, 'Lightroom', 'ignore.jpg'), sampleJpg);
+
+    const ev2021 = path.join(tlVol, '2021', '2021-01-24 City Museum');
+    await fs.mkdir(path.join(ev2021, 'raw'), { recursive: true });
+    await fs.writeFile(path.join(ev2021, 'IMG_0001.JPG'), sampleJpg);
+    await fs.writeFile(
+      path.join(ev2021, 'IMG_0001.MOV'),
+      Buffer.from('0123456789live'),
+    );
+    await fs.writeFile(path.join(ev2021, 'raw', 'IMG_0001.CR3'), sampleCr3);
+    await fs.writeFile(
+      path.join(ev2021, 'CLIP_0009.MP4'),
+      Buffer.from('0123456789video'),
+    );
+
+    const ev2024 = path.join(tlVol, '2024', '2024-06-26 Studio Session');
+    await fs.mkdir(path.join(ev2024, 'raw'), { recursive: true });
+    await fs.writeFile(path.join(ev2024, 'raw', 'RAW_001.CR3'), sampleCr3);
+
+    expect(
+      (
+        await fetch(`${f.url}/api/roots`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'timeline',
+            name: 'Photo Timeline',
+            path: tlVol,
+          }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${f.url}/api/series`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'timeline',
+            name: 'Photo Timeline',
+            domain: 'timeline',
+            rootId: 'timeline',
+          }),
+        })
+      ).status,
+    ).toBe(200);
+
+    const scanRes = await (
+      await fetch(`${f.url}/api/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ seriesId: 'timeline' }),
+      })
+    ).json();
+    expect(scanRes.ok).toBe(true);
+
+    const years = await (
+      await fetch(`${f.url}/api/timeline/timeline/years`)
+    ).json();
+    expect(years.totals).toMatchObject({
+      years: 2,
+      events: 2,
+      assets: 3,
+      livePhotos: 1,
+      videos: 1,
+      raws: 2,
+      rawOnly: 1,
+    });
+
+    const eventsRes = await (
+      await fetch(`${f.url}/api/timeline/timeline/events`)
+    ).json();
+    expect(eventsRes.total).toBe(2);
+    const evDetail = await (
+      await fetch(`${f.url}/api/timeline/events/${eventsRes.items[0].id}`)
+    ).json();
+    expect(evDetail.event.title).toBe('Studio Session');
+    expect(evDetail.nextEvent.title).toBe('City Museum');
+
+    const assetsRes = await (
+      await fetch(`${f.url}/api/timeline/timeline/assets`)
+    ).json();
+    expect(assetsRes.total).toBe(3);
+
+    const liveAsset = assetsRes.items.find((a) => a.kind === 'live_photo');
+    const rawAsset = assetsRes.items.find((a) => a.kind === 'raw_photo');
+    const vidAsset = assetsRes.items.find((a) => a.kind === 'video');
+    expect(liveAsset.hasRaw).toBe(true);
+    expect(rawAsset.width).toBe(320);
+    expect(rawAsset.height).toBe(240);
+
+    const liveRes = await fetch(
+      `${f.url}/api/timeline/assets/${liveAsset.id}/live`,
+      { headers: { Range: 'bytes=0-3' } },
+    );
+    expect(liveRes.status).toBe(206);
+    expect(await liveRes.text()).toBe('0123');
+
+    const rawDl = await fetch(
+      `${f.url}/api/timeline/assets/${liveAsset.id}/raw`,
+    );
+    expect(rawDl.status).toBe(200);
+    expect(rawDl.headers.get('content-disposition')).toContain('attachment');
+
+    const rawThumb = await fetch(
+      `${f.url}/api/timeline/assets/${rawAsset.id}/thumb?w=560`,
+    );
+    expect(rawThumb.status).toBe(200);
+    const rawThumbBytes = Buffer.from(await rawThumb.arrayBuffer());
+    expect(rawThumbBytes[0]).toBe(0xff);
+    expect(rawThumbBytes[1]).toBe(0xd8);
+
+    const rawView = await fetch(
+      `${f.url}/api/timeline/assets/${rawAsset.id}/view`,
+    );
+    expect(rawView.status).toBe(200);
+    const rawViewBytes = Buffer.from(await rawView.arrayBuffer());
+    expect(rawViewBytes[0]).toBe(0xff);
+    expect(rawViewBytes[1]).toBe(0xd8);
+
+    const prevRes = await fetch(
+      `${f.url}/api/timeline/events/${evDetail.event.id}/previews`,
+    );
+    expect(prevRes.status).toBe(200);
+    const prevBody = await prevRes.json();
+    expect(prevBody.eventId).toBe(evDetail.event.id);
+
+    const playRes = await fetch(
+      `${f.url}/api/timeline/assets/${vidAsset.id}/play`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quality: 'auto' }),
+      },
+    );
+    expect(playRes.status).toBe(200);
+    const playBody = await playRes.json();
+    expect(playBody.externalUrl).toContain('pt=');
+
+    await fetch(`${f.url}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinEnabled: true }),
+    });
+    expect(
+      (await fetch(`${f.url}/api/timeline/assets/${vidAsset.id}/stream`))
+        .status,
+    ).toBe(401);
+    const signedStream = await fetch(playBody.externalUrl, {
+      headers: { Range: 'bytes=0-3' },
+    });
+    expect(signedStream.status).toBe(206);
+    expect(await signedStream.text()).toBe('0123');
+  } finally {
+    await f.close();
+  }
+});

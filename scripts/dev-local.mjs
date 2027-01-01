@@ -16,8 +16,9 @@ const photoCacheDir = path.resolve(
 );
 const mediaRoot = path.join(fixtureRoot, 'media');
 const moviesRoot = path.join(fixtureRoot, 'movies');
+const timelineRoot = path.join(fixtureRoot, 'timeline');
 const dataDir = path.join(fixtureRoot, 'data');
-const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v8');
+const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v9');
 const port = Number(process.env.PORT || 7074);
 const host = process.env.HOST || '127.0.0.1';
 const shouldReset = process.argv.includes('--reset');
@@ -490,8 +491,126 @@ async function seedFixture() {
   // Multi-root Cinema synthetic archive mirroring Contract A (movie/education/children) & Contract B (tv).
   await seedCinemaFixture(moviesRoot, sampleMp4);
 
+  // Multi-year Timeline synthetic archive mirroring Contract C (year -> event -> photos/live/raw/videos).
+  await seedTimelineFixture(timelineRoot, photoPool, sampleMp4);
+
   await fs.writeFile(markerFile, `${new Date().toISOString()}\n`);
   return true;
+}
+
+function buildSyntheticCr3(jpegBytes) {
+  const box = (type, payload) => {
+    const out = Buffer.alloc(8 + payload.length);
+    out.writeUInt32BE(out.length, 0);
+    out.write(type, 4, 4, 'ascii');
+    payload.copy(out, 8);
+    return out;
+  };
+  const ftyp = box(
+    'ftyp',
+    Buffer.from('crx \x00\x00\x00\x01crx isom', 'latin1'),
+  );
+  const prvw = box('PRVW', Buffer.concat([Buffer.alloc(16), jpegBytes]));
+  const uuid = box(
+    'uuid',
+    Buffer.concat([
+      Buffer.from('85c0b687820f11e08111f4ce462b6a48', 'hex'),
+      prvw,
+    ]),
+  );
+  return Buffer.concat([ftyp, box('moov', uuid)]);
+}
+
+async function seedTimelineFixture(rootDir, photoPool, sampleMp4) {
+  await fs.mkdir(rootDir, { recursive: true });
+  // Non-year dirs that Contract C must ignore
+  await fs.mkdir(path.join(rootDir, 'Lightroom', 'Previews'), {
+    recursive: true,
+  });
+  await fs.writeFile(
+    path.join(rootDir, 'Lightroom', 'Catalog.lrcat'),
+    'mock-lightroom',
+  );
+
+  let idx = 0;
+  const nextPhoto = () => photoPool[idx++ % photoPool.length];
+
+  // 2003: Date-only folder
+  const ev2003 = path.join(rootDir, '2003', '2003-06-13');
+  await fs.mkdir(ev2003, { recursive: true });
+  for (let i = 1; i <= 5; i++) {
+    await fs.writeFile(
+      path.join(ev2003, `DSC_${String(i).padStart(4, '0')}.JPG`),
+      nextPhoto(),
+    );
+  }
+
+  // 2016: Non-date folder (iPhone) with Live Photos + standalone video
+  const ev2016 = path.join(rootDir, '2016', 'iPhone');
+  await fs.mkdir(ev2016, { recursive: true });
+  for (let i = 1; i <= 6; i++) {
+    const stem = `IMG_${String(1000 + i)}`;
+    await fs.writeFile(path.join(ev2016, `${stem}.JPG`), nextPhoto());
+    if (i <= 2) {
+      await fs.copyFile(sampleMp4, path.join(ev2016, `${stem}.MOV`));
+    }
+  }
+  await fs.copyFile(sampleMp4, path.join(ev2016, 'CLIP_2016.MP4'));
+
+  // 2021: Named event with photos, Live Photos, companion RAW+XMP, ignored Originals/, GoPro video
+  const ev2021 = path.join(rootDir, '2021', '2021-01-24 City Museum');
+  await fs.mkdir(path.join(ev2021, 'raw'), { recursive: true });
+  await fs.mkdir(path.join(ev2021, 'Originals'), { recursive: true });
+  await fs.mkdir(path.join(ev2021, 'GoPro'), { recursive: true });
+  for (let i = 1; i <= 10; i++) {
+    const stem = `IMG_${String(2000 + i)}`;
+    const jpg = nextPhoto();
+    await fs.writeFile(path.join(ev2021, `${stem}.JPG`), jpg);
+    if (i <= 2) {
+      await fs.copyFile(sampleMp4, path.join(ev2021, `${stem}.MOV`));
+    }
+    if (i <= 4) {
+      await fs.writeFile(
+        path.join(ev2021, 'raw', `${stem}.CR3`),
+        buildSyntheticCr3(jpg),
+      );
+      await fs.writeFile(
+        path.join(ev2021, 'raw', `${stem}.xmp`),
+        '<x:xmpmeta/>',
+      );
+    }
+  }
+  await fs.writeFile(
+    path.join(ev2021, 'Originals', 'IMG_2001.JPG'),
+    nextPhoto(),
+  );
+  await fs.copyFile(sampleMp4, path.join(ev2021, 'GoPro', 'GX010001.MP4'));
+
+  // 2023: Autumn Walk mixed event
+  const ev2023 = path.join(rootDir, '2023', '2023-10-18 Autumn Botanical Walk');
+  await fs.mkdir(path.join(ev2023, 'raw'), { recursive: true });
+  for (let i = 1; i <= 8; i++) {
+    const stem = `DSC_${String(3000 + i)}`;
+    const jpg = nextPhoto();
+    await fs.writeFile(path.join(ev2023, `${stem}.JPG`), jpg);
+    if (i % 2 === 0) {
+      await fs.writeFile(
+        path.join(ev2023, 'raw', `${stem}.CR3`),
+        buildSyntheticCr3(jpg),
+      );
+    }
+  }
+
+  // 2024: Pure RAW event (only raw/*.CR3 with embedded JPEG previews)
+  const ev2024 = path.join(rootDir, '2024', '2024-06-26 Studio Session');
+  await fs.mkdir(path.join(ev2024, 'raw'), { recursive: true });
+  for (let i = 1; i <= 6; i++) {
+    const stem = `RAW_${String(i).padStart(4, '0')}`;
+    await fs.writeFile(
+      path.join(ev2024, 'raw', `${stem}.CR3`),
+      buildSyntheticCr3(nextPhoto()),
+    );
+  }
 }
 
 async function seedCinemaFixture(rootDir, sampleMp4) {
@@ -1087,10 +1206,28 @@ if (seeded || !server.folio.repo.getRoot('movies')) {
     });
   }
 }
+if (seeded || !server.folio.repo.getRoot('timeline')) {
+  server.folio.repo.upsertRoot({
+    id: 'timeline',
+    name: 'Timeline Volume',
+    path: timelineRoot,
+  });
+  server.folio.repo.upsertSeries({
+    id: 'timeline',
+    name: 'Photo Timeline',
+    domain: 'timeline',
+    uiPreset: 'timeline',
+    rootId: 'timeline',
+    adapter: 'timeline',
+    enabled: true,
+    sources: [{ dir: '.', kind: 'timeline_year', group: 'Timeline' }],
+  });
+}
 if (
   seeded ||
   server.folio.repo.listAlbums().total === 0 ||
-  server.folio.repo.listCinemaTitles().total === 0
+  server.folio.repo.listCinemaTitles().total === 0 ||
+  server.folio.repo.listTimelineEvents().total === 0
 ) {
   await server.folio.refresh();
 }

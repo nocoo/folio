@@ -511,6 +511,8 @@ test('server-backed 5-layer curation viewmodel handles optimistic toggle and err
     'series',
     'model',
     'title',
+    'timeline_event',
+    'timeline_asset',
     'album',
     'video',
     'image',
@@ -2083,4 +2085,237 @@ test('buffer hysteresis gate, contiguous buffer calculation, hls.js config and 3
   expect(cfg.maxBufferLength).toBeGreaterThanOrEqual(60);
   expect(cfg.maxBufferSize).toBeGreaterThanOrEqual(200_000_000);
   expect(cfg.backBufferLength).toBe(45);
+});
+
+test('Timeline viewmodel, routing, navigation fallback, and client URLs work', async () => {
+  const {
+    formatTimelineDate,
+    formatTimelineYearChipMeta,
+    groupTimelineEventsByYear,
+    resolveTimelineViewMode,
+    timelineAssetToLightboxPhoto,
+    timelineAssetToStageSource,
+    timelineEventMetaLine,
+    timelineTotalsSummary,
+  } = await import('../../src/viewmodels/timelineViewModel');
+  const {
+    timelineLiveUrl,
+    timelineRawUrl,
+    timelineStreamUrl,
+    timelineThumbUrl,
+    timelineViewUrl,
+  } = await import('../../src/api/client');
+
+  expect(resolveTimelineViewMode('grid')).toBe('grid');
+  expect(resolveTimelineViewMode('waterfall')).toBe('waterfall');
+  expect(resolveTimelineViewMode(null)).toBe('waterfall');
+
+  expect(parseRoute('/timeline/photos')).toEqual({
+    page: 'timeline',
+    id: 'photos',
+    view: 'waterfall',
+  });
+  expect(parseRoute('/timeline/photos?view=grid&year=2024')).toEqual({
+    page: 'timeline',
+    id: 'photos',
+    view: 'grid',
+    year: 2024,
+  });
+  expect(parseRoute('/timeline/events/ev123')).toEqual({
+    page: 'timeline_event',
+    id: 'ev123',
+  });
+  expect(
+    formatRoute({ page: 'timeline', id: 'photos', view: 'grid', year: 2024 }),
+  ).toBe('/timeline/photos?view=grid&year=2024');
+  expect(
+    formatRoute({ page: 'timeline', id: 'photos', view: 'waterfall' }),
+  ).toBe('/timeline/photos');
+  expect(formatRoute({ page: 'timeline_event', id: 'ev123' })).toBe(
+    '/timeline/events/ev123',
+  );
+  expect(
+    resolveFallbackBackRoute(
+      { page: 'timeline_event', id: 'ev123' },
+      {
+        timelineEvent: {
+          series: 'photos',
+          seriesName: 'Photo Timeline',
+          year: 2024,
+        },
+      },
+    ),
+  ).toEqual({
+    route: { page: 'timeline', id: 'photos', view: 'grid', year: 2024 },
+    label: 'Back to Photo Timeline',
+  });
+
+  const sampleEvent = {
+    id: 'ev1',
+    series: 'tl',
+    seriesName: 'Timeline',
+    sourceDir: '.',
+    year: 2024,
+    eventDate: '2024-06-26',
+    effectiveDate: '2024-06-26',
+    folderName: '2024-06-26 Studio Session',
+    title: 'Studio Session',
+    relDir: '2024/2024-06-26 Studio Session',
+    coverAssetId: 'a1',
+    photoCount: 2,
+    liveCount: 1,
+    videoCount: 1,
+    rawCount: 2,
+    rawOnlyCount: 1,
+    assetCount: 4,
+    sizeBytes: 1024 * 1024 * 50,
+    latestMtimeMs: 123456,
+    liked: false,
+    marked: false,
+  };
+  const grouped = groupTimelineEventsByYear([
+    sampleEvent,
+    { ...sampleEvent, id: 'ev2', year: 2021, eventDate: '2021-01-24' },
+  ]);
+  expect(grouped.map((g) => g.year)).toEqual([2024, 2021]);
+  expect(formatTimelineDate('2024-06-26')).toBe('2024-06-26');
+  expect(formatTimelineDate(null, '2016-05-01', 2016)).toBe('2016-05-01');
+  expect(formatTimelineDate(null, null, 2016)).toBe('2016');
+  expect(timelineEventMetaLine(sampleEvent)).toContain('2 photos');
+  expect(timelineEventMetaLine(sampleEvent)).toContain('1 RAW');
+  expect(timelineEventMetaLine(sampleEvent)).toContain('1 video');
+  expect(
+    timelineTotalsSummary({
+      years: 10,
+      events: 50,
+      assets: 1200,
+      photos: 1000,
+      livePhotos: 40,
+      videos: 100,
+      raws: 300,
+      rawOnly: 50,
+      sizeBytes: 1024 * 1024 * 1024,
+    }).length,
+  ).toBeGreaterThanOrEqual(5);
+  expect(
+    formatTimelineYearChipMeta({
+      year: 2024,
+      events: 12,
+      assets: 450,
+      photos: 400,
+      livePhotos: 10,
+      videos: 40,
+      raws: 100,
+      rawOnly: 10,
+      sizeBytes: 1000,
+      coverAssetId: 'a1',
+      firstDate: '2024-01-01',
+      lastDate: '2024-12-31',
+    }),
+  ).toBe('12 events · 450');
+
+  const liveAsset = {
+    id: 'a1',
+    series: 'tl',
+    seriesName: 'Timeline',
+    eventId: 'ev1',
+    eventTitle: 'Studio Session',
+    eventDate: '2024-06-26',
+    effectiveDate: '2024-06-26',
+    year: 2024,
+    idx: 0,
+    kind: 'live_photo' as const,
+    filename: 'IMG_0001.JPG',
+    stem: 'img_0001',
+    relPath: '2024/2024-06-26 Studio Session/IMG_0001.JPG',
+    ext: 'jpg',
+    width: 1600,
+    height: 1200,
+    durationSec: null,
+    sizeBytes: 250000,
+    totalBytes: 5000000,
+    mtimeMs: 999,
+    capturedAt: 999,
+    hasLiveVideo: true,
+    liveVideoRelPath: '2024/2024-06-26 Studio Session/IMG_0001.MOV',
+    liveVideoSizeBytes: 2000000,
+    hasRaw: true,
+    rawRelPath: '2024/2024-06-26 Studio Session/raw/IMG_0001.CR3',
+    rawFormat: 'CR3',
+    rawSizeBytes: 25000000,
+    xmpRelPath: null,
+    videoCodec: null,
+    audioCodec: null,
+    liked: true,
+    marked: false,
+  };
+  const lbPhoto = timelineAssetToLightboxPhoto(liveAsset);
+  expect(lbPhoto).toMatchObject({
+    id: 'a1',
+    entityType: 'timeline_asset',
+    viewUrl: '/api/timeline/assets/a1/view?v=999',
+    liveVideoUrl: '/api/timeline/assets/a1/live?v=999',
+    rawDownloadUrl: '/api/timeline/assets/a1/raw',
+    rawFormat: 'CR3',
+    isRawOnly: false,
+  });
+
+  const rawOnlyPhoto = timelineAssetToLightboxPhoto({
+    ...liveAsset,
+    id: 'a2',
+    kind: 'raw_photo',
+    hasLiveVideo: false,
+    liveVideoRelPath: null,
+  });
+  expect(rawOnlyPhoto.isRawOnly).toBe(true);
+  expect(rawOnlyPhoto.downloadUrl).toBe('/api/timeline/assets/a2/raw');
+
+  const stageVideo = timelineAssetToStageSource({
+    ...liveAsset,
+    id: 'v1',
+    kind: 'video',
+    filename: 'CLIP_01.MOV',
+    ext: 'mov',
+    durationSec: 18,
+  });
+  expect(stageVideo).toMatchObject({
+    kind: 'timeline',
+    id: 'v1',
+    curationKind: 'timeline_asset',
+    container: 'mov',
+    fallbackDownloadUrl: '/api/timeline/assets/v1/stream?download=1',
+  });
+
+  expect(timelineThumbUrl('a1', 560, 42)).toBe(
+    '/api/timeline/assets/a1/thumb?w=560&v=42',
+  );
+  expect(timelineViewUrl('a1', 42, true)).toBe(
+    '/api/timeline/assets/a1/view?v=42&download=1',
+  );
+  expect(timelineLiveUrl('a1', 42)).toBe('/api/timeline/assets/a1/live?v=42');
+  expect(timelineRawUrl('a1')).toBe('/api/timeline/assets/a1/raw');
+  expect(timelineStreamUrl('a1', true)).toBe(
+    '/api/timeline/assets/a1/stream?download=1',
+  );
+
+  // Client Timeline endpoints
+  const seenUrls: string[] = [];
+  const tlClient = createClient(async (url) => {
+    seenUrls.push(url);
+    return ok({ ok: true, items: [], years: [], totals: {} });
+  });
+  await tlClient.timelineYears('tl');
+  await tlClient.timelineEvents('tl', { year: 2024, hasRaw: true });
+  await tlClient.timelineAssets('tl', { kind: 'live_photo', page: 1 });
+  await tlClient.timelineEvent('ev1');
+  await tlClient.timelineEventPreviews('ev1', { page: 1, limit: 24 });
+  await tlClient.startTimelinePlayback('v1', { quality: 'auto' });
+  expect(seenUrls).toEqual([
+    '/api/timeline/tl/years',
+    '/api/timeline/tl/events?year=2024&hasRaw=1',
+    '/api/timeline/tl/assets?kind=live_photo&page=1',
+    '/api/timeline/events/ev1',
+    '/api/timeline/events/ev1/previews?page=1&limit=24',
+    '/api/timeline/assets/v1/play',
+  ]);
 });

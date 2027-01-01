@@ -15,7 +15,7 @@ Docs: [README](README.md) · [Product](PRODUCT.md) · [Design](DESIGN.md) · [DS
 
 - Never point local dev or tests at a real NAS; keep `MEDIA_ROOT` strictly read-only and enforce realpath prefix checks against escapes.
 - Keep `DATA_DIR/folio.db` (`server/domain/db.mjs`) as the single source of truth for series, global cross-series models, aliases, albums, videos, images (with cached dimensions), 5-layer curations, settings, and sessions.
-- All data and media routes require an unlocked PIN session when `pinEnabled` is true (default PIN `0000`, 30-day persisted session).
+- All data and media routes require an unlocked PIN session when `pinEnabled` is true (default PIN `0000`, 30-day persisted session); `GET /api/live` (and `/api/health`) return early before PIN checks per `system1-live`.
 - Ship runtime updates (server, `bin/folio.mjs`, `dist/`) via `bun run build:runtime`; only rebuild the pure DSM SPK shell (`bun run build:spk`) if app name or URL changes.
 
 ## Quality Exceptions
@@ -28,6 +28,7 @@ For quality gate changes, use `system1-quality` and check [the CI workflow](.git
 ## Skills
 
 - For Basalt UI changes, use `system1-design-basalt`.
+- For `/api/live` and monitoring setup, use `system1-live`.
 - For NAS bot / CLI operations, see [skills/folio/SKILL.md](skills/folio/SKILL.md).
 
 ## Resources & Isolation

@@ -522,7 +522,7 @@ export function Choice({
 }: {
   label: string;
   value: string;
-  options: { value: string; label: string }[];
+  options: readonly { value: string; label: string }[];
   change: (value: string) => void;
   className?: string;
   size?: 'sm' | 'md';

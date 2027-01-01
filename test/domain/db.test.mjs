@@ -359,6 +359,8 @@ test('all 5 entity curations, global search across all layers and doctor diagnos
       image: 1,
       title: 0,
       media_item: 0,
+      timeline_event: 0,
+      timeline_asset: 0,
       total: 5,
     });
     expect(summary.marks.image).toBe(1);
@@ -1579,9 +1581,9 @@ test('multi-root Cinema Contract A/B scanning, faceted filtering, sorting, curat
     try {
       expect(
         migrated.db.prepare('PRAGMA user_version').get().user_version,
-      ).toBe(7);
+      ).toBe(8);
       expect(migrated.getSeries('studio').domain).toBe('visual');
-      // Upgraded CHECK constraint accepts cinema_folder and title curation!
+      // Upgraded CHECK constraint accepts cinema_folder, timeline_year, and timeline curations!
       migrated.upsertSeries({
         id: 'm1',
         name: 'M1',
@@ -1590,11 +1592,204 @@ test('multi-root Cinema Contract A/B scanning, faceted filtering, sorting, curat
         adapter: 'cinema',
         sources: [{ dir: 'movie', kind: 'cinema_folder', group: 'Movies' }],
       });
+      migrated.upsertSeries({
+        id: 'tl',
+        name: 'Timeline',
+        domain: 'timeline',
+        uiPreset: 'timeline',
+        adapter: 'timeline',
+        sources: [{ dir: '.', kind: 'timeline_year', group: 'Timeline' }],
+      });
       expect(migrated.getSeries('m1').sources[0].kind).toBe('cinema_folder');
+      expect(migrated.getSeries('tl').sources[0].kind).toBe('timeline_year');
       expect(migrated.getCurationSummary().likes.series).toBe(1);
     } finally {
       migrated.close();
     }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Timeline domain scanning, Contract C rules, queries, curations, search, and incremental cache reuse work', async () => {
+  const f = await createMultiSeriesFixture();
+  const tlRoot = path.join(f.temp, 'timeline-vol');
+  try {
+    // Non-year dirs MUST be strictly ignored
+    await fs.mkdir(path.join(tlRoot, 'Lightroom', 'Previews'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(tlRoot, 'Lightroom', 'Previews', 'ignored.jpg'),
+      'x',
+    );
+    await fs.mkdir(path.join(tlRoot, '_archive', 'Old'), { recursive: true });
+    await fs.writeFile(path.join(tlRoot, '_archive', 'Old', 'nope.jpg'), 'x');
+
+    // 2021 event with photo, Live Photo (.jpg + .mov), companion RAW + XMP, Originals backup (ignored), GoPro video
+    const ev2021 = path.join(tlRoot, '2021', '2021-01-24 City Museum');
+    await fs.mkdir(path.join(ev2021, 'raw'), { recursive: true });
+    await fs.mkdir(path.join(ev2021, 'Originals'), { recursive: true });
+    await fs.mkdir(path.join(ev2021, 'GoPro'), { recursive: true });
+    await fs.writeFile(path.join(ev2021, 'IMG_0001.JPG'), 'jpg-1');
+    await fs.writeFile(path.join(ev2021, 'IMG_0001.MOV'), 'live-mov-1');
+    await fs.writeFile(path.join(ev2021, 'IMG_0002.JPG'), 'jpg-2');
+    await fs.writeFile(path.join(ev2021, 'raw', 'IMG_0002.CR3'), 'raw-2');
+    await fs.writeFile(path.join(ev2021, 'raw', 'IMG_0002.xmp'), '<xmp/>');
+    await fs.writeFile(path.join(ev2021, 'Originals', 'IMG_0002.JPG'), 'orig');
+    await fs.writeFile(path.join(ev2021, 'GoPro', 'GX01.MP4'), 'gopro-mp4');
+
+    // 2024 pure-RAW event (only raw/*.CR3)
+    const ev2024 = path.join(tlRoot, '2024', '2024-06-26 Studio Session');
+    await fs.mkdir(path.join(ev2024, 'raw'), { recursive: true });
+    await fs.writeFile(path.join(ev2024, 'raw', 'RAW_001.CR3'), 'pure-raw-1');
+    await fs.writeFile(path.join(ev2024, 'raw', 'RAW_002.CR3'), 'pure-raw-2');
+
+    // 2016 non-date folder
+    const ev2016 = path.join(tlRoot, '2016', 'iPhone');
+    await fs.mkdir(ev2016, { recursive: true });
+    await fs.writeFile(path.join(ev2016, 'IMG_1001.JPG'), 'iphone-1');
+
+    f.repo.upsertRoot({ id: 'timeline', name: 'Timeline Root', path: tlRoot });
+    f.repo.upsertSeries({
+      id: 'timeline',
+      name: 'Photo Timeline',
+      domain: 'timeline',
+      uiPreset: 'timeline',
+      rootId: 'timeline',
+      adapter: 'timeline',
+      enabled: true,
+      sources: [{ dir: '.', kind: 'timeline_year', group: 'Timeline' }],
+    });
+
+    const scan1 = await scan({
+      repo: f.repo,
+      mediaRoot: f.media,
+      seriesId: 'timeline',
+      readDimensions: async () => [1600, 1200],
+    });
+    expect(scan1.status).toBe('ok');
+    expect(scan1.summary.addedTimelineEvents).toBe(3);
+    expect(scan1.summary.totalTimelineAssets).toBe(6);
+
+    const years = f.repo.getTimelineYears('timeline');
+    expect(years.totals).toMatchObject({
+      years: 3,
+      events: 3,
+      assets: 6,
+      photos: 3,
+      livePhotos: 1,
+      videos: 1,
+      raws: 3,
+      rawOnly: 2,
+    });
+    expect(years.years.map((y) => y.year)).toEqual([2024, 2021, 2016]);
+
+    // Events listing & filters
+    const eventsAll = f.repo.listTimelineEvents({ seriesId: 'timeline' });
+    expect(eventsAll.total).toBe(3);
+    expect(eventsAll.items[0].title).toBe('Studio Session');
+    expect(eventsAll.items[1].title).toBe('City Museum');
+    expect(
+      f.repo.listTimelineEvents({ seriesId: 'timeline', rawOnly: true }).total,
+    ).toBe(1);
+    expect(
+      f.repo.listTimelineEvents({ seriesId: 'timeline', hasLive: true }).total,
+    ).toBe(1);
+    expect(
+      f.repo.listTimelineEvents({ seriesId: 'timeline', hasVideo: true }).total,
+    ).toBe(1);
+    expect(
+      f.repo.listTimelineEvents({ seriesId: 'timeline', year: 2021 }).total,
+    ).toBe(1);
+
+    // Event detail with prev/next navigation
+    const museumId = eventsAll.items[1].id;
+    const museumDetail = f.repo.getTimelineEvent(museumId);
+    expect(museumDetail.prevEvent.title).toBe('Studio Session');
+    expect(museumDetail.nextEvent.title).toBe('iPhone');
+
+    // Assets listing & filters
+    const allAssets = f.repo.listTimelineAssets({ seriesId: 'timeline' });
+    expect(allAssets.total).toBe(6);
+    expect(
+      f.repo.listTimelineAssets({ seriesId: 'timeline', kind: 'live_photo' })
+        .total,
+    ).toBe(1);
+    expect(
+      f.repo.listTimelineAssets({ seriesId: 'timeline', kind: 'raw_photo' })
+        .total,
+    ).toBe(2);
+    expect(
+      f.repo.listTimelineAssets({ seriesId: 'timeline', hasRaw: true }).total,
+    ).toBe(3);
+    expect(
+      f.repo
+        .listTimelineAssets({ eventId: museumId, sort: 'idx' })
+        .items.map((a) => a.filename),
+    ).toEqual(['GX01.MP4', 'IMG_0001.JPG', 'IMG_0002.JPG']);
+
+    // Dimensions & probe update
+    const videoAsset = f.repo.listTimelineAssets({
+      seriesId: 'timeline',
+      kind: 'video',
+    }).items[0];
+    f.repo.updateTimelineAssetDimensions(videoAsset.id, 1920, 1080);
+    f.repo.updateTimelineAssetProbe(videoAsset.id, {
+      durationSec: 12,
+      bitrate: 8000000,
+      video: { codec: 'h264', width: 1920, height: 1080 },
+      audioTracks: [{ codec: 'aac', channels: 2 }],
+    });
+    const probed = f.repo.getTimelineAsset(videoAsset.id);
+    expect(probed.durationSec).toBe(12);
+    expect(probed.videoCodec).toBe('h264');
+
+    // Incremental rescan reuses cached dimensions without re-reading unchanged files
+    let dimCalls = 0;
+    const scan2 = await scan({
+      repo: f.repo,
+      mediaRoot: f.media,
+      seriesId: 'timeline',
+      readDimensions: async () => {
+        dimCalls++;
+        return [1600, 1200];
+      },
+    });
+    expect(scan2.summary.addedTimelineEvents).toBe(0);
+    expect(dimCalls).toBe(0);
+
+    // Curations + Global search + Stats + Doctor
+    const liveAsset = f.repo.listTimelineAssets({
+      seriesId: 'timeline',
+      kind: 'live_photo',
+    }).items[0];
+    f.repo.setCuration('like', 'timeline_event', museumId);
+    f.repo.setCuration('mark', 'timeline_asset', liveAsset.id);
+    expect(f.repo.getCurationSummary().likes.timeline_event).toBe(1);
+    expect(f.repo.getCurationSummary().marks.timeline_asset).toBe(1);
+    expect(f.repo.listCurations('like', 'timeline_event').items[0].id).toBe(
+      museumId,
+    );
+    expect(f.repo.listCurations('mark', 'timeline_asset').items[0].id).toBe(
+      liveAsset.id,
+    );
+    const searchRes = f.repo.search('Museum');
+    expect(searchRes.counts.timeline_event).toBe(1);
+    expect(searchRes.counts.timeline_asset).toBe(3);
+    expect(f.repo.stats().timelineEvents).toBe(3);
+    expect(f.repo.stats().timelineAssets).toBe(6);
+    expect(f.repo.doctor().orphanCurations).toEqual([]);
+
+    // Removing an event folder on disk removes it cleanly on rescan
+    await fs.rm(ev2016, { recursive: true, force: true });
+    const scan3 = await scan({
+      repo: f.repo,
+      mediaRoot: f.media,
+      seriesId: 'timeline',
+    });
+    expect(scan3.summary.removedTimelineEvents).toBe(1);
+    expect(f.repo.listTimelineEvents({ seriesId: 'timeline' }).total).toBe(2);
   } finally {
     await f.cleanup();
   }

@@ -1,5 +1,6 @@
 import http from 'node:http';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -35,9 +36,31 @@ import {
   videoCapabilities,
 } from './media.mjs';
 import { readAlbumDimensions } from './dimensions.mjs';
+import { readExifMetaSync } from './exif.mjs';
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const LIVE_TIMEOUT_MS = 2_000;
 const base = fileURLToPath(new URL('../../', import.meta.url));
+const APP_VERSION = String(
+  JSON.parse(readFileSync(path.join(base, 'package.json'), 'utf8')).version ||
+    '0.0.0',
+).replace(/^v/i, '');
+
+async function withLiveDeadline(promise, deadline) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error('live_timeout');
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('live_timeout')), remaining);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 function decodeJwtPayload(token) {
   try {
@@ -242,6 +265,7 @@ export async function createApp(options = {}) {
             repo,
             mediaRoot: repo.getSetting('mediaRoot'),
             seriesId,
+            readExifMeta: readExifMetaSync,
           });
         } finally {
           if (activeScan?.scope === scope) activeScan = null;
@@ -353,11 +377,53 @@ export async function createApp(options = {}) {
       req.query = query;
       const method = req.method;
 
+      if (route === '/api/live' && (method === 'GET' || method === 'HEAD')) {
+        const deadline = Date.now() + LIVE_TIMEOUT_MS;
+        const checks = { db: 'error' };
+        let healthy = false;
+        try {
+          const checkFn =
+            typeof options.liveDbCheck === 'function'
+              ? () => Promise.resolve(options.liveDbCheck(repo))
+              : () =>
+                  Promise.resolve().then(() => {
+                    if (repo.closed) throw new Error('db_closed');
+                    const row = repo.db.prepare('SELECT 1 AS ok').get();
+                    if (row?.ok !== 1) throw new Error('unexpected_result');
+                    return true;
+                  });
+          const ok = await withLiveDeadline(checkFn(), deadline);
+          if (ok !== true) throw new Error('unexpected_result');
+          checks.db = 'ok';
+          healthy = true;
+        } catch (err) {
+          checks.db = 'error';
+          healthy = false;
+          console.error(
+            'live_check_db_failed',
+            err instanceof Error ? err.message : String(err),
+          );
+        }
+        const payload = JSON.stringify({
+          status: healthy ? 'ok' : 'down',
+          version: APP_VERSION,
+          checks,
+        });
+        res.writeHead(healthy ? 200 : 503, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(method === 'HEAD' ? undefined : payload);
+        return;
+      }
+
       if (route === '/api/health') {
         return json(res, 200, {
           ok: true,
           name: 'Folio',
-          version: '0.5.0',
+          version: APP_VERSION,
           scanning: !!activeScan,
           ready: repo.isReady(),
         });
@@ -405,7 +471,13 @@ export async function createApp(options = {}) {
       const videoStreamEarly = /^\/api\/video\/([a-f0-9]+)\/stream$/.exec(
         route,
       );
-      const tokenItemId = cinemaStreamEarly?.[1] || videoStreamEarly?.[1] || '';
+      const timelineStreamEarly =
+        /^\/api\/timeline\/assets\/([a-f0-9]+)\/stream$/.exec(route);
+      const tokenItemId =
+        cinemaStreamEarly?.[1] ||
+        videoStreamEarly?.[1] ||
+        timelineStreamEarly?.[1] ||
+        '';
       const hasValidPlaybackToken =
         Boolean(tokenItemId) &&
         (method === 'GET' || method === 'HEAD') &&
@@ -495,7 +567,19 @@ export async function createApp(options = {}) {
 
       if (route === '/api/series' && method === 'POST') {
         const input = await body(req);
-        const created = repo.upsertSeries(input);
+        const isNew = typeof input.id === 'string' && !repo.getSeries(input.id);
+        const normalizedInput =
+          isNew &&
+          (input.domain === 'timeline' || input.adapter === 'timeline') &&
+          (!Array.isArray(input.sources) || input.sources.length === 0)
+            ? {
+                ...input,
+                sources: [
+                  { dir: '.', kind: 'timeline_year', group: 'Timeline' },
+                ],
+              }
+            : input;
+        const created = repo.upsertSeries(normalizedInput);
         return json(res, 200, {
           series: created,
           allSeries: repo.listSeries({ includeDisabled: true }),
@@ -983,6 +1067,308 @@ export async function createApp(options = {}) {
           completed: input.completed,
         });
         return json(res, 200, { progress: saved });
+      }
+
+      // ── Timeline (Contract C) Endpoints ──────────────────────────────────
+
+      async function resolveSeriesMediaFile(seriesId, relPath) {
+        const rootPath = repo.resolveSeriesRootPath(
+          seriesId,
+          repo.getActiveMediaRoot(),
+        );
+        return safePath(rootPath, relPath);
+      }
+
+      async function hydrateTimelinePageDimensions(seriesId, items) {
+        const missing = items
+          .filter((a) => a.kind !== 'video' && (!a.width || !a.height))
+          .slice(0, 60);
+        if (!missing.length) return;
+        const rootPath = repo.resolveSeriesRootPath(
+          seriesId,
+          repo.getActiveMediaRoot(),
+        );
+        const resolvedPaths = await Promise.all(
+          missing.map((a) => safePath(rootPath, a.relPath).catch(() => '')),
+        );
+        const dims = await readAlbumDimensions(resolvedPaths);
+        missing.forEach((asset, i) => {
+          const pair = dims[i];
+          if (pair && pair[0] > 0 && pair[1] > 0) {
+            asset.width = pair[0];
+            asset.height = pair[1];
+            repo.updateTimelineAssetDimensions(asset.id, pair[0], pair[1]);
+          }
+        });
+      }
+
+      const timelineYearsRoute = /^\/api\/timeline\/([^/]+)\/years$/.exec(
+        route,
+      );
+      if (timelineYearsRoute && method === 'GET') {
+        const seriesId = decodeURIComponent(timelineYearsRoute[1]);
+        const data = repo.getTimelineYears(seriesId);
+        if (!data)
+          return json(res, 404, { error: 'Timeline series not found' });
+        return json(res, 200, data);
+      }
+
+      const timelineEventsRoute = /^\/api\/timeline\/([^/]+)\/events$/.exec(
+        route,
+      );
+      if (timelineEventsRoute && method === 'GET') {
+        const seriesId = decodeURIComponent(timelineEventsRoute[1]);
+        const series = repo.getSeries(seriesId);
+        if (!series || !series.enabled)
+          return json(res, 404, { error: 'Timeline series not found' });
+        const result = repo.listTimelineEvents({
+          seriesId,
+          year: optionalNonNegInt(query.year),
+          q: query.q || '',
+          hasRaw: flag(query.hasRaw),
+          hasLive: flag(query.hasLive),
+          hasVideo: flag(query.hasVideo),
+          rawOnly: flag(query.rawOnly),
+          liked: flag(query.liked),
+          marked: flag(query.marked),
+          sort: query.sort || 'date',
+          order: query.order || null,
+          page: Number(query.page || 1),
+          pageSize: Number(query.pageSize || DEFAULT_PAGE_SIZE),
+        });
+        return json(res, 200, { series, ...result });
+      }
+
+      const timelineAssetsRoute = /^\/api\/timeline\/([^/]+)\/assets$/.exec(
+        route,
+      );
+      if (timelineAssetsRoute && method === 'GET') {
+        const seriesId = decodeURIComponent(timelineAssetsRoute[1]);
+        const series = repo.getSeries(seriesId);
+        if (!series || !series.enabled)
+          return json(res, 404, { error: 'Timeline series not found' });
+        const result = repo.listTimelineAssets({
+          seriesId,
+          eventId: query.eventId || null,
+          year: optionalNonNegInt(query.year),
+          q: query.q || '',
+          kind: query.kind || 'all',
+          hasRaw: flag(query.hasRaw),
+          hasLive: flag(query.hasLive),
+          liked: flag(query.liked),
+          marked: flag(query.marked),
+          sort: query.sort || null,
+          order: query.order || null,
+          page: Number(query.page || 1),
+          pageSize: Number(query.pageSize || DEFAULT_PAGE_SIZE),
+        });
+        await hydrateTimelinePageDimensions(seriesId, result.items);
+        if (result.items.length) {
+          const rootPath = repo.resolveSeriesRootPath(
+            seriesId,
+            repo.getActiveMediaRoot(),
+          );
+          void Promise.all(
+            result.items
+              .slice(0, 12)
+              .map((a) => safePath(rootPath, a.relPath).catch(() => null)),
+          )
+            .then((paths) => {
+              const valid = paths.filter(Boolean);
+              if (valid.length) thumbs.prewarm(valid, THUMB_TIERS.medium, 12);
+            })
+            .catch(() => {});
+        }
+        return json(res, 200, { series, ...result });
+      }
+
+      const timelineEventDetailRoute =
+        /^\/api\/timeline\/events\/([a-f0-9]+)$/.exec(route);
+      if (timelineEventDetailRoute && method === 'GET') {
+        const detail = repo.getTimelineEvent(timelineEventDetailRoute[1]);
+        if (!detail)
+          return json(res, 404, { error: 'Timeline event not found' });
+        return json(res, 200, detail);
+      }
+
+      const timelineEventPreviewsRoute =
+        /^\/api\/timeline\/events\/([a-f0-9]+)\/previews$/.exec(route);
+      if (timelineEventPreviewsRoute && method === 'GET') {
+        const detail = repo.getTimelineEvent(timelineEventPreviewsRoute[1]);
+        if (!detail)
+          return json(res, 404, { error: 'Timeline event not found' });
+        const page = Math.max(1, Math.trunc(Number(query.page) || 1));
+        const pageSize = Math.min(
+          48,
+          Math.max(1, Math.trunc(Number(query.limit) || 24)),
+        );
+        const list = repo.listTimelineAssets({
+          eventId: detail.event.id,
+          kind: 'photos',
+          page,
+          pageSize,
+        });
+        const rootPath = repo.resolveSeriesRootPath(
+          detail.event.series,
+          repo.getActiveMediaRoot(),
+        );
+        const items = (
+          await Promise.all(
+            list.items.map(async (asset) => {
+              try {
+                const file = await safePath(rootPath, asset.relPath);
+                return { id: asset.id, file, resolvedReal: file };
+              } catch {
+                return null;
+              }
+            }),
+          )
+        ).filter(Boolean);
+        const previews = await thumbs.extractExifBatch(items);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'private, max-age=3600',
+        });
+        return res.end(JSON.stringify({ eventId: detail.event.id, previews }));
+      }
+
+      const timelineAssetThumbRoute =
+        /^\/api\/timeline\/assets\/([a-f0-9]+)\/thumb$/.exec(route);
+      if (timelineAssetThumbRoute && (method === 'GET' || method === 'HEAD')) {
+        const asset = repo.getTimelineAsset(timelineAssetThumbRoute[1]);
+        if (!asset)
+          return json(res, 404, { error: 'Timeline asset not found' });
+        const file = await resolveSeriesMediaFile(asset.series, asset.relPath);
+        return serveThumbnail(req, res, file, query);
+      }
+
+      const timelineAssetViewRoute =
+        /^\/api\/timeline\/assets\/([a-f0-9]+)\/view$/.exec(route);
+      if (timelineAssetViewRoute && (method === 'GET' || method === 'HEAD')) {
+        const asset = repo.getTimelineAsset(timelineAssetViewRoute[1]);
+        if (!asset)
+          return json(res, 404, { error: 'Timeline asset not found' });
+        const file = await resolveSeriesMediaFile(asset.series, asset.relPath);
+        const immutable = Boolean(query.v);
+        if (query.download === '1') {
+          return sendFile(req, res, file, true, { immutable });
+        }
+        const needsWebJpeg =
+          asset.kind === 'raw_photo' ||
+          asset.ext === 'heic' ||
+          asset.ext === 'heif';
+        if (needsWebJpeg) {
+          const web = await thumbs.resolveWebImage(file, {
+            resolvedReal: file,
+          });
+          if (web) {
+            return sendFile(req, res, web.file, false, {
+              immutable,
+              extraHeaders: { 'X-Folio-View': web.source },
+            });
+          }
+          return serveThumbnail(req, res, file, { ...query, w: '1200' });
+        }
+        return sendFile(req, res, file, false, { immutable });
+      }
+
+      const timelineAssetLiveRoute =
+        /^\/api\/timeline\/assets\/([a-f0-9]+)\/live$/.exec(route);
+      if (timelineAssetLiveRoute && (method === 'GET' || method === 'HEAD')) {
+        const asset = repo.getTimelineAsset(timelineAssetLiveRoute[1]);
+        if (!asset || !asset.liveVideoRelPath)
+          return json(res, 404, { error: 'Live Photo motion clip not found' });
+        const file = await resolveSeriesMediaFile(
+          asset.series,
+          asset.liveVideoRelPath,
+        );
+        if (query.transcode === '1') {
+          return transcode(req, res, file, getFfmpeg());
+        }
+        return sendFile(req, res, file, false, {
+          immutable: Boolean(query.v),
+        });
+      }
+
+      const timelineAssetRawRoute =
+        /^\/api\/timeline\/assets\/([a-f0-9]+)\/raw$/.exec(route);
+      if (timelineAssetRawRoute && (method === 'GET' || method === 'HEAD')) {
+        const asset = repo.getTimelineAsset(timelineAssetRawRoute[1]);
+        if (!asset || !asset.rawRelPath)
+          return json(res, 404, { error: 'RAW original not found' });
+        const file = await resolveSeriesMediaFile(
+          asset.series,
+          asset.rawRelPath,
+        );
+        return sendFile(req, res, file, true);
+      }
+
+      const timelineAssetStreamRoute =
+        /^\/api\/timeline\/assets\/([a-f0-9]+)\/stream$/.exec(route);
+      if (timelineAssetStreamRoute && (method === 'GET' || method === 'HEAD')) {
+        const asset = repo.getTimelineAsset(timelineAssetStreamRoute[1]);
+        if (!asset)
+          return json(res, 404, { error: 'Timeline asset not found' });
+        const file = await resolveSeriesMediaFile(asset.series, asset.relPath);
+        return sendFile(req, res, file, query.download === '1');
+      }
+
+      const timelineAssetPlayRoute =
+        /^\/api\/timeline\/assets\/([a-f0-9]+)\/play$/.exec(route);
+      if (timelineAssetPlayRoute && method === 'POST') {
+        const asset = repo.getTimelineAsset(timelineAssetPlayRoute[1]);
+        if (!asset)
+          return json(res, 404, { error: 'Timeline asset not found' });
+        const input = await body(req);
+        const file = await resolveSeriesMediaFile(asset.series, asset.relPath);
+        const stat = await fs.stat(file);
+        const caps = await playbackCapabilities();
+
+        let probe =
+          asset.streams &&
+          asset.probedAt &&
+          Math.floor(stat.mtimeMs) === Math.floor(asset.mtimeMs)
+            ? asset.streams
+            : null;
+        if (!probe && caps.ffprobeAvailable) {
+          try {
+            probe = await probeMediaFile(file, getFfprobe());
+            repo.updateTimelineAssetProbe(asset.id, probe);
+          } catch {
+            probe = null;
+          }
+        }
+
+        const payload = await buildPlaybackSessionResponse({
+          item: {
+            id: asset.id,
+            filename: asset.filename,
+            container: asset.ext || '',
+          },
+          file,
+          input,
+          caps,
+          probe,
+          baseStreamPath: `/api/timeline/assets/${asset.id}/stream`,
+          subtitles: [],
+          bitmapSubtitles: [],
+          fallbackVideo: {
+            codec: asset.videoCodec || '',
+            profile: asset.videoProfile || '',
+            tag: asset.videoTag || '',
+            width: asset.width || 0,
+            height: asset.height || 0,
+            bitDepth: 8,
+            fps: null,
+            isHdr: false,
+            isDolbyVision: false,
+          },
+          fallbackBitrate: asset.bitrate || 0,
+          fallbackDurationSec: asset.durationSec || 0,
+          fallbackResolution: null,
+          progress: null,
+        });
+        return json(res, 200, payload);
       }
 
       const seriesModelsRoute = /^\/api\/series\/([^/]+)\/models$/.exec(route);

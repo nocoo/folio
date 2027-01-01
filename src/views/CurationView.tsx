@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { Bookmark, Heart } from '@nocoo/basalt/icons';
-import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
+import {
+  type Client,
+  THUMB_MEDIUM,
+  thumbById,
+  timelineThumbUrl,
+} from '../api/client';
 import type {
   AlbumSummary,
   CinemaTitle,
@@ -12,6 +17,8 @@ import type {
   Model,
   PageResult,
   Series,
+  TimelineAsset,
+  TimelineEvent,
   Video,
 } from '../api/types';
 import {
@@ -40,6 +47,7 @@ import {
   issue,
 } from '../components/ui';
 import { CinemaCard } from '../components/cinema-ui';
+import { TimelineEventCard } from '../components/TimelineEventCard';
 
 type CurationSnapshot = {
   tab: EntityType;
@@ -67,6 +75,8 @@ export function CurationView({
   onOpenSeries,
   onOpenModel,
   onOpenTitle,
+  onOpenTimelineEvent,
+  onOpenTimelineAsset,
   onOpenAlbum,
   onOpenVideo,
   onOpenImage,
@@ -82,6 +92,8 @@ export function CurationView({
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
   onOpenTitle?: (t: CinemaTitle) => void;
+  onOpenTimelineEvent?: (eventId: string) => void;
+  onOpenTimelineAsset?: (asset: TimelineAsset, list: TimelineAsset[]) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
   onOpenVideo: (v: Video, list?: Video[]) => void;
   onOpenImage: (img: ImageItem, list: ImageItem[]) => void;
@@ -103,11 +115,14 @@ export function CurationView({
   );
   const [sort, setSort] = useState(() => initial?.sort ?? 'recent:desc');
   const [page, setPage] = useState(() => initial?.page ?? 1);
-  const grid = useGridPagination(tab === 'image' ? 'photo' : 'gallery', {
-    initialPageSize: initial?.pageSize,
-    onPageSizeChange: (prev, next) =>
-      setPage((p) => remapPageForSize(p, prev, next)),
-  });
+  const grid = useGridPagination(
+    tab === 'image' || tab === 'timeline_asset' ? 'photo' : 'gallery',
+    {
+      initialPageSize: initial?.pageSize,
+      onPageSizeChange: (prev, next) =>
+        setPage((p) => remapPageForSize(p, prev, next)),
+    },
+  );
   const [loaded, setLoaded] = useState<{
     tab: EntityType;
     data: PageResult<unknown>;
@@ -230,6 +245,12 @@ export function CurationView({
   const seriesItems = (tab === 'series' ? result.items : []) as Series[];
   const modelItems = (tab === 'model' ? result.items : []) as Model[];
   const titleItems = (tab === 'title' ? result.items : []) as CinemaTitle[];
+  const timelineEventItems = (
+    tab === 'timeline_event' ? result.items : []
+  ) as TimelineEvent[];
+  const timelineAssetItems = (
+    tab === 'timeline_asset' ? result.items : []
+  ) as TimelineAsset[];
   const albumItems = (tab === 'album' ? result.items : []) as AlbumSummary[];
   const videoItems = (tab === 'video' ? result.items : []) as Video[];
   const imageItems = (tab === 'image' ? result.items : []) as ImageItem[];
@@ -246,6 +267,12 @@ export function CurationView({
               plural(counts.series, 'series'),
               plural(counts.model, 'model'),
               ...(counts.title ? [plural(counts.title, 'title')] : []),
+              ...(counts.timeline_event
+                ? [plural(counts.timeline_event, 'event')]
+                : []),
+              ...(counts.timeline_asset
+                ? [plural(counts.timeline_asset, 'timeline item')]
+                : []),
               plural(counts.album, 'set'),
               plural(counts.video, 'film'),
               plural(counts.image, 'photo'),
@@ -367,6 +394,77 @@ export function CurationView({
               </div>
             ) : (
               empty('cinema titles')
+            ))}
+        </TabsContent>
+
+        <TabsContent value="timeline_event">
+          {tab === 'timeline_event' &&
+            (isTabLoading && !timelineEventItems.length ? (
+              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+            ) : timelineEventItems.length ? (
+              <div className="timeline-event-grid">
+                {timelineEventItems.map((ev, idx) => (
+                  <TimelineEventCard
+                    key={ev.id}
+                    event={ev}
+                    eager={idx < 8}
+                    onOpen={() => onOpenTimelineEvent?.(ev.id)}
+                  />
+                ))}
+              </div>
+            ) : (
+              empty('timeline events')
+            ))}
+        </TabsContent>
+
+        <TabsContent value="timeline_asset">
+          {tab === 'timeline_asset' &&
+            (isTabLoading && !timelineAssetItems.length ? (
+              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+            ) : timelineAssetItems.length ? (
+              <div className="curated-photo-grid" style={grid.gridStyle}>
+                {timelineAssetItems.map((asset, idx) => (
+                  <div key={asset.id} className="curated-photo-card">
+                    <button
+                      type="button"
+                      className="curated-photo-btn"
+                      aria-label={`Open ${asset.filename}`}
+                      onClick={() =>
+                        onOpenTimelineAsset?.(asset, timelineAssetItems)
+                      }
+                    >
+                      <img
+                        src={timelineThumbUrl(
+                          asset.id,
+                          THUMB_MEDIUM,
+                          asset.mtimeMs,
+                        )}
+                        alt={asset.filename}
+                        loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
+                        decoding="async"
+                      />
+                      <span className="curated-photo-caption">
+                        <strong>
+                          {asset.eventDate || asset.effectiveDate || asset.year}
+                        </strong>
+                        <span>{asset.eventTitle || asset.filename}</span>
+                      </span>
+                    </button>
+                    <div className="photo-curation-overlay pinned">
+                      <CurationActions
+                        kind="timeline_asset"
+                        id={asset.id}
+                        title={asset.filename}
+                        liked={asset.liked}
+                        marked={asset.marked}
+                        stopPropagation
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              empty('timeline items')
             ))}
         </TabsContent>
 

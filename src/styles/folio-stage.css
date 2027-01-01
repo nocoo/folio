@@ -1719,7 +1719,8 @@
   transition: transform 640ms var(--fs-ease);
 }
 
-.folio-stage .fs-shot img {
+.folio-stage .fs-shot img,
+.folio-stage .fs-shot video.fs-live-video {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1728,6 +1729,21 @@
   user-select: none;
   -webkit-user-select: none;
   -webkit-user-drag: none;
+}
+
+.folio-stage .fs-shot video.fs-live-video {
+  z-index: 2;
+  opacity: 1;
+  filter: none;
+  pointer-events: none;
+}
+
+.folio-stage .fs-btn.text {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .folio-stage .fs-shot .pre {

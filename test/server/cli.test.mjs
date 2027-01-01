@@ -677,3 +677,118 @@ test('folio CLI manages series, scanning, cross-series models, merge, curations,
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+
+test('CLI supports Timeline root onboarding, scanning, years/events/assets queries, and curations', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-cli-tl-'));
+  const tlVol = path.join(temp, 'timeline');
+  const data = path.join(temp, 'data');
+  try {
+    const evDir = path.join(tlVol, '2024', '2024-06-26 Studio Session');
+    await fs.mkdir(path.join(evDir, 'raw'), { recursive: true });
+    await fs.writeFile(path.join(evDir, 'IMG_0001.JPG'), 'jpg-bytes');
+    await fs.writeFile(path.join(evDir, 'IMG_0001.MOV'), 'mov-bytes');
+    await fs.writeFile(path.join(evDir, 'raw', 'IMG_0002.CR3'), 'raw-bytes');
+
+    const cliCommon = ['--data-dir', data, '--json'];
+    expect(
+      (
+        await invoke([
+          'root',
+          'add',
+          'timeline',
+          '--name',
+          'Photo Timeline',
+          '--path',
+          tlVol,
+          ...cliCommon,
+        ])
+      ).code,
+    ).toBe(0);
+    expect(
+      (
+        await invoke([
+          'series',
+          'add',
+          'timeline',
+          '--name',
+          'Photo Timeline',
+          '--domain',
+          'timeline',
+          '--root',
+          'timeline',
+          ...cliCommon,
+        ])
+      ).code,
+    ).toBe(0);
+    expect(
+      (await invoke(['scan', '--series', 'timeline', ...cliCommon])).code,
+    ).toBe(0);
+
+    const yearsOut = JSON.parse(
+      (
+        await invoke([
+          'timeline',
+          'years',
+          '--series',
+          'timeline',
+          ...cliCommon,
+        ])
+      ).stdout,
+    );
+    expect(yearsOut.totals).toMatchObject({
+      years: 1,
+      events: 1,
+      assets: 2,
+      livePhotos: 1,
+      rawOnly: 1,
+    });
+
+    const eventsOut = JSON.parse(
+      (
+        await invoke([
+          'timeline',
+          'events',
+          '--series',
+          'timeline',
+          '--year',
+          '2024',
+          '--raw-only',
+          ...cliCommon,
+        ])
+      ).stdout,
+    );
+    expect(eventsOut.total).toBe(1);
+    const eventId = eventsOut.items[0].id;
+
+    const eventDetail = JSON.parse(
+      (await invoke(['timeline', 'event', eventId, ...cliCommon])).stdout,
+    );
+    expect(eventDetail.event.title).toBe('Studio Session');
+
+    const assetsOut = JSON.parse(
+      (
+        await invoke([
+          'timeline',
+          'assets',
+          '--event',
+          eventId,
+          '--kind',
+          'live_photo',
+          ...cliCommon,
+        ])
+      ).stdout,
+    );
+    expect(assetsOut.total).toBe(1);
+
+    expect(
+      (await invoke(['like', 'add', 'timeline_event', eventId, ...cliCommon]))
+        .code,
+    ).toBe(0);
+    expect(
+      JSON.parse((await invoke(['doctor', ...cliCommon])).stdout)
+        .orphanCurations,
+    ).toEqual([]);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});

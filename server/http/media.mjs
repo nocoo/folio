@@ -6,7 +6,13 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { safePath } from '../domain/scanner.mjs';
-import { ExifThumbCache, isJpegPath, readExifThumbSync } from './exif.mjs';
+import {
+  ExifThumbCache,
+  isJpegPath,
+  isRawPath,
+  readExifThumbSync,
+  readRawPreviewSync,
+} from './exif.mjs';
 
 export const THUMB_TIERS = Object.freeze({
   small: 160,
@@ -35,6 +41,17 @@ const types = {
   '.webp': 'image/webp',
   '.avif': 'image/avif',
   '.gif': 'image/gif',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.cr3': 'image/x-canon-cr3',
+  '.cr2': 'image/x-canon-cr2',
+  '.dng': 'image/x-adobe-dng',
+  '.nef': 'image/x-nikon-nef',
+  '.arw': 'image/x-sony-arw',
+  '.raf': 'image/x-fuji-raf',
+  '.orf': 'image/x-olympus-orf',
+  '.rw2': 'image/x-panasonic-rw2',
+  '.xmp': 'application/rdf+xml; charset=utf-8',
   '.mp4': 'video/mp4',
   '.m4v': 'video/mp4',
   '.mkv': 'video/x-matroska',
@@ -453,19 +470,88 @@ export class Thumbnails {
     const previews = {};
     for (const item of items) {
       try {
-        if (!isJpegPath(item.file)) continue;
-        const hit = await this.extractExif(item.file, {
-          resolvedReal: item.resolvedReal || null,
-        });
-        if (hit) {
-          previews[item.id] =
-            `data:image/jpeg;base64,${hit.buffer.toString('base64')}`;
+        if (isJpegPath(item.file)) {
+          const hit = await this.extractExif(item.file, {
+            resolvedReal: item.resolvedReal || null,
+          });
+          if (hit) {
+            previews[item.id] =
+              `data:image/jpeg;base64,${hit.buffer.toString('base64')}`;
+          }
+        } else if (isRawPath(item.file)) {
+          const rawHit = readRawPreviewSync(item.resolvedReal || item.file);
+          if (rawHit && rawHit.jpeg.length <= 256 * 1024) {
+            previews[item.id] =
+              `data:image/jpeg;base64,${rawHit.jpeg.toString('base64')}`;
+          }
         }
       } catch {
-        // Ignore single-file EXIF errors in preview batch.
+        // Ignore single-file EXIF/RAW preview errors in batch.
       }
     }
     return previews;
+  }
+
+  /**
+   * Returns a cached web-displayable JPEG path for a RAW negative or HEIC file.
+   * Prefers zero-cost embedded JPEG extraction for RAWs, falling back to ffmpeg.
+   */
+  async resolveWebImage(file, { resolvedReal = null } = {}) {
+    const real = resolvedReal || (await fs.realpath(file));
+    const stat = await fs.stat(real);
+    const key = createHash('sha256')
+      .update(`view:${real}:${stat.size}:${stat.mtimeMs}`)
+      .digest('hex');
+    const viewDir = path.join(this.dir, 'views');
+    const target = path.join(viewDir, `${key}.jpg`);
+    if (
+      await fs.access(target).then(
+        () => true,
+        () => false,
+      )
+    ) {
+      return { file: target, source: 'cache' };
+    }
+    await fs.mkdir(viewDir, { recursive: true });
+    const temp = `${target}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+
+    if (isRawPath(real)) {
+      const embedded = readRawPreviewSync(real);
+      if (embedded?.jpeg?.length) {
+        await fs.writeFile(temp, embedded.jpeg);
+        await fs.rename(temp, target);
+        return { file: target, source: 'raw-embedded' };
+      }
+    }
+
+    try {
+      await run(this.ffmpeg(), [
+        '-nostdin',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-threads',
+        '1',
+        '-i',
+        real,
+        '-frames:v',
+        '1',
+        '-c:v',
+        'mjpeg',
+        '-q:v',
+        '2',
+        '-f',
+        'mjpeg',
+        '-y',
+        temp,
+      ]);
+      if (!(await fs.stat(temp)).size) throw new Error('Empty web preview');
+      await fs.rename(temp, target);
+      return { file: target, source: 'ffmpeg' };
+    } catch {
+      await fs.rm(temp, { force: true }).catch(() => {});
+      return { file: real, source: 'original' };
+    }
   }
 
   prewarm(files, width = THUMB_TIERS.medium, limit = 12) {
@@ -620,6 +706,63 @@ export class Thumbnails {
   async #generate(real, target, width) {
     await fs.mkdir(this.dir, { recursive: true });
 
+    // Primary fast path for RAW negatives: extract embedded JPEG preview first, then downscale.
+    if (isRawPath(real)) {
+      const embedded = readRawPreviewSync(real);
+      if (embedded?.jpeg?.length) {
+        const rawSrc = `${target}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.src.jpg`;
+        try {
+          await fs.writeFile(rawSrc, embedded.jpeg);
+          if (this.turbo) {
+            try {
+              await this.turbo.convert(rawSrc, target, width);
+              if ((await fs.stat(target)).size > 0) {
+                return { file: target, source: 'raw-turbo' };
+              }
+            } catch {
+              // Fall through to ffmpeg resize of extracted JPEG
+            }
+          }
+          const temp = `${target}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+          try {
+            await run(this.ffmpeg(), [
+              '-nostdin',
+              '-hide_banner',
+              '-loglevel',
+              'error',
+              '-threads',
+              '1',
+              '-i',
+              rawSrc,
+              '-frames:v',
+              '1',
+              '-vf',
+              `scale=${width}:${width}:force_original_aspect_ratio=decrease:flags=fast_bilinear`,
+              '-c:v',
+              'mjpeg',
+              '-q:v',
+              '4',
+              '-f',
+              'mjpeg',
+              '-y',
+              temp,
+            ]);
+            if ((await fs.stat(temp)).size > 0) {
+              await fs.rename(temp, target);
+              return { file: target, source: 'raw-ffmpeg' };
+            }
+          } catch {
+            await fs.rm(temp, { force: true }).catch(() => {});
+          }
+          // Even without ffmpeg/turbo, the extracted embedded JPEG itself is directly renderable!
+          await fs.rename(rawSrc, target);
+          return { file: target, source: 'raw-embedded' };
+        } finally {
+          await fs.rm(rawSrc, { force: true }).catch(() => {});
+        }
+      }
+    }
+
     // Primary fast path for JPEG: persistent multi-thread libturbojpeg YUV->YUV DCT engine.
     if (this.turbo && isJpegPath(real)) {
       try {
@@ -632,15 +775,17 @@ export class Thumbnails {
       }
     }
 
+    const isVideo = /\.(mp4|mov|m4v|mkv|avi|webm|wmv|rmvb)$/i.test(real);
     const temp = `${target}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
     try {
-      await run(this.ffmpeg(), [
+      const ffArgs = [
         '-nostdin',
         '-hide_banner',
         '-loglevel',
         'error',
         '-threads',
         '1',
+        ...(isVideo ? ['-ss', '0.5'] : []),
         '-i',
         real,
         '-frames:v',
@@ -655,12 +800,53 @@ export class Thumbnails {
         'mjpeg',
         '-y',
         temp,
-      ]);
-      if (!(await fs.stat(temp)).size) throw new Error('Empty thumbnail');
+      ];
+      await run(this.ffmpeg(), ffArgs);
+      if (!(await fs.stat(temp)).size) {
+        if (isVideo) {
+          await run(
+            this.ffmpeg(),
+            ffArgs.filter((a, i) => !(a === '-ss' || ffArgs[i - 1] === '-ss')),
+          );
+        }
+        if (!(await fs.stat(temp)).size) throw new Error('Empty thumbnail');
+      }
       await fs.rename(temp, target);
       return { file: target, source: 'ffmpeg' };
     } catch {
       await fs.rm(temp, { force: true }).catch(() => {});
+      if (isVideo) {
+        try {
+          await run(this.ffmpeg(), [
+            '-nostdin',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-threads',
+            '1',
+            '-i',
+            real,
+            '-frames:v',
+            '1',
+            '-vf',
+            `scale=${width}:${width}:force_original_aspect_ratio=decrease:flags=fast_bilinear`,
+            '-c:v',
+            'mjpeg',
+            '-q:v',
+            '4',
+            '-f',
+            'mjpeg',
+            '-y',
+            temp,
+          ]);
+          if ((await fs.stat(temp)).size > 0) {
+            await fs.rename(temp, target);
+            return { file: target, source: 'ffmpeg' };
+          }
+        } catch {
+          await fs.rm(temp, { force: true }).catch(() => {});
+        }
+      }
       try {
         await run(this.convert(), [
           `${real}[0]`,

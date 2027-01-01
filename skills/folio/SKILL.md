@@ -30,8 +30,9 @@ series (L1: slug id, e.g. "studio")
       └── videos (L3b: id = hash(series + "/" + rel_path))
 ```
 
-- **Curations (`like` / `mark`)** apply uniformly to all entity types: `series`, `model`, `album`, `video`, `image`, `title`, and `media_item`.
+- **Curations (`like` / `mark`)** apply uniformly to all entity types: `series`, `model`, `album`, `video`, `image`, `title`, `media_item`, `timeline_event`, and `timeline_asset`.
 - **Cinema Libraries (`domain = "cinema"`)** attach to any registered physical `media_roots` volume and index either **Contract A** (`cinema_folder`: 1-level `<dir>/<FolderName>/<1..N videos + subtitles>`) or **Contract B** (`cinema_tv`: 3-level `<dir>/<ShowName>/<S01..Sxx|Specials>/<episodes + subtitles>`).
+- **Timeline Archives (`domain = "timeline"`)** attach to any registered read-only `media_roots` volume and index **Contract C** (`timeline_year`: strict `^\d{4}$` year directories -> event folders -> photos, Live Photos `.jpg/.heic+.mov`, companion `raw/*` + `.xmp`, pure RAW `.CR3/.CR2/.DNG/...`, and standalone videos).
 - **Aliases (`model_aliases`)** map normalized alternate names to a target `model.id`. Future scans resolve aliases automatically so merged models never split again.
 
 ## Core Bot Workflows
@@ -77,6 +78,20 @@ node bin/folio.mjs series source add tv --dir tv --kind cinema_tv --group "TV" -
 node bin/folio.mjs scan --series movies --data-dir "$DATA_DIR" --json
 node bin/folio.mjs titles list --series movies --resolution 4K --subtitles bilingual --data-dir "$DATA_DIR" --json
 node bin/folio.mjs titles show <titleId> --data-dir "$DATA_DIR" --json
+```
+
+### 2c. Onboard Photo Timeline Archive (Contract C)
+
+```sh
+node bin/folio.mjs root add timeline --name "Photo Timeline" --path "$TIMELINE_ROOT" --data-dir "$DATA_DIR" --json
+node bin/folio.mjs series add timeline --name "Photo Timeline" --domain timeline --root timeline --data-dir "$DATA_DIR" --json
+node bin/folio.mjs scan --series timeline --data-dir "$DATA_DIR" --json
+
+# Query years, events, and assets
+node bin/folio.mjs timeline years --series timeline --data-dir "$DATA_DIR" --json
+node bin/folio.mjs timeline events --series timeline --year 2024 --data-dir "$DATA_DIR" --json
+node bin/folio.mjs timeline event <eventId> --data-dir "$DATA_DIR" --json
+node bin/folio.mjs timeline assets --series timeline --kind live_photo --data-dir "$DATA_DIR" --json
 ```
 
 ### 3. Cross-Series Model Deduplication & Naming

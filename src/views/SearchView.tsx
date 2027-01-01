@@ -10,7 +10,12 @@ import {
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { Search, X } from '@nocoo/basalt/icons';
-import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
+import {
+  type Client,
+  THUMB_MEDIUM,
+  thumbById,
+  timelineThumbUrl,
+} from '../api/client';
 import type {
   AlbumSummary,
   CinemaTitle,
@@ -19,6 +24,8 @@ import type {
   Model,
   SearchResponse,
   Series,
+  TimelineAsset,
+  TimelineEvent,
   Video,
 } from '../api/types';
 import {
@@ -42,6 +49,7 @@ import {
   issue,
 } from '../components/ui';
 import { CinemaCard } from '../components/cinema-ui';
+import { TimelineEventCard } from '../components/TimelineEventCard';
 import { useCurationController } from '../components/curation-context';
 
 type SearchSnapshot = {
@@ -64,6 +72,8 @@ export function SearchView({
   onOpenSeries,
   onOpenModel,
   onOpenTitle,
+  onOpenTimelineEvent,
+  onOpenTimelineAsset,
   onOpenAlbum,
   onOpenVideo,
   onOpenImage,
@@ -81,6 +91,8 @@ export function SearchView({
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
   onOpenTitle?: (t: CinemaTitle) => void;
+  onOpenTimelineEvent?: (eventId: string) => void;
+  onOpenTimelineAsset?: (asset: TimelineAsset, list: TimelineAsset[]) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
   onOpenVideo: (v: Video, list?: Video[]) => void;
   onOpenImage: (img: ImageItem, list: ImageItem[]) => void;
@@ -100,11 +112,14 @@ export function SearchView({
     () => initial?.tab ?? initialType ?? 'model',
   );
   const [page, setPage] = useState(() => initial?.page ?? 1);
-  const grid = useGridPagination(tab === 'image' ? 'photo' : 'gallery', {
-    initialPageSize: initial?.pageSize,
-    onPageSizeChange: (prev, next) =>
-      setPage((p) => remapPageForSize(p, prev, next)),
-  });
+  const grid = useGridPagination(
+    tab === 'image' || tab === 'timeline_asset' ? 'photo' : 'gallery',
+    {
+      initialPageSize: initial?.pageSize,
+      onPageSizeChange: (prev, next) =>
+        setPage((p) => remapPageForSize(p, prev, next)),
+    },
+  );
   const [result, setResult] = useState<SearchResponse>(
     () => initial?.result ?? emptySearchResponse(query),
   );
@@ -188,6 +203,18 @@ export function SearchView({
               id: t.id,
               liked: t.liked,
               marked: t.marked,
+            })),
+            ...(res.timelineEvents || []).map((ev: TimelineEvent) => ({
+              type: 'timeline_event' as const,
+              id: ev.id,
+              liked: ev.liked,
+              marked: ev.marked,
+            })),
+            ...(res.timelineAssets || []).map((a: TimelineAsset) => ({
+              type: 'timeline_asset' as const,
+              id: a.id,
+              liked: a.liked,
+              marked: a.marked,
             })),
           ]);
           setResult(res);
@@ -425,6 +452,94 @@ export function SearchView({
                     <Search size={32} strokeWidth={1.5} aria-hidden="true" />
                   }
                   title="No matching cinema titles"
+                />
+              ))}
+          </TabsContent>
+
+          <TabsContent value="timeline_event">
+            {tab === 'timeline_event' &&
+              (loading ? (
+                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+              ) : (result.timelineEvents?.length || 0) > 0 ? (
+                <div className="timeline-event-grid">
+                  {(result.timelineEvents || []).map((ev, idx) => (
+                    <TimelineEventCard
+                      key={ev.id}
+                      event={ev}
+                      eager={idx < 8}
+                      onOpen={() => onOpenTimelineEvent?.(ev.id)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <Empty
+                  className="empty"
+                  icon={
+                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
+                  }
+                  title="No matching timeline events"
+                />
+              ))}
+          </TabsContent>
+
+          <TabsContent value="timeline_asset">
+            {tab === 'timeline_asset' &&
+              (loading ? (
+                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+              ) : (result.timelineAssets?.length || 0) > 0 ? (
+                <div className="curated-photo-grid" style={grid.gridStyle}>
+                  {(result.timelineAssets || []).map((asset, idx) => (
+                    <div key={asset.id} className="curated-photo-card">
+                      <button
+                        type="button"
+                        className="curated-photo-btn"
+                        aria-label={`Open ${asset.filename}`}
+                        onClick={() =>
+                          onOpenTimelineAsset?.(
+                            asset,
+                            result.timelineAssets || [],
+                          )
+                        }
+                      >
+                        <img
+                          src={timelineThumbUrl(
+                            asset.id,
+                            THUMB_MEDIUM,
+                            asset.mtimeMs,
+                          )}
+                          alt={asset.filename}
+                          loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
+                          decoding="async"
+                        />
+                        <span className="curated-photo-caption">
+                          <strong>
+                            {asset.eventDate ||
+                              asset.effectiveDate ||
+                              asset.year}
+                          </strong>
+                          <span>{asset.filename}</span>
+                        </span>
+                      </button>
+                      <div className="photo-curation-overlay pinned">
+                        <CurationActions
+                          kind="timeline_asset"
+                          id={asset.id}
+                          title={asset.filename}
+                          liked={asset.liked}
+                          marked={asset.marked}
+                          stopPropagation
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <Empty
+                  className="empty"
+                  icon={
+                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
+                  }
+                  title="No matching timeline items"
                 />
               ))}
           </TabsContent>

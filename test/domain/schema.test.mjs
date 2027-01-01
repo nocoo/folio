@@ -49,7 +49,7 @@ const image = { id: 'i', albumId: 'a', idx: 0, filename: 'cover.jpg' };
 const curation = { entityType: 'image', entityId: 'i', action: 'like' };
 
 test('schema accepts valid records across visual and cinema entities, roots, and curations', () => {
-  expect(schemaVersion).toBe(7);
+  expect(schemaVersion).toBe(8);
   expect(SeriesConfig(series)).toBe(series);
   expect(SeriesConfig(cinemaSeries)).toBe(cinemaSeries);
   expect(MediaRootConfig(mediaRoot)).toBe(mediaRoot);
