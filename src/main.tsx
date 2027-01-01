@@ -850,6 +850,7 @@ function App() {
                     <AlbumSkeleton columns={grid} />
                   ) : (
                     <AlbumView
+                      client={client}
                       album={album}
                       columns={grid}
                       setColumns={setGrid}

@@ -53,7 +53,10 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
       'server/cli/index.mjs',
       'server/domain/db.mjs',
       'server/http/app.mjs',
+      'server/http/exif.mjs',
+      'server/http/media.mjs',
       'server/http/static.mjs',
+      'server/http/turbo-worker.py',
       'server/domain/series/defaults.json',
       'dist/index.html',
       'dist/favicon.png',
@@ -69,7 +72,7 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
     expect(
       members
         .filter((name) => name.startsWith('server/') && !name.endsWith('/'))
-        .every((name) => /\.(mjs|json)$/.test(name)),
+        .every((name) => /\.(mjs|json|py)$/.test(name)),
     ).toBe(true);
     const extract = path.join(temp, 'extract');
     await fs.mkdir(extract);

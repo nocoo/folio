@@ -12,7 +12,7 @@ async function copyServer(src, dst) {
     const from = path.join(src, entry.name);
     const to = path.join(dst, entry.name);
     if (entry.isDirectory()) await copyServer(from, to);
-    else if (entry.isFile() && /\.(mjs|json)$/.test(entry.name))
+    else if (entry.isFile() && /\.(mjs|json|py)$/.test(entry.name))
       await copy(from, to);
   }
 }

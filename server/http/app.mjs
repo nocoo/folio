@@ -7,7 +7,11 @@ import { DEFAULT_PAGE_SIZE, openRepository } from '../domain/db.mjs';
 import { safePath, scan, verifyArchiveRoot } from '../domain/scanner.mjs';
 import { sendStatic } from './static.mjs';
 import {
+  THUMB_PRIORITY,
+  THUMB_TIERS,
   Thumbnails,
+  resolveThumbTier,
+  sendBuffer,
   sendFile,
   transcode,
   videoCapabilities,
@@ -155,7 +159,12 @@ export async function createApp(options = {}) {
   const convert =
     options.convertBin || process.env.CONVERT_BIN || '/usr/bin/convert';
   const capabilities = () => videoCapabilities(ffmpeg);
-  const thumbs = new Thumbnails(dataDir, ffmpeg, convert);
+  const thumbs = new Thumbnails(dataDir, ffmpeg, convert, {
+    turbo: options.turbo,
+    pythonBin: options.pythonBin,
+    workers: options.thumbWorkers,
+    concurrency: options.thumbConcurrency,
+  });
   const dist = options.dist || path.join(base, 'dist');
 
   function refresh(seriesId = null) {
@@ -208,6 +217,67 @@ export async function createApp(options = {}) {
       readOnly: true,
     });
     return safePath(baseReal, relPath);
+  }
+
+  async function serveThumbnail(req, res, file, query) {
+    const immutable = Boolean(query.v);
+    if (query.mode === 'exif') {
+      const hit = await thumbs.extractExif(file, { resolvedReal: file });
+      if (!hit) {
+        res.writeHead(204, {
+          'Cache-Control': 'private, max-age=3600',
+          'X-Folio-Thumb': 'exif-miss',
+        });
+        res.end();
+        return;
+      }
+      return sendBuffer(req, res, hit.buffer, {
+        contentType: 'image/jpeg',
+        etag: hit.etag,
+        mtime: hit.mtime,
+        immutable,
+        extraHeaders: { 'X-Folio-Thumb': 'exif' },
+      });
+    }
+
+    const tierWidth = resolveThumbTier(query.w);
+    const priority =
+      query.priority === 'low'
+        ? THUMB_PRIORITY.LOW
+        : query.priority === 'normal'
+          ? THUMB_PRIORITY.NORMAL
+          : THUMB_PRIORITY.HIGH;
+    const ac = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) ac.abort();
+    };
+    res.once('close', onClose);
+    try {
+      const resolved = await thumbs.resolve(file, tierWidth, {
+        priority,
+        signal: ac.signal,
+        resolvedReal: file,
+      });
+      res.off('close', onClose);
+      if (res.destroyed || ac.signal.aborted) return;
+      if (resolved.kind === 'buffer') {
+        return sendBuffer(req, res, resolved.buffer, {
+          contentType: 'image/jpeg',
+          etag: resolved.etag,
+          mtime: resolved.mtime,
+          immutable,
+          extraHeaders: { 'X-Folio-Thumb': resolved.source },
+        });
+      }
+      return sendFile(req, res, resolved.file, false, {
+        immutable,
+        extraHeaders: { 'X-Folio-Thumb': resolved.source },
+      });
+    } catch (error) {
+      res.off('close', onClose);
+      if (error?.name === 'AbortError' || res.destroyed) return;
+      throw error;
+    }
   }
 
   function issueSession(res) {
@@ -505,7 +575,71 @@ export async function createApp(options = {}) {
             img.width && img.height ? [img.width, img.height] : null,
           );
         }
+        // Kick off low-priority background pre-warm of the first viewport while the browser parses JSON.
+        if (album.images.length) {
+          void verifyArchiveRoot({
+            repo,
+            mediaRoot: repo.getActiveMediaRoot(),
+            readOnly: true,
+          })
+            .then(async ({ baseReal }) => {
+              const firstPaths = (
+                await Promise.all(
+                  album.images
+                    .slice(0, 12)
+                    .map((img) =>
+                      safePath(
+                        baseReal,
+                        path.join(album.path, img.filename),
+                      ).catch(() => null),
+                    ),
+                )
+              ).filter(Boolean);
+              thumbs.prewarm(firstPaths, THUMB_TIERS.medium, 12);
+            })
+            .catch(() => {});
+        }
         return json(res, 200, album);
+      }
+
+      const albumPreviewsRoute = /^\/api\/albums\/([a-f0-9]+)\/previews$/.exec(
+        route,
+      );
+      if (albumPreviewsRoute && method === 'GET') {
+        const album = repo.getAlbum(albumPreviewsRoute[1]);
+        if (!album) return json(res, 404, { error: 'Album not found' });
+        const offset = Math.max(0, Math.trunc(Number(query.offset) || 0));
+        const limit = Math.min(
+          48,
+          Math.max(1, Math.trunc(Number(query.limit) || 24)),
+        );
+        const slice = album.images.slice(offset, offset + limit);
+        const { baseReal } = await verifyArchiveRoot({
+          repo,
+          mediaRoot: repo.getActiveMediaRoot(),
+          readOnly: true,
+        });
+        const items = (
+          await Promise.all(
+            slice.map(async (img) => {
+              try {
+                const file = await safePath(
+                  baseReal,
+                  path.join(album.path, img.filename),
+                );
+                return { id: img.id, file, resolvedReal: file };
+              } catch {
+                return null;
+              }
+            }),
+          )
+        ).filter(Boolean);
+        const previews = await thumbs.extractExifBatch(items);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'private, max-age=3600',
+        });
+        return res.end(JSON.stringify({ albumId: album.id, previews }));
       }
 
       if (route === '/api/curations' && method === 'GET') {
@@ -569,7 +703,7 @@ export async function createApp(options = {}) {
         const item = repo.getImage(mediaThumb[1]);
         if (!item) return json(res, 404, { error: 'Image not found' });
         const file = await resolveMediaFile(item.relPath);
-        return sendFile(req, res, await thumbs.make(file, query.w));
+        return serveThumbnail(req, res, file, query);
       }
 
       const mediaImage = /^\/api\/media\/image\/([a-f0-9]+)$/.exec(route);
@@ -577,7 +711,9 @@ export async function createApp(options = {}) {
         const item = repo.getImage(mediaImage[1]);
         if (!item) return json(res, 404, { error: 'Image not found' });
         const file = await resolveMediaFile(item.relPath);
-        return sendFile(req, res, file, query.download === '1');
+        return sendFile(req, res, file, query.download === '1', {
+          immutable: Boolean(query.v),
+        });
       }
 
       const thumb = /^\/api\/thumb\/([a-f0-9]+)\/(\d+)$/.exec(route);
@@ -587,7 +723,7 @@ export async function createApp(options = {}) {
         const file = await resolveMediaFile(
           path.join(row.rel_path, row.filename),
         );
-        return sendFile(req, res, await thumbs.make(file, query.w));
+        return serveThumbnail(req, res, file, query);
       }
 
       const image = /^\/api\/image\/([a-f0-9]+)\/(\d+)$/.exec(route);
@@ -597,7 +733,9 @@ export async function createApp(options = {}) {
         const file = await resolveMediaFile(
           path.join(row.rel_path, row.filename),
         );
-        return sendFile(req, res, file, query.download === '1');
+        return sendFile(req, res, file, query.download === '1', {
+          immutable: Boolean(query.v),
+        });
       }
 
       const video = /^\/api\/video\/([a-f0-9]+)$/.exec(route);
@@ -636,6 +774,7 @@ export async function createApp(options = {}) {
   const server = http.createServer(handler);
   server.once('close', () => {
     closing = true;
+    thumbs.close();
     const shutdown = () => {
       try {
         repo.close();
@@ -668,6 +807,7 @@ export async function createApp(options = {}) {
   server.folio = {
     refresh,
     repo,
+    thumbs,
     dataDir,
     get settings() {
       return repo.getSettings();

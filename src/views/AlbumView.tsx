@@ -2,9 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@nocoo/basalt';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Image as ImageIcon, Play } from '@nocoo/basalt/icons';
-import { thumbById } from '../api/client';
+import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
 import type { AlbumDetail, AlbumImage } from '../api/types';
-import { albumCaption, computeMasonryAspect, plural } from '../viewmodels';
+import {
+  type ImageLoadQueue,
+  albumCaption,
+  computeMasonryAspect,
+  createImageLoadQueue,
+  plural,
+} from '../viewmodels';
 import { MasonryGrid } from '../components/MasonryGrid';
 import { useCurationItem } from '../components/curation-context';
 import { Choice, CurationActions, issue } from '../components/ui';
@@ -12,16 +18,23 @@ import { Choice, CurationActions, issue } from '../components/ui';
 function MasonryPhotoTile({
   image,
   eager,
+  previewSrc,
+  loadQueue,
   onOpen,
 }: {
   image: AlbumImage;
   eager: boolean;
+  previewSrc?: string;
+  loadQueue: ImageLoadQueue;
   onOpen: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
-  const [visible, setVisible] = useState(
+  const [inView, setInView] = useState(
     () => eager || typeof IntersectionObserver === 'undefined',
+  );
+  const [granted, setGranted] = useState(
+    () => typeof IntersectionObserver === 'undefined',
   );
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -31,35 +44,54 @@ function MasonryPhotoTile({
     image.liked,
     image.marked,
   );
-  const src = thumbById(image.id, 640);
+  const src = thumbById(image.id, THUMB_MEDIUM, image.mtimeMs);
 
   useEffect(() => {
-    if (visible) return;
     const node = hostRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') {
-      setVisible(true);
+      setInView(true);
       return;
     }
     const scrollRoot = node.closest('[data-basalt-island]');
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
+        const intersecting = entries.some((entry) => entry.isIntersecting);
+        setInView(intersecting);
       },
-      { root: scrollRoot, rootMargin: '120px 0px' },
+      { root: scrollRoot, rootMargin: '200px 0px' },
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [visible]);
+  }, []);
+
+  // Acquire a bounded concurrency slot only while near the viewport; cancel if scrolled past.
+  useEffect(() => {
+    if (loaded || failed) {
+      loadQueue.release(image.id);
+      return;
+    }
+    if (granted) return;
+    if (inView) {
+      loadQueue.acquire(image.id, image.idx, () => setGranted(true));
+    } else {
+      loadQueue.cancel(image.id);
+    }
+  }, [inView, granted, loaded, failed, image.id, image.idx, loadQueue]);
+
+  useEffect(() => {
+    return () => {
+      loadQueue.cancel(image.id);
+      loadQueue.release(image.id);
+    };
+  }, [image.id, loadQueue]);
 
   useEffect(() => {
     const img = imgRef.current;
-    if (visible && img && img.complete && img.naturalWidth > 0 && !loaded) {
+    if (granted && img && img.complete && img.naturalWidth > 0 && !loaded) {
       setLoaded(true);
+      loadQueue.release(image.id);
     }
-  }, [visible, loaded]);
+  }, [granted, loaded, image.id, loadQueue]);
 
   return (
     <div ref={hostRef} className="masonry-tile">
@@ -69,15 +101,24 @@ function MasonryPhotoTile({
         onClick={onOpen}
         aria-label={`Open image ${image.idx + 1}`}
       >
-        {!loaded && !failed && (
+        {!loaded && !failed && !previewSrc && (
           <div className="cover-placeholder" aria-hidden="true" />
+        )}
+        {!loaded && !failed && previewSrc && (
+          <img
+            src={previewSrc}
+            alt=""
+            aria-hidden="true"
+            decoding="async"
+            className="gallery-image natural-photo exif-preview"
+          />
         )}
         {failed ? (
           <div className="cover-media placeholder">
             <ImageIcon size={22} strokeWidth={1.5} aria-hidden="true" />
           </div>
         ) : (
-          visible && (
+          granted && (
             <img
               ref={imgRef}
               className={`gallery-image natural-photo ${loaded ? 'loaded' : ''}`}
@@ -85,8 +126,14 @@ function MasonryPhotoTile({
               loading={eager ? 'eager' : 'lazy'}
               decoding="async"
               alt={image.filename}
-              onLoad={() => setLoaded(true)}
-              onError={() => setFailed(true)}
+              onLoad={() => {
+                setLoaded(true);
+                loadQueue.release(image.id);
+              }}
+              onError={() => {
+                setFailed(true);
+                loadQueue.release(image.id);
+              }}
             />
           )
         )}
@@ -112,12 +159,14 @@ function MasonryPhotoTile({
 }
 
 export function AlbumView({
+  client,
   album,
   columns,
   setColumns,
   openLight,
   startSlide,
 }: {
+  client: Client;
   album: AlbumDetail;
   columns: number;
   setColumns: (v: number) => void;
@@ -126,6 +175,42 @@ export function AlbumView({
 }) {
   const title = album.number === null ? album.title : issue(album.number);
   const caption = albumCaption(album.title, album.modelName || '');
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+
+  const [loadQueue] = useState(() => createImageLoadQueue(6));
+  useEffect(() => {
+    loadQueue.clear();
+    return () => loadQueue.clear();
+  }, [album.id, loadQueue]);
+
+  // Fetch instant EXIF previews in 1–2 ms batch chunks so viewport frames paint immediately.
+  useEffect(() => {
+    let cancelled = false;
+    setPreviews({});
+    if (!album.images.length) return;
+    const chunkSize = 48;
+    const loadChunks = async () => {
+      for (let offset = 0; offset < album.images.length; offset += chunkSize) {
+        if (cancelled) return;
+        try {
+          const res = await client.albumPreviews(album.id, {
+            offset,
+            limit: chunkSize,
+          });
+          if (cancelled) return;
+          if (res?.previews && Object.keys(res.previews).length) {
+            setPreviews((prev) => ({ ...prev, ...res.previews }));
+          }
+        } catch {
+          return;
+        }
+      }
+    };
+    void loadChunks();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, album.id, album.images.length]);
 
   const getHeight = useCallback(
     (img: AlbumImage, idx: number, colWidth: number) => {
@@ -144,10 +229,12 @@ export function AlbumView({
       <MasonryPhotoTile
         image={image}
         eager={idx < 12}
+        previewSrc={previews[image.id]}
+        loadQueue={loadQueue}
         onOpen={() => openLight(idx)}
       />
     ),
-    [openLight],
+    [openLight, previews, loadQueue],
   );
 
   return (

@@ -1,5 +1,6 @@
 import type {
   AlbumDetail,
+  AlbumPreviewsResponse,
   AlbumSummary,
   Auth,
   CurationAction,
@@ -15,6 +16,10 @@ import type {
   SeriesPayload,
   Settings,
 } from './types';
+
+export const THUMB_SMALL = 160;
+export const THUMB_MEDIUM = 560;
+export const THUMB_HD = 1600;
 
 export type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -118,6 +123,10 @@ export function createClient(
       request<PageResult<AlbumSummary>>(`/api/albums${buildQuery(params)}`),
     album: (id: string) =>
       request<AlbumDetail>(`/api/albums/${encodeURIComponent(id)}`),
+    albumPreviews: (id: string, params?: { offset?: number; limit?: number }) =>
+      request<AlbumPreviewsResponse>(
+        `/api/albums/${encodeURIComponent(id)}/previews${buildQuery(params)}`,
+      ),
 
     curations: () => request<CurationSummary>('/api/curations'),
     curationList: <T>(
@@ -162,14 +171,18 @@ export function createClient(
 
 export type Client = ReturnType<typeof createClient>;
 
-export const thumb = (album: string, index = 0, width = 480) =>
+export const thumb = (album: string, index = 0, width = THUMB_MEDIUM) =>
   `/api/thumb/${album}/${index}?w=${width}`;
 
 export const full = (album: string, index: number) =>
   `/api/image/${album}/${index}`;
 
-export const thumbById = (imageId: string, width = 480) =>
-  `/api/media/thumb/${encodeURIComponent(imageId)}?w=${width}`;
+export const thumbById = (
+  imageId: string,
+  width = THUMB_MEDIUM,
+  version?: number | null,
+) =>
+  `/api/media/thumb/${encodeURIComponent(imageId)}?w=${width}${version ? `&v=${version}` : ''}`;
 
-export const fullById = (imageId: string) =>
-  `/api/media/image/${encodeURIComponent(imageId)}`;
+export const fullById = (imageId: string, version?: number | null) =>
+  `/api/media/image/${encodeURIComponent(imageId)}${version ? `?v=${version}` : ''}`;

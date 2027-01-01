@@ -17,13 +17,20 @@ import {
   ZoomIn,
   ZoomOut,
 } from '@nocoo/basalt/icons';
-import { fullById, thumbById } from '../api/client';
+import {
+  THUMB_HD,
+  THUMB_MEDIUM,
+  THUMB_SMALL,
+  fullById,
+  thumbById,
+} from '../api/client';
 import type { LightboxPhoto } from '../api/types';
 import {
   type LightboxState,
-  adjacentIndices,
   lightboxState,
   lightboxViewModel,
+  preloadIndices,
+  shouldUseHdPreview,
 } from '../viewmodels';
 import { useCurationItem } from '../components/curation-context';
 import { Hint } from '../components/ui';
@@ -57,6 +64,7 @@ export function LightboxView({
     () => photos[initialIdx]?.id ?? null,
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [preferOriginal, setPreferOriginal] = useState(false);
   const [loadedSrc, setLoadedSrc] = useState('');
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(
     null,
@@ -111,7 +119,14 @@ export function LightboxView({
     onClose,
   ]);
 
-  const currentSrc = photo ? fullById(photo.id) : '';
+  const hdEligible = shouldUseHdPreview(photo);
+  const usingHdPreview = hdEligible && !preferOriginal && state.zoom <= 1;
+  const currentSrc = photo
+    ? usingHdPreview
+      ? thumbById(photo.id, THUMB_HD, photo.mtimeMs)
+      : fullById(photo.id, photo.mtimeMs)
+    : '';
+  const downloadSrc = photo ? `${fullById(photo.id)}?download=1` : '';
   const isImageReady = loadedSrc === currentSrc;
 
   const { liked, marked, toggleLike, toggleMark } = useCurationItem(
@@ -237,14 +252,27 @@ export function LightboxView({
     return () => clearInterval(id);
   }, [state.playing, state.interval, count, current, photo, vm, applyNav]);
 
+  // Smart cancellable preloading: prefetch [+1, +2, -1] and abort immediately on rapid navigation.
   useEffect(() => {
-    for (const i of adjacentIndices(count, current)) {
-      const target = photos[i];
-      if (!target) continue;
-      const image = new Image();
-      image.src = fullById(target.id);
+    if (current < 0 || !count) return;
+    const ac = new AbortController();
+    const targets = preloadIndices(count, current)
+      .map((i) => photos[i])
+      .filter(Boolean);
+    for (const target of targets) {
+      const url =
+        shouldUseHdPreview(target) && !preferOriginal
+          ? thumbById(target.id, THUMB_HD, target.mtimeMs)
+          : fullById(target.id, target.mtimeMs);
+      void fetch(url, {
+        signal: ac.signal,
+        credentials: 'same-origin',
+      })
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => {});
     }
-  }, [photos, count, current]);
+    return () => ac.abort();
+  }, [photos, count, current, preferOriginal]);
 
   useEffect(() => {
     if (!state.film) return;
@@ -333,7 +361,7 @@ export function LightboxView({
               aria-hidden="true"
               alt=""
               draggable={false}
-              src={thumbById(photo.id, 640)}
+              src={thumbById(photo.id, THUMB_MEDIUM, photo.mtimeMs)}
               className="light-preview"
             />
           )}
@@ -551,6 +579,34 @@ export function LightboxView({
               )}
             </Button>
           </Hint>
+          {hdEligible && (
+            <Hint
+              label={
+                usingHdPreview
+                  ? 'HD preview · click for full original'
+                  : 'Viewing full original · click for fast HD preview'
+              }
+            >
+              <Button
+                variant="ghost"
+                size="sm"
+                className={
+                  usingHdPreview
+                    ? 'light-btn light-pill-text'
+                    : 'light-btn light-pill-text active'
+                }
+                aria-label={
+                  usingHdPreview
+                    ? 'Load original full resolution'
+                    : 'Switch to HD preview'
+                }
+                aria-pressed={!usingHdPreview}
+                onClick={() => setPreferOriginal((prev) => !prev)}
+              >
+                {usingHdPreview ? 'HD' : 'RAW'}
+              </Button>
+            </Hint>
+          )}
           <Hint label="Download original">
             <Button
               asChild
@@ -558,11 +614,7 @@ export function LightboxView({
               size="icon-sm"
               className="light-btn"
             >
-              <a
-                href={`${currentSrc}?download=1`}
-                download
-                aria-label="Download original"
-              >
+              <a href={downloadSrc} download aria-label="Download original">
                 <Download size={15} strokeWidth={1.5} aria-hidden="true" />
               </a>
             </Button>
@@ -602,7 +654,11 @@ export function LightboxView({
                 className={i === current ? 'film-thumb selected' : 'film-thumb'}
                 onClick={() => applyNav(vm.open(i, state.playing))}
               >
-                <img loading="lazy" src={thumbById(item.id, 160)} alt="" />
+                <img
+                  loading="lazy"
+                  src={thumbById(item.id, THUMB_SMALL, item.mtimeMs)}
+                  alt=""
+                />
               </button>
             ))}
           </div>

@@ -5,7 +5,18 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createApp } from '../../server/http/app.mjs';
-import { Thumbnails, videoCapabilities } from '../../server/http/media.mjs';
+import {
+  THUMB_PRIORITY,
+  THUMB_TIERS,
+  Thumbnails,
+  resolveThumbTier,
+  videoCapabilities,
+} from '../../server/http/media.mjs';
+import {
+  ExifThumbCache,
+  ensureExifOrientation,
+  parseExifThumb,
+} from '../../server/http/exif.mjs';
 import { VideoPlayer } from '../../src/components/video-player.tsx';
 
 async function fixture() {
@@ -241,4 +252,192 @@ test('video UI shows an actionable fallback without mounting unsupported formats
   }
   expect(render('Dora.MP4', false)).toContain('<video');
   expect(render('Dora.MP4', false, true)).toContain('Download to play');
+});
+
+function buildJpegWithExifThumb({
+  littleEndian = true,
+  orientation = 1,
+  thumbPayload = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
+    Buffer.alloc(80, 0x42),
+    Buffer.from([0xff, 0xd9]),
+  ]),
+} = {}) {
+  const writeU16 = (buf, off, val) =>
+    littleEndian ? buf.writeUInt16LE(val, off) : buf.writeUInt16BE(val, off);
+  const writeU32 = (buf, off, val) =>
+    littleEndian ? buf.writeUInt32LE(val, off) : buf.writeUInt32BE(val, off);
+  const ifd0Off = 8;
+  const ifd1Off = ifd0Off + 18;
+  const thumbOff = ifd1Off + 42;
+  const tiff = Buffer.alloc(thumbOff + thumbPayload.length);
+  tiff.write(littleEndian ? 'II' : 'MM', 0, 'ascii');
+  writeU16(tiff, 2, 42);
+  writeU32(tiff, 4, ifd0Off);
+  writeU16(tiff, ifd0Off, 1);
+  writeU16(tiff, ifd0Off + 2, 0x0112);
+  writeU16(tiff, ifd0Off + 4, 3);
+  writeU32(tiff, ifd0Off + 6, 1);
+  writeU16(tiff, ifd0Off + 10, orientation);
+  writeU32(tiff, ifd0Off + 14, ifd1Off);
+  writeU16(tiff, ifd1Off, 3);
+  let p = ifd1Off + 2;
+  writeU16(tiff, p, 0x0103);
+  writeU16(tiff, p + 2, 3);
+  writeU32(tiff, p + 4, 1);
+  writeU16(tiff, p + 8, 6);
+  p += 12;
+  writeU16(tiff, p, 0x0201);
+  writeU16(tiff, p + 2, 4);
+  writeU32(tiff, p + 4, 1);
+  writeU32(tiff, p + 8, thumbOff);
+  p += 12;
+  writeU16(tiff, p, 0x0202);
+  writeU16(tiff, p + 2, 4);
+  writeU32(tiff, p + 4, 1);
+  writeU32(tiff, p + 8, thumbPayload.length);
+  p += 12;
+  writeU32(tiff, p, 0);
+  thumbPayload.copy(tiff, thumbOff);
+
+  const app1Len = 2 + 6 + tiff.length;
+  const app1 = Buffer.alloc(2 + app1Len);
+  app1[0] = 0xff;
+  app1[1] = 0xe1;
+  app1.writeUInt16BE(app1Len, 2);
+  app1.write('Exif\0\0', 4, 'ascii');
+  tiff.copy(app1, 10);
+
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    app1,
+    Buffer.from([0xff, 0xda, 0x00, 0x02, 0x00, 0xff, 0xd9]),
+  ]);
+}
+
+test('3-tier EXIF fast path, orientation injection, priority queue, abort cancellation and batch previews work', async () => {
+  expect(resolveThumbTier(96)).toBe(THUMB_TIERS.small);
+  expect(resolveThumbTier(160)).toBe(THUMB_TIERS.small);
+  expect(resolveThumbTier(480)).toBe(THUMB_TIERS.medium);
+  expect(resolveThumbTier(640)).toBe(THUMB_TIERS.medium);
+  expect(resolveThumbTier(1600)).toBe(THUMB_TIERS.hd);
+  expect(resolveThumbTier(4000)).toBe(THUMB_TIERS.hd);
+  expect(resolveThumbTier(undefined)).toBe(THUMB_TIERS.medium);
+
+  const leJpeg = buildJpegWithExifThumb({ littleEndian: true, orientation: 1 });
+  const leParsed = parseExifThumb(leJpeg);
+  expect(leParsed?.orientation).toBe(1);
+  expect(leParsed?.jpeg[0]).toBe(0xff);
+  expect(leParsed?.jpeg[1]).toBe(0xd8);
+
+  const beRotated = buildJpegWithExifThumb({
+    littleEndian: false,
+    orientation: 6,
+  });
+  const beParsed = parseExifThumb(beRotated);
+  expect(beParsed?.orientation).toBe(6);
+  expect(beParsed?.jpeg[2]).toBe(0xff);
+  expect(beParsed?.jpeg[3]).toBe(0xe1);
+  expect(beParsed?.jpeg.toString('ascii', 6, 12)).toBe('Exif\0\0');
+  expect(ensureExifOrientation(beParsed.jpeg, 6).length).toBe(
+    beParsed.jpeg.length,
+  );
+  expect(parseExifThumb(leJpeg.subarray(0, 32))?.needMore).toBeGreaterThan(32);
+  expect(parseExifThumb(Buffer.from('not-a-jpeg'))).toBeNull();
+
+  const lru = new ExifThumbCache(2);
+  lru.set('a', 1);
+  lru.set('b', 2);
+  expect(lru.get('a')).toBe(1);
+  lru.set('c', 3);
+  expect(lru.get('b')).toBeUndefined();
+  expect(lru.get('a')).toBe(1);
+  expect(lru.get('c')).toBe(3);
+
+  const f = await fixture();
+  try {
+    const albDir = path.join(f.media, 'Studio-Editorial', 'No.001 Exif Test');
+    await fs.mkdir(albDir, { recursive: true });
+    const withExif = path.join(albDir, '01.jpg');
+    const noExif = path.join(albDir, '02.png');
+    await fs.writeFile(withExif, leJpeg);
+    await fs.writeFile(
+      noExif,
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]),
+    );
+
+    const slowFfmpeg = await tool(
+      f.root,
+      'slow-ffmpeg',
+      'sleep 0.08\nfor last; do :; done\nprintf JPEG > "$last"',
+    );
+    const thumbs = new Thumbnails(
+      path.join(f.data, 'direct'),
+      slowFfmpeg.binary,
+      path.join(f.root, 'missing-convert'),
+      { turbo: false, concurrency: 1 },
+    );
+    try {
+      const fast = await thumbs.resolve(withExif, THUMB_TIERS.small);
+      expect(fast.kind).toBe('buffer');
+      expect(fast.source).toBe('exif');
+      expect(
+        await fs.access(slowFfmpeg.log).then(
+          () => true,
+          () => false,
+        ),
+      ).toBe(false);
+
+      const p1 = thumbs.resolve(noExif, 400, { priority: THUMB_PRIORITY.LOW });
+      const ac = new AbortController();
+      const p2 = thumbs.resolve(noExif, 500, {
+        priority: THUMB_PRIORITY.HIGH,
+        signal: ac.signal,
+      });
+      ac.abort();
+      await expect(p2).rejects.toThrow('aborted');
+      const r1 = await p1;
+      expect(r1.kind).toBe('file');
+    } finally {
+      thumbs.close();
+    }
+
+    const app = await serve(f, slowFfmpeg.binary);
+    try {
+      const alb = app.server.folio.repo.listAlbums({ seriesId: 'studio' })
+        .items[0];
+      const detail = await (
+        await fetch(`${app.url}/api/albums/${alb.id}`)
+      ).json();
+      const jpgImg = detail.images.find((i) => i.filename === '01.jpg');
+      const pngImg = detail.images.find((i) => i.filename === '02.png');
+
+      const previewsRes = await fetch(
+        `${app.url}/api/albums/${alb.id}/previews?limit=10`,
+      );
+      expect(previewsRes.status).toBe(200);
+      const previewsJson = await previewsRes.json();
+      expect(previewsJson.previews[jpgImg.id]).toStartWith(
+        'data:image/jpeg;base64,',
+      );
+      expect(previewsJson.previews[pngImg.id]).toBeUndefined();
+
+      const exifHit = await fetch(
+        `${app.url}/api/media/thumb/${jpgImg.id}?w=160&mode=exif&v=123`,
+      );
+      expect(exifHit.status).toBe(200);
+      expect(exifHit.headers.get('x-folio-thumb')).toBe('exif');
+      expect(exifHit.headers.get('cache-control')).toContain('immutable');
+
+      const exifMiss = await fetch(
+        `${app.url}/api/media/thumb/${pngImg.id}?w=160&mode=exif`,
+      );
+      expect(exifMiss.status).toBe(204);
+      expect(exifMiss.headers.get('x-folio-thumb')).toBe('exif-miss');
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true });
+  }
 });

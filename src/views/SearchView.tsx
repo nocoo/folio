@@ -11,7 +11,7 @@ import {
 import { Empty } from '@nocoo/basalt/components/empty';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Search, X } from '@nocoo/basalt/icons';
-import { type Client, thumbById } from '../api/client';
+import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
 import type {
   AlbumSummary,
   EntityType,
@@ -403,7 +403,7 @@ export function SearchView({
                         onClick={() => onOpenImage(img, result.images)}
                       >
                         <img
-                          src={thumbById(img.id, 480)}
+                          src={thumbById(img.id, THUMB_MEDIUM)}
                           alt={img.filename}
                           loading={idx < 10 ? 'eager' : 'lazy'}
                           decoding="async"

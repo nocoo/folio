@@ -175,8 +175,17 @@ export type LightboxPhoto = {
   filename: string;
   title: string;
   subtitle?: string;
+  width?: number | null;
+  height?: number | null;
+  sizeBytes?: number | null;
+  mtimeMs?: number | null;
   liked: boolean;
   marked: boolean;
+};
+
+export type AlbumPreviewsResponse = {
+  albumId: string;
+  previews: Record<string, string>;
 };
 
 export type ScanRun = {

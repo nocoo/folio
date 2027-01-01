@@ -21,7 +21,7 @@ import {
   Search,
   Users,
 } from '@nocoo/basalt/icons';
-import { type Client, thumb, thumbById } from '../api/client';
+import { type Client, THUMB_SMALL, thumb, thumbById } from '../api/client';
 import type {
   AlbumSummary,
   ImageItem,
@@ -177,7 +177,7 @@ export function GlobalSearch({
               >
                 {m.cover ? (
                   <img
-                    src={thumb(m.cover, m.coverIndex, 96)}
+                    src={thumb(m.cover, m.coverIndex, THUMB_SMALL)}
                     alt=""
                     className="search-item-thumb"
                   />
@@ -207,7 +207,7 @@ export function GlobalSearch({
               >
                 {a.cover ? (
                   <img
-                    src={thumb(a.id, a.coverIndex, 96)}
+                    src={thumb(a.id, a.coverIndex, THUMB_SMALL)}
                     alt=""
                     className="search-item-thumb"
                   />
@@ -258,7 +258,7 @@ export function GlobalSearch({
                 }
               >
                 <img
-                  src={thumbById(img.id, 96)}
+                  src={thumbById(img.id, THUMB_SMALL)}
                   alt=""
                   className="search-item-thumb"
                 />

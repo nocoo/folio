@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
 import {
   ApiError,
+  THUMB_HD,
+  THUMB_MEDIUM,
+  THUMB_SMALL,
   buildQuery,
   createClient,
   full,
@@ -29,6 +32,7 @@ import {
   authViewModel,
   computeMasonryAspect,
   computeMasonryPositions,
+  createImageLoadQueue,
   curationKey,
   curationViewModel,
   emptyArchive,
@@ -52,10 +56,12 @@ import {
   parseSortValue,
   playback,
   plural,
+  preloadIndices,
   resolveMasonryColumns,
   searchViewModel,
   seriesGroups,
   settingsViewModel,
+  shouldUseHdPreview,
 } from '../../src/viewmodels';
 
 const ok = (value: unknown, status = 200) =>
@@ -95,6 +101,7 @@ test('client builds query strings, calls typed SQLite routes and surfaces ApiErr
   await client.model('m1', { series: 'studio' });
   await client.albums({ series: 'studio' });
   await client.album('a1');
+  await client.albumPreviews('a1', { offset: 0, limit: 24 });
   await client.curations();
   await client.curationList('like', 'image', { page: 1 });
   await client.setCuration('like', 'image', 'img1', 'hero');
@@ -124,11 +131,19 @@ test('client builds query strings, calls typed SQLite routes and surfaces ApiErr
     '/api/search?q=Clara&mode=palette&limit=6',
   ]);
 
-  expect(thumb('a1')).toBe('/api/thumb/a1/0?w=480');
+  expect(calls).toContainEqual([
+    'GET',
+    '/api/albums/a1/previews?offset=0&limit=24',
+  ]);
+  expect(thumb('a1')).toBe(`/api/thumb/a1/0?w=${THUMB_MEDIUM}`);
   expect(thumb('a1', 2, 640)).toBe('/api/thumb/a1/2?w=640');
   expect(full('a1', 3)).toBe('/api/image/a1/3');
-  expect(thumbById('img-1', 640)).toBe('/api/media/thumb/img-1?w=640');
+  expect(thumbById('img-1', THUMB_SMALL)).toBe('/api/media/thumb/img-1?w=160');
+  expect(thumbById('img-1', THUMB_HD, 12345)).toBe(
+    '/api/media/thumb/img-1?w=1600&v=12345',
+  );
   expect(fullById('img-1')).toBe('/api/media/image/img-1');
+  expect(fullById('img-1', 999)).toBe('/api/media/image/img-1?v=999');
 
   const badClient = createClient(() => ok({ error: 'Denied' }, 401));
   await expect(badClient.auth()).rejects.toThrow(ApiError);
@@ -790,8 +805,48 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
     id: 'img1',
     title: 'No.100',
     subtitle: 'Clara Lin',
+    width: 600,
+    height: 800,
     liked: true,
   });
+
+  // 3-tier Lightbox preload window, HD preview selection, album previews and viewport image load queue
+  expect(adjacentIndices(5, 2)).toEqual([1, 3]);
+  expect(preloadIndices(5, 1)).toEqual([2, 3, 0]);
+  expect(preloadIndices(5, 0)).toEqual([1, 2]);
+  expect(preloadIndices(5, 4)).toEqual([3]);
+  expect(preloadIndices(1, 0)).toEqual([]);
+  expect(shouldUseHdPreview(undefined)).toBe(false);
+  expect(
+    shouldUseHdPreview({ width: 1200, height: 1800, sizeBytes: 800000 }),
+  ).toBe(false);
+  expect(shouldUseHdPreview({ width: 4000, height: 6000 })).toBe(true);
+  expect(shouldUseHdPreview({ width: 1200, height: 2400 })).toBe(true);
+  expect(
+    shouldUseHdPreview({ width: 1200, height: 1200, sizeBytes: 2_500_000 }),
+  ).toBe(true);
+
+  await albumVm.loadPreviews('a1', 0, 24);
+  expect(albumColumns(6, 400)).toBe(2);
+  expect(albumColumns(6, 600)).toBe(3);
+
+  const queue = createImageLoadQueue(2);
+  const grantedOrder: string[] = [];
+  queue.acquire('a', 10, () => grantedOrder.push('a'));
+  queue.acquire('b', 20, () => grantedOrder.push('b'));
+  queue.acquire('c', 30, () => grantedOrder.push('c'));
+  queue.acquire('d', 5, () => grantedOrder.push('d'));
+  // Promote c, then cancel c before grant
+  queue.acquire('c', 1, () => grantedOrder.push('c'));
+  queue.cancel('c');
+  // Re-acquiring active key calls grant immediately
+  queue.acquire('a', 0, () => grantedOrder.push('a-again'));
+  expect(queue.activeCount).toBe(2);
+  expect(queue.waitingCount).toBe(1);
+  queue.release('a');
+  expect(grantedOrder).toEqual(['a', 'b', 'a-again', 'd']);
+  queue.clear();
+  expect(queue.activeCount).toBe(0);
 
   const sampleImg: ImageItem = {
     id: 'img1',
