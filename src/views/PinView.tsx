@@ -52,6 +52,7 @@ export function PinView({
   return (
     <LoginScreen actions={<ThemeToggle />}>
       <LoginBadge
+        className="pin-badge"
         brandName="Folio"
         roleLabel="STUDIO"
         badgeId="STUDIO-ARCHIVE"

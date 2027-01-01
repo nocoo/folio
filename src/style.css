@@ -1167,15 +1167,23 @@ textarea {
 }
 
 /* PIN */
+.pin-badge {
+  --pin-card-w: min(304px, calc(100vw - 32px));
+  width: var(--pin-card-w);
+  min-height: calc(var(--pin-card-w) * 85.6 / 53.98);
+  aspect-ratio: 53.98 / 85.6;
+  border-radius: calc(var(--pin-card-w) * 3.18 / 53.98);
+}
+
 .pin-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
 }
 
 .pin-input {
-  height: 44px;
+  height: 42px;
   text-align: center;
   font-family: var(--basalt-font-mono);
   font-size: 18px;
@@ -1190,15 +1198,9 @@ textarea {
 }
 
 .keypad-key {
-  height: 44px;
+  height: 40px;
   font-size: 16px;
   font-variant-numeric: tabular-nums;
-}
-
-@media (pointer: fine) and (min-height: 760px) {
-  .keypad-key {
-    height: 40px;
-  }
 }
 
 /* Settings */

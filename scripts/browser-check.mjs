@@ -116,6 +116,16 @@ try {
         document.querySelector('input[aria-label="PIN"]'),
     );
     assert.equal(pinFocused, true, `${width} PIN input should be auto-focused`);
+    const pinCardRatio = await page.evaluate(() => {
+      const card = document.querySelector('.pin-badge');
+      const rect = card?.getBoundingClientRect();
+      return rect ? rect.height / rect.width : 0;
+    });
+    const ID1_RATIO = 85.6 / 53.98;
+    assert.ok(
+      Math.abs(pinCardRatio - ID1_RATIO) < 0.02,
+      `${width} PIN card should match ISO/IEC 7810 ID-1 ratio (~${ID1_RATIO.toFixed(4)}), got ${pinCardRatio.toFixed(4)}`,
+    );
     await checkLayout(page, 'pin', width);
 
     await page.getByRole('textbox', { name: 'PIN' }).fill('0000');
