@@ -2162,14 +2162,13 @@ textarea {
   overflow: hidden;
   background: hsl(var(--basalt-card));
   transition:
-    transform 0.28s var(--folio-ease),
-    box-shadow 0.28s var(--folio-ease),
+    box-shadow 0.24s var(--folio-ease),
     border-color 0.24s var(--folio-ease);
 }
 
 .cinema-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 18px 34px -16px rgba(0, 0, 0, 0.45);
+  border-color: hsl(var(--basalt-primary) / 0.45);
+  box-shadow: 0 14px 30px -16px rgba(0, 0, 0, 0.42);
 }
 
 .cinema-card-poster-wrap {
@@ -2196,20 +2195,21 @@ textarea {
 
 .cinema-card-actions {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 11px;
+  right: 12px;
   z-index: 4;
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  height: 28px;
   padding: 2px;
   border-radius: 999px;
-  background: rgba(8, 10, 16, 0.46);
+  background: rgba(8, 10, 16, 0.48);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: rgba(255, 255, 255, 0.9);
-  opacity: 0.88;
+  opacity: 0.9;
   transition: opacity 0.2s var(--folio-ease);
 }
 
@@ -2219,6 +2219,8 @@ textarea {
 }
 
 .cinema-card-actions .curation-btn {
+  width: 24px;
+  height: 24px;
   color: rgba(255, 255, 255, 0.86);
 }
 
@@ -2235,7 +2237,7 @@ textarea {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 15px 16px 14px;
+  padding: 12px 14px 14px;
   overflow: hidden;
   color: var(--poster-ink, #f8f6f2);
   background:
@@ -2282,7 +2284,6 @@ textarea {
 }
 
 .cinema-card:hover .cinema-poster-halo {
-  transform: scale(1.06);
   opacity: 0.92;
 }
 
@@ -2343,10 +2344,11 @@ textarea {
   position: relative;
   z-index: 2;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-right: 62px;
+  min-height: 28px;
+  padding-right: 68px;
 }
 
 .cinema-poster-hero .cinema-poster-top {
@@ -2363,24 +2365,29 @@ textarea {
 .cinema-poster-spec-chip {
   display: inline-flex;
   align-items: center;
-  padding: 2px 6px;
-  border-radius: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
   background: rgba(255, 255, 255, 0.09);
   border: 1px solid rgba(255, 255, 255, 0.16);
   backdrop-filter: blur(6px);
   font-family: var(--basalt-font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  line-height: 1.2;
-  color: rgba(255, 255, 255, 0.9);
+  letter-spacing: 0.06em;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .cinema-poster-year {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
   font-family: var(--basalt-font-mono);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  line-height: 1;
+  letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
   color: var(--poster-accent, #f5c06f);
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
@@ -2483,7 +2490,8 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 13px;
+  min-height: 36px;
+  padding: 0 13px;
   border-top: 1px solid hsl(var(--basalt-border) / 0.75);
   background: hsl(var(--basalt-card));
   font-size: 11.5px;
@@ -2494,7 +2502,8 @@ textarea {
 .cinema-card-meta {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
   gap: 8px;
   min-width: 0;
 }
@@ -2534,10 +2543,15 @@ textarea {
     letter-spacing: 0.08em;
   }
   .cinema-poster-top {
-    padding-right: 68px;
+    align-items: center;
+    padding-right: 64px;
+  }
+  .cinema-poster-specs {
+    flex-wrap: nowrap;
+    overflow: hidden;
   }
   .cinema-poster-year {
-    font-size: 10px;
+    display: none;
   }
   .cinema-card-actions {
     top: 7px;
@@ -2682,6 +2696,11 @@ textarea {
   padding-top: 2px;
 }
 
+.cinema-hero-cta .curation-btn {
+  width: 36px;
+  height: 36px;
+}
+
 .cinema-hero-plot {
   margin: 0;
   font-size: 13.5px;
@@ -2786,15 +2805,14 @@ textarea {
 .cinema-ep-card {
   display: grid;
   grid-template-columns: 204px minmax(0, 1fr);
+  align-items: stretch;
   overflow: hidden;
   background: hsl(var(--basalt-card));
-  transition:
-    border-color 0.2s var(--folio-ease),
-    transform 0.2s var(--folio-ease);
+  transition: border-color 0.2s var(--folio-ease);
 }
 
 .cinema-ep-card:hover {
-  transform: translateY(-2px);
+  border-color: hsl(var(--basalt-primary) / 0.42);
 }
 
 .cinema-ep-thumb {
@@ -2803,10 +2821,12 @@ textarea {
   flex-direction: column;
   justify-content: space-between;
   width: 100%;
-  min-height: 136px;
-  aspect-ratio: 16 / 10;
-  padding: 10px 12px;
+  height: 100%;
+  min-height: 148px;
+  align-self: stretch;
+  padding: 11px 12px;
   border: 0;
+  border-right: 1px solid hsl(var(--basalt-border) / 0.55);
   text-align: left;
   cursor: pointer;
   overflow: hidden;
@@ -2869,34 +2889,43 @@ textarea {
 }
 
 .cinema-ep-pill-code {
-  padding: 2px 7px;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
   border-radius: 5px;
   background: rgba(6, 8, 14, 0.56);
   border: 1px solid rgba(255, 255, 255, 0.2);
   backdrop-filter: blur(8px);
   font-family: var(--basalt-font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
+  line-height: 1;
   letter-spacing: 0.08em;
   color: #fff;
 }
 
 .cinema-ep-pill-spec {
-  padding: 2px 6px;
-  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
   background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   font-family: var(--basalt-font-mono);
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-weight: 600;
+  line-height: 1;
   letter-spacing: 0.06em;
-  color: rgba(255, 255, 255, 0.9);
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .cinema-ep-play-orb {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -50%) scale(0.94);
+  transform: translate(-50%, -50%);
   z-index: 2;
   width: 40px;
   height: 40px;
@@ -2910,12 +2939,11 @@ textarea {
   color: #fff;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
   transition:
-    transform 0.22s var(--folio-ease),
-    background-color 0.22s var(--folio-ease);
+    background-color 0.2s var(--folio-ease),
+    border-color 0.2s var(--folio-ease);
 }
 
 .cinema-ep-thumb:hover .cinema-ep-play-orb {
-  transform: translate(-50%, -50%) scale(1.06);
   background: hsl(var(--basalt-primary));
   border-color: transparent;
 }
@@ -3040,7 +3068,15 @@ textarea {
   padding-top: 2px;
 }
 
+.cinema-ep-actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .cinema-ep-curation {
+  display: inline-flex;
+  align-items: center;
   margin-left: auto;
 }
 
@@ -3084,8 +3120,11 @@ textarea {
     grid-template-columns: minmax(0, 1fr);
   }
   .cinema-ep-thumb {
+    height: auto;
     min-height: 148px;
     aspect-ratio: 16 / 9;
+    border-right: 0;
+    border-bottom: 1px solid hsl(var(--basalt-border) / 0.55);
   }
   .cinema-ep-body {
     padding: 12px 14px;
@@ -3162,6 +3201,11 @@ textarea {
 }
 
 /* Strict uniform control metrics across Glisse Button, Menu, Toolbar, and Sliders */
+.cinema-player-stage .lg-menu {
+  align-items: center;
+  height: var(--cp-ctrl-size);
+}
+
 .cinema-player-stage .lg-button[data-icon='only'] {
   width: var(--cp-ctrl-size);
   height: var(--cp-ctrl-size);
