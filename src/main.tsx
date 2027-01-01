@@ -601,9 +601,13 @@ function App() {
   const displayEmail = user?.email || 'Cloudflare Access';
 
   const userAvatar = (
-    <Avatar className="user-avatar">
+    <Avatar>
       {user?.avatar ? (
-        <AvatarImage src={user.avatar} alt={displayName} />
+        <AvatarImage
+          src={user.avatar}
+          alt={displayName}
+          referrerPolicy="no-referrer"
+        />
       ) : null}
       <AvatarFallback>{userInitials(displayName)}</AvatarFallback>
     </Avatar>
@@ -716,6 +720,7 @@ function App() {
           name={displayName}
           email={displayEmail}
           avatar={userAvatar}
+          tooltip={displayName}
           signOutLabel="Lock archive"
           onSignOut={lock}
         />

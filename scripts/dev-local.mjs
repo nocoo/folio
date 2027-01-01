@@ -462,15 +462,21 @@ if (seedOnly) {
   process.exit(0);
 }
 
+const devEmail = process.env.DEV_USER_EMAIL || 'owner@folio.studio';
 const server = await createApp({
   mediaRoot,
   dataDir,
   dist: path.join(root, 'dist'),
   devUser: {
-    name: process.env.DEV_USER_NAME || 'Studio Owner',
-    email: process.env.DEV_USER_EMAIL || 'owner@folio.studio',
+    name:
+      process.env.DEV_USER_NAME ||
+      (process.env.DEV_USER_EMAIL ? undefined : 'Studio Owner'),
+    email: devEmail,
     avatar:
-      process.env.DEV_USER_AVATAR || 'https://picsum.photos/id/64/160/160',
+      process.env.DEV_USER_AVATAR ||
+      (process.env.DEV_USER_EMAIL
+        ? undefined
+        : 'https://picsum.photos/id/64/160/160'),
   },
 });
 server.folio.repo.setSeriesEnabled('portfolio', true);

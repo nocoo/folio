@@ -3,6 +3,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../../server/http/app.mjs';
+import {
+  AUTHOR_PROFILE_URL,
+  createAuthorProfileClient,
+  hashEmail,
+  normalizeEmail,
+  parseAuthorProfile,
+  sanitizeAvatarUrl,
+} from '../../server/http/author-profile.mjs';
 import { fixturePng } from '../../scripts/icons.mjs';
 import { safePath } from '../../server/domain/scanner.mjs';
 
@@ -372,32 +380,94 @@ test('realpath blocks symlink traversal and ffmpeg absence falls back', async ()
   }
 });
 
-test('auth status resolves Cloudflare Access identity headers and devUser fallback', async () => {
+test('auth status resolves Cloudflare Access identity and lizheng.blog author profile', async () => {
+  expect(normalizeEmail('  Clara.Lin@Example.com  ')).toBe(
+    'clara.lin@example.com',
+  );
+  const claraHash = hashEmail('clara.lin@example.com');
+  expect(claraHash).toMatch(/^[0-9a-f]{64}$/);
+  expect(hashEmail('  CLARA.LIN@EXAMPLE.COM ')).toBe(claraHash);
+  expect(sanitizeAvatarUrl('https://cdn.example/avatar-80.jpg')).toBe(
+    'https://cdn.example/avatar-80.jpg',
+  );
+  expect(sanitizeAvatarUrl('http://cdn.example/avatar.jpg')).toBeNull();
+  expect(sanitizeAvatarUrl('https://user:pass@cdn.example/a.jpg')).toBeNull();
+  expect(sanitizeAvatarUrl('javascript:alert(1)')).toBeNull();
+  expect(
+    parseAuthorProfile({
+      name: '  Clara Studio  ',
+      avatar: 'https://cdn.example/clara.jpg',
+    }),
+  ).toEqual({ name: 'Clara Studio', avatar: 'https://cdn.example/clara.jpg' });
+  expect(parseAuthorProfile(null)).toEqual({ name: null, avatar: null });
+
+  const calls = [];
+  const profileFetcher = async (url, init) => {
+    calls.push({ url, init });
+    if (url === `${AUTHOR_PROFILE_URL}?hash=${claraHash}`) {
+      return new Response(
+        JSON.stringify({
+          name: 'Clara Studio',
+          avatar: 'https://cdn.example/clara-80.jpg',
+        }),
+        { status: 200 },
+      );
+    }
+    if (
+      url === `${AUTHOR_PROFILE_URL}?hash=${hashEmail('hannah@example.com')}`
+    ) {
+      return new Response('rate limited', { status: 429 });
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  };
+
   const f = await start({
     devUser: { name: 'Studio Owner', email: 'owner@folio.studio' },
+    profileFetcher,
   });
   try {
     const fallback = await (await fetch(`${f.url}/api/auth/status`)).json();
-    expect(fallback.user).toMatchObject({
+    expect(fallback.user).toEqual({
       name: 'Studio Owner',
       email: 'owner@folio.studio',
+      avatar: null,
       source: 'local',
     });
-    expect(fallback.user.avatar).toContain('gravatar.com/avatar/');
 
     const fromHeader = await (
+      await fetch(`${f.url}/api/auth/status`, {
+        headers: {
+          'Cf-Access-Authenticated-User-Email': 'Clara.Lin@Example.com',
+        },
+      })
+    ).json();
+    expect(fromHeader.user).toEqual({
+      name: 'Clara Studio',
+      email: 'Clara.Lin@Example.com',
+      avatar: 'https://cdn.example/clara-80.jpg',
+      source: 'cloudflare-access',
+    });
+    const claraCall = calls.find((c) => c.url.includes(claraHash));
+    expect(claraCall).toBeTruthy();
+    expect(claraCall.url).toBe(`${AUTHOR_PROFILE_URL}?hash=${claraHash}`);
+    expect(claraCall.url).not.toContain('@');
+    expect(claraCall.url.toLowerCase()).not.toContain('clara');
+    expect(claraCall.init.redirect).toBe('manual');
+    expect(claraCall.init.signal).toBeInstanceOf(AbortSignal);
+
+    // Repeat call hits in-memory cache without re-fetching.
+    const countBefore = calls.length;
+    const cached = await (
       await fetch(`${f.url}/api/auth/status`, {
         headers: {
           'Cf-Access-Authenticated-User-Email': 'clara.lin@example.com',
         },
       })
     ).json();
-    expect(fromHeader.user).toMatchObject({
-      name: 'Clara Lin',
-      email: 'clara.lin@example.com',
-      source: 'cloudflare-access',
-    });
+    expect(cached.user.avatar).toBe('https://cdn.example/clara-80.jpg');
+    expect(calls.length).toBe(countBefore);
 
+    // Non-OK (429) falls back to JWT name with null avatar and is not cached.
     const payload = Buffer.from(
       JSON.stringify({ email: 'hannah@example.com', name: 'Hannah Park' }),
     ).toString('base64url');
@@ -408,11 +478,31 @@ test('auth status resolves Cloudflare Access identity headers and devUser fallba
         },
       })
     ).json();
-    expect(fromJwt.user).toMatchObject({
+    expect(fromJwt.user).toEqual({
       name: 'Hannah Park',
       email: 'hannah@example.com',
+      avatar: null,
       source: 'cloudflare-access',
     });
+
+    // Synthetic .test addresses skip outbound lookup completely.
+    const directCalls = [];
+    const direct = createAuthorProfileClient({
+      fetcher: async (u) => {
+        directCalls.push(u);
+        throw new Error('offline');
+      },
+    });
+    expect(await direct('skip@example.test')).toEqual({
+      name: null,
+      avatar: null,
+    });
+    expect(directCalls.length).toBe(0);
+    expect(await direct('offline@example.com')).toEqual({
+      name: null,
+      avatar: null,
+    });
+    expect(directCalls.length).toBe(1);
   } finally {
     await f.close();
   }

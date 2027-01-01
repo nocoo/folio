@@ -80,11 +80,6 @@ textarea {
   display: block;
 }
 
-.user-avatar {
-  width: 32px;
-  height: 32px;
-}
-
 .loading-mark {
   border-radius: 18px;
   display: block;

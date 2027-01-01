@@ -53,6 +53,7 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
       'server/cli/index.mjs',
       'server/domain/db.mjs',
       'server/http/app.mjs',
+      'server/http/author-profile.mjs',
       'server/http/exif.mjs',
       'server/http/media.mjs',
       'server/http/static.mjs',

@@ -1,10 +1,11 @@
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PAGE_SIZE, openRepository } from '../domain/db.mjs';
 import { safePath, scan, verifyArchiveRoot } from '../domain/scanner.mjs';
+import { createAuthorProfileClient } from './author-profile.mjs';
 import { sendStatic } from './static.mjs';
 import {
   THUMB_PRIORITY,
@@ -20,13 +21,6 @@ import { readAlbumDimensions } from './dimensions.mjs';
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const base = fileURLToPath(new URL('../../', import.meta.url));
-
-function gravatarUrl(email) {
-  const digest = createHash('sha256')
-    .update(email.trim().toLowerCase())
-    .digest('hex');
-  return `https://www.gravatar.com/avatar/${digest}?s=80&d=404`;
-}
 
 function decodeJwtPayload(token) {
   try {
@@ -48,26 +42,30 @@ function nameFromEmail(email) {
     .join(' ');
 }
 
-function resolveAccessUser(req, fallbackUser) {
+async function resolveAccessUser(req, fallbackUser, lookupProfile) {
   const jwt = decodeJwtPayload(req.headers['cf-access-jwt-assertion']);
   const headerEmail = String(
     req.headers['cf-access-authenticated-user-email'] || '',
   ).trim();
   const email = String(jwt?.email || headerEmail || '').trim();
   if (email) {
-    const name = String(jwt?.name || '').trim() || nameFromEmail(email);
+    const profile = await lookupProfile(email);
+    const name =
+      profile.name || String(jwt?.name || '').trim() || nameFromEmail(email);
     return {
       name,
       email,
-      avatar: gravatarUrl(email),
+      avatar: profile.avatar,
       source: 'cloudflare-access',
     };
   }
   if (fallbackUser?.email) {
+    const profile = await lookupProfile(fallbackUser.email);
     return {
-      name: fallbackUser.name || nameFromEmail(fallbackUser.email),
+      name:
+        profile.name || fallbackUser.name || nameFromEmail(fallbackUser.email),
       email: fallbackUser.email,
-      avatar: fallbackUser.avatar || gravatarUrl(fallbackUser.email),
+      avatar: profile.avatar || fallbackUser.avatar || null,
       source: 'local',
     };
   }
@@ -153,6 +151,10 @@ export async function createApp(options = {}) {
   const pendingByScope = new Map();
 
   const sessionTtlMs = options.sessionTtlMs ?? SESSION_TTL_MS;
+  const lookupAuthorProfile = createAuthorProfileClient({
+    fetcher: options.profileFetcher,
+    ttlMs: options.profileCacheTtlMs,
+  });
   const sessionMaxAge = Math.max(1, Math.floor(sessionTtlMs / 1000));
   const ffmpeg =
     options.ffmpegBin || process.env.FFMPEG_BIN || '/usr/bin/ffmpeg';
@@ -321,7 +323,7 @@ export async function createApp(options = {}) {
         return json(res, 200, {
           enabled: repo.getSettings().pinEnabled,
           unlocked: auth(req),
-          user: resolveAccessUser(req, devUser),
+          user: await resolveAccessUser(req, devUser, lookupAuthorProfile),
         });
       }
 
