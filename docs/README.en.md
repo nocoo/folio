@@ -89,6 +89,7 @@ bun run test:package
 - [NAS Bot CLI Skill](../skills/folio/SKILL.md) · [CLI Reference](../skills/folio/references/cli-reference.md)
 - [Product overview](../PRODUCT.md)
 - [Design system](../DESIGN.md)
+- [Synology DS918+ hardware & benchmark profile](synology-ds918-platform-profile.md)
 - [Agent handbook (AGENTS.md)](../AGENTS.md)
 - [Retrospective](../Retrospective.md)
 

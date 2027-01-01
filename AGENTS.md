@@ -1,7 +1,7 @@
 # Folio
 
 Read-only, multi-series SQLite visual archive (`series -> models -> albums/videos -> images`) running on Node.js v26 (`node:sqlite`) with a DSM 7 desktop-entry SPK shell and a zero-dependency NAS CLI.
-Docs: [README](README.md) · [Product](PRODUCT.md) · [Design](DESIGN.md) · [CLI Skill](skills/folio/SKILL.md) · [Retrospective](Retrospective.md)
+Docs: [README](README.md) · [Product](PRODUCT.md) · [Design](DESIGN.md) · [DS918+ Profile](docs/synology-ds918-platform-profile.md) · [CLI Skill](skills/folio/SKILL.md) · [Retrospective](Retrospective.md)
 
 ## Commands & Pitfalls
 
