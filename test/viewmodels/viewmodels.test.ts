@@ -21,6 +21,7 @@ import {
   ALBUM_SORT_FIELDS,
   CURATION_TABS,
   GLOBAL_MODEL_SORT_FIELDS,
+  MAX_PAGE_SIZE,
   PAGE_SIZE,
   SERIES_MODEL_SORT_FIELDS,
   SET_COUNT_PRESETS,
@@ -30,6 +31,7 @@ import {
   albumColumns,
   albumToLightboxPhotos,
   albumViewModel,
+  alignPageSize,
   archiveViewModel,
   authViewModel,
   clearVisibleValues,
@@ -81,6 +83,8 @@ import {
   playback,
   plural,
   preloadIndices,
+  remapPageForSize,
+  resolveGridColumns,
   resolveMasonryColumns,
   searchViewModel,
   seriesGroups,
@@ -265,14 +269,15 @@ test('router parses and formats clean History API paths without hash', () => {
   expect(formatRoute({ page: 'settings' })).toBe('/settings');
 });
 
-test('pagination defaults to 50 per page and resets on key change', () => {
-  expect(PAGE_SIZE).toBe(50);
-  const items = Array.from({ length: 120 }, (_, i) => i + 1);
+test('pagination defaults to 100 per page and resets on key change', () => {
+  expect(PAGE_SIZE).toBe(100);
+  expect(MAX_PAGE_SIZE).toBe(200);
+  const items = Array.from({ length: 220 }, (_, i) => i + 1);
   const first = paginate(items, 1);
-  expect(first.items).toHaveLength(50);
+  expect(first.items).toHaveLength(100);
   expect(first.pages).toBe(3);
   expect(first.start).toBe(1);
-  expect(first.end).toBe(50);
+  expect(first.end).toBe(100);
   const third = paginate(items, 9);
   expect(third.page).toBe(3);
   expect(third.items).toHaveLength(20);
@@ -280,6 +285,67 @@ test('pagination defaults to 50 per page and resets on key change', () => {
   expect(paginate([], 1).start).toBe(0);
   expect(paginationPage(paginationKey('a'), paginationKey('a'), 3)).toBe(3);
   expect(paginationPage(paginationKey('a'), paginationKey('b'), 3)).toBe(1);
+});
+
+test('dynamic grid pagination resolves columns, aligns page size around 100, and preserves offset on resize', () => {
+  // Mobile <= 480px always uses 2 columns for both gallery and photo grids
+  expect(resolveGridColumns(360, 390, 'gallery')).toBe(2);
+  expect(resolveGridColumns(360, 480, 'photo')).toBe(2);
+
+  // Compact tablet (481..767px) uses 156px min + 12px gap for gallery
+  expect(resolveGridColumns(700, 720, 'gallery')).toBe(4);
+  expect(resolveGridColumns(520, 560, 'gallery')).toBe(3);
+
+  // Desktop (>767px) uses 196px min + 16px gap for gallery
+  expect(resolveGridColumns(620, 1440, 'gallery')).toBe(3);
+  expect(resolveGridColumns(832, 1440, 'gallery')).toBe(4);
+  expect(resolveGridColumns(1044, 1440, 'gallery')).toBe(5);
+  expect(resolveGridColumns(1256, 1440, 'gallery')).toBe(6);
+  expect(resolveGridColumns(1468, 1440, 'gallery')).toBe(7);
+  expect(resolveGridColumns(1680, 1920, 'gallery')).toBe(8);
+
+  // Photo grid (>480px) uses 180px min + 12px gap
+  expect(resolveGridColumns(1140, 1440, 'photo')).toBe(6);
+  expect(resolveGridColumns(948, 1440, 'photo')).toBe(5);
+
+  // Fallbacks for unmeasured / invalid inputs
+  expect(resolveGridColumns(0, 1440, 'gallery')).toBe(5);
+  expect(resolveGridColumns(Number.NaN, 0, 'gallery')).toBe(5);
+  expect(resolveGridColumns(120, 1024, 'gallery')).toBe(1);
+
+  // Nearest multiple of columns around 100
+  const expectedByCols: Record<number, number> = {
+    1: 100,
+    2: 100,
+    3: 99,
+    4: 100,
+    5: 100,
+    6: 102,
+    7: 98,
+    8: 104,
+    9: 99,
+    10: 100,
+    11: 99,
+    12: 96,
+  };
+  for (const [colsStr, expected] of Object.entries(expectedByCols)) {
+    const cols = Number(colsStr);
+    const aligned = alignPageSize(cols);
+    expect(aligned).toBe(expected);
+    expect(aligned % cols).toBe(0);
+    expect(aligned).toBeLessThanOrEqual(MAX_PAGE_SIZE);
+  }
+  expect(alignPageSize(0)).toBe(100);
+  expect(alignPageSize(150, 100, 200)).toBe(150);
+  expect(alignPageSize(7, 180, 140)).toBe(140);
+
+  // Page offset preservation across resize
+  expect(remapPageForSize(1, 102, 98)).toBe(1);
+  expect(remapPageForSize(3, 102, 98)).toBe(3); // firstIndex 204 -> floor(204/98)+1 = 3
+  expect(remapPageForSize(4, 100, 104)).toBe(3); // firstIndex 300 -> floor(300/104)+1 = 3
+  expect(remapPageForSize(2, 100, 100)).toBe(2);
+  expect(remapPageForSize(2, 0, 100)).toBe(2);
+  expect(remapPageForSize(2, 100, Number.NaN)).toBe(2);
 });
 
 test('archive viewmodel sorts, groups and polls while scanning', async () => {

@@ -1,6 +1,66 @@
 import type { PageResult } from '../api/types';
 
-export const PAGE_SIZE = 50;
+export const PAGE_SIZE = 100;
+export const MAX_PAGE_SIZE = 200;
+
+export type GridKind = 'gallery' | 'photo';
+
+const FALLBACK_COLUMNS = 5;
+
+export function resolveGridColumns(
+  containerWidth: number,
+  viewportWidth: number,
+  kind: GridKind = 'gallery',
+): number {
+  const safeViewport =
+    Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 0;
+  if (safeViewport > 0 && safeViewport <= 480) return 2;
+
+  const safeWidth =
+    Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 0;
+  if (safeWidth <= 0) return FALLBACK_COLUMNS;
+
+  if (kind === 'photo') {
+    return Math.max(1, Math.floor((safeWidth + 12) / (180 + 12)));
+  }
+
+  const isCompact = safeViewport > 0 && safeViewport <= 767;
+  const minWidth = isCompact ? 156 : 196;
+  const gap = isCompact ? 12 : 16;
+  return Math.max(1, Math.floor((safeWidth + gap) / (minWidth + gap)));
+}
+
+export function alignPageSize(
+  columns: number,
+  target = PAGE_SIZE,
+  maxPageSize = MAX_PAGE_SIZE,
+): number {
+  const safeCols = Math.max(1, Math.trunc(columns) || 1);
+  const safeTarget = Math.max(safeCols, Math.trunc(target) || PAGE_SIZE);
+  const safeMax = Math.max(safeCols, Math.trunc(maxPageSize) || MAX_PAGE_SIZE);
+  const maxRows = Math.max(1, Math.floor(safeMax / safeCols));
+  const idealRows = Math.max(1, Math.round(safeTarget / safeCols));
+  return Math.min(idealRows, maxRows) * safeCols;
+}
+
+export function remapPageForSize(
+  currentPage: number,
+  previousPageSize: number,
+  nextPageSize: number,
+): number {
+  const safePage = Math.max(1, Math.trunc(currentPage) || 1);
+  if (
+    !Number.isFinite(previousPageSize) ||
+    !Number.isFinite(nextPageSize) ||
+    previousPageSize <= 0 ||
+    nextPageSize <= 0 ||
+    previousPageSize === nextPageSize
+  ) {
+    return safePage;
+  }
+  const firstIndex = (safePage - 1) * Math.trunc(previousPageSize);
+  return Math.floor(firstIndex / Math.trunc(nextPageSize)) + 1;
+}
 
 export function emptyPage<T>(pageSize = PAGE_SIZE): PageResult<T> {
   return {

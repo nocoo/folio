@@ -128,10 +128,10 @@ test('settings, sessions and series CRUD persist in SQLite', async () => {
   }
 });
 
-test('cross-series models, series albums, sorting and 50/page pagination work via SQL', async () => {
+test('cross-series models, series albums, sorting and pagination work via SQL', async () => {
   const f = await createMultiSeriesFixture();
   try {
-    expect(DEFAULT_PAGE_SIZE).toBe(50);
+    expect(DEFAULT_PAGE_SIZE).toBe(100);
 
     // Cross-series aggregation: Clara Lin appears in both studio and portfolio
     const cross = f.repo.listModels({ crossSeries: true });

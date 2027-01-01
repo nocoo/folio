@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type Ref,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Button,
   Checkbox,
@@ -228,14 +235,22 @@ export function Hint({
   );
 }
 
-export function Loading() {
+export function Loading({
+  columns = 4,
+  gridStyle,
+}: {
+  columns?: number;
+  gridStyle?: CSSProperties;
+} = {}) {
+  const count = Math.max(4, Math.trunc(columns) * 2);
   return (
     <div
       className="model-grid skeleton-grid"
+      style={gridStyle}
       role="status"
       aria-label="Loading archive"
     >
-      {Array.from({ length: 8 }, (_, i) => (
+      {Array.from({ length: count }, (_, i) => (
         <LayerCard
           key={i}
           padding="none"
@@ -253,9 +268,22 @@ export function Loading() {
   );
 }
 
-export function ModelSkeleton() {
+export function ModelSkeleton({
+  containerRef,
+  columns,
+  gridStyle,
+}: {
+  containerRef?: Ref<HTMLDivElement>;
+  columns?: number;
+  gridStyle?: CSSProperties;
+} = {}) {
   return (
-    <div className="page-stack" role="status" aria-label="Loading subject">
+    <div
+      ref={containerRef}
+      className="page-stack"
+      role="status"
+      aria-label="Loading subject"
+    >
       <div className="skeleton-header">
         <Skeleton height={26} width={180} />
         <Skeleton height={14} width={120} />
@@ -276,7 +304,7 @@ export function ModelSkeleton() {
           </div>
         </div>
       </LayerCard>
-      <Loading />
+      <Loading columns={columns} gridStyle={gridStyle} />
     </div>
   );
 }

@@ -17,7 +17,6 @@ import type { Client } from '../api/client';
 import type { Model, PageResult, SeriesPayload } from '../api/types';
 import {
   GLOBAL_MODEL_SORT_FIELDS,
-  PAGE_SIZE,
   type PageStateCache,
   type SetCountRange,
   emptyPage,
@@ -27,7 +26,9 @@ import {
   issueRange,
   parseSortValue,
   plural,
+  remapPageForSize,
 } from '../viewmodels';
+import { useGridPagination } from '../components/use-grid-pagination';
 import {
   AlphabetBar,
   Choice,
@@ -52,6 +53,7 @@ type ModelsSnapshot = {
   letter: string;
   sort: string;
   page: number;
+  pageSize: number;
   result: PageResult<Model>;
   querySig: string;
   scanRevision: number;
@@ -102,8 +104,13 @@ export function ModelsView({
   const [letter, setLetter] = useState(() => initial?.letter ?? '');
   const [sort, setSort] = useState(() => initial?.sort ?? 'albums:desc');
   const [page, setPage] = useState(() => initial?.page ?? 1);
+  const grid = useGridPagination('gallery', {
+    initialPageSize: initial?.pageSize,
+    onPageSizeChange: (prev, next) =>
+      setPage((p) => remapPageForSize(p, prev, next)),
+  });
   const [result, setResult] = useState<PageResult<Model>>(
-    () => initial?.result ?? emptyPage<Model>(PAGE_SIZE),
+    () => initial?.result ?? emptyPage<Model>(grid.pageSize),
   );
 
   const querySig = JSON.stringify([
@@ -116,6 +123,7 @@ export function ModelsView({
     letter,
     sort,
     page,
+    grid.pageSize,
     scanRevision,
   ]);
   const [loading, setLoading] = useState(
@@ -151,6 +159,7 @@ export function ModelsView({
   }, [filterKey]);
 
   useEffect(() => {
+    if (!grid.ready) return;
     const cached = pageCache?.get<ModelsSnapshot>(MODELS_CACHE_KEY);
     if (cached && cached.querySig === querySig) {
       setResult(cached.result);
@@ -174,7 +183,7 @@ export function ModelsView({
         sort: parsedSort.sort,
         order: parsedSort.order,
         page,
-        pageSize: PAGE_SIZE,
+        pageSize: grid.pageSize,
       })
       .then((res) => {
         if (!cancelled) {
@@ -197,6 +206,7 @@ export function ModelsView({
             letter,
             sort,
             page,
+            pageSize: grid.pageSize,
             result: res,
             querySig,
             scanRevision,
@@ -222,6 +232,8 @@ export function ModelsView({
     letter,
     sort,
     page,
+    grid.ready,
+    grid.pageSize,
     querySig,
     scanRevision,
     pageCache,
@@ -288,7 +300,7 @@ export function ModelsView({
   );
 
   return (
-    <div className="page-stack view-enter">
+    <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title="Models"
         description={summary}
@@ -455,9 +467,9 @@ export function ModelsView({
         />
 
         {loading && !result.items.length ? (
-          <Loading />
+          <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
         ) : result.items.length ? (
-          <div className="model-grid">
+          <div className="model-grid" style={grid.gridStyle}>
             {result.items.map((m, idx) => (
               <GalleryCard
                 key={m.id}
@@ -467,7 +479,7 @@ export function ModelsView({
                 subtitle={m.seriesList.map((s) => s.name).join(' · ')}
                 album={m.cover}
                 index={m.coverIndex || 0}
-                eager={idx < 10}
+                eager={idx < grid.columns * 2}
                 liked={m.liked}
                 marked={m.marked}
                 badge={

@@ -1,6 +1,7 @@
 import type { Client } from '../api/client';
 import type { CurationCounts, EntityType, SearchResponse } from '../api/types';
 import { CURATION_TABS, emptyCurationCounts } from './curationViewModel';
+import { PAGE_SIZE } from './paginationViewModel';
 
 export function emptySearchResponse(query = ''): SearchResponse {
   return {
@@ -76,7 +77,7 @@ export function searchViewModel(client: Client) {
       q: string,
       type: EntityType,
       page = 1,
-      pageSize = 50,
+      pageSize = PAGE_SIZE,
     ): Promise<SearchResponse | null> {
       const clean = q.trim();
       const id = ++seq;

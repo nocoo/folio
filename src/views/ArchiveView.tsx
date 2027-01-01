@@ -30,7 +30,6 @@ import type {
 } from '../api/types';
 import {
   ALBUM_SORT_FIELDS,
-  PAGE_SIZE,
   type PageStateCache,
   SERIES_MODEL_SORT_FIELDS,
   type SeriesViewMode,
@@ -43,8 +42,10 @@ import {
   issueRange,
   parseSortValue,
   plural,
+  remapPageForSize,
   seriesGroups,
 } from '../viewmodels';
+import { useGridPagination } from '../components/use-grid-pagination';
 import {
   AlphabetBar,
   Choice,
@@ -72,6 +73,7 @@ type ArchiveSnapshot = {
   modelSort: string;
   albumSort: string;
   page: number;
+  pageSize: number;
   seriesDetail: Series | null;
   modelsPage: PageResult<Model>;
   albumsPage: PageResult<AlbumSummary>;
@@ -143,15 +145,20 @@ export function ArchiveView({
     () => initial?.albumSort ?? 'latest:desc',
   );
   const [page, setPage] = useState(() => initial?.page ?? 1);
+  const grid = useGridPagination('gallery', {
+    initialPageSize: initial?.pageSize,
+    onPageSizeChange: (prev, next) =>
+      setPage((p) => remapPageForSize(p, prev, next)),
+  });
 
   const [seriesDetail, setSeriesDetail] = useState<Series | null>(
     () => initial?.seriesDetail ?? null,
   );
   const [modelsPage, setModelsPage] = useState<PageResult<Model>>(
-    () => initial?.modelsPage ?? emptyPage<Model>(PAGE_SIZE),
+    () => initial?.modelsPage ?? emptyPage<Model>(grid.pageSize),
   );
   const [albumsPage, setAlbumsPage] = useState<PageResult<AlbumSummary>>(
-    () => initial?.albumsPage ?? emptyPage<AlbumSummary>(PAGE_SIZE),
+    () => initial?.albumsPage ?? emptyPage<AlbumSummary>(grid.pageSize),
   );
 
   const active =
@@ -175,6 +182,7 @@ export function ArchiveView({
     letter,
     viewMode === 'albums' ? albumSort : modelSort,
     page,
+    grid.pageSize,
     scanRevision,
   ]);
   const [loading, setLoading] = useState(() => {
@@ -211,7 +219,7 @@ export function ArchiveView({
   }, [filterKey]);
 
   useEffect(() => {
-    if (!resolvedSeriesId) return;
+    if (!resolvedSeriesId || !grid.ready) return;
     const cached = pageCache?.get<ArchiveSnapshot>(cacheKey);
     const cachedSig =
       viewMode === 'albums' ? cached?.albumsQuerySig : cached?.modelsQuerySig;
@@ -243,7 +251,7 @@ export function ArchiveView({
       sort: activeSort.sort,
       order: activeSort.order,
       page,
-      pageSize: PAGE_SIZE,
+      pageSize: grid.pageSize,
     };
 
     const readGen = curationController?.beginRead() ?? 0;
@@ -278,8 +286,9 @@ export function ArchiveView({
               modelSort,
               albumSort,
               page,
+              pageSize: grid.pageSize,
               seriesDetail: res.series,
-              modelsPage: prev?.modelsPage ?? emptyPage<Model>(PAGE_SIZE),
+              modelsPage: prev?.modelsPage ?? emptyPage<Model>(grid.pageSize),
               albumsPage: res,
               modelsQuerySig: prev?.modelsQuerySig ?? '',
               albumsQuerySig: querySig,
@@ -315,10 +324,11 @@ export function ArchiveView({
               modelSort,
               albumSort,
               page,
+              pageSize: grid.pageSize,
               seriesDetail: res.series,
               modelsPage: res,
               albumsPage:
-                prev?.albumsPage ?? emptyPage<AlbumSummary>(PAGE_SIZE),
+                prev?.albumsPage ?? emptyPage<AlbumSummary>(grid.pageSize),
               modelsQuerySig: querySig,
               albumsQuerySig: prev?.albumsQuerySig ?? '',
               scanRevision,
@@ -351,6 +361,8 @@ export function ArchiveView({
     modelSort,
     albumSort,
     page,
+    grid.ready,
+    grid.pageSize,
     querySig,
     scanRevision,
     pageCache,
@@ -433,7 +445,7 @@ export function ArchiveView({
   );
 
   return (
-    <div className="page-stack view-enter">
+    <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title={active?.name || 'Archive'}
         description={summary}
@@ -644,10 +656,10 @@ export function ArchiveView({
         />
 
         {indexing || (loading && !currentPage.items.length) ? (
-          <Loading />
+          <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
         ) : viewMode === 'albums' ? (
           albumsPage.items.length ? (
-            <div className="album-grid">
+            <div className="album-grid" style={grid.gridStyle}>
               {albumsPage.items.map((a, idx) => {
                 const caption = albumCaption(a.title, a.modelName);
                 return (
@@ -685,7 +697,7 @@ export function ArchiveView({
                     badge={a.group}
                     album={a.id}
                     index={a.coverIndex || 0}
-                    eager={idx < 10}
+                    eager={idx < grid.columns * 2}
                     liked={a.liked}
                     marked={a.marked}
                     chips={[plural(a.count, 'frame')]}
@@ -715,7 +727,7 @@ export function ArchiveView({
             />
           )
         ) : modelsPage.items.length ? (
-          <div className="model-grid">
+          <div className="model-grid" style={grid.gridStyle}>
             {modelsPage.items.map((m, idx) => (
               <GalleryCard
                 key={m.id}
@@ -727,7 +739,7 @@ export function ArchiveView({
                 }
                 album={m.cover}
                 index={m.coverIndex || 0}
-                eager={idx < 10}
+                eager={idx < grid.columns * 2}
                 liked={m.liked}
                 marked={m.marked}
                 badge={issueRange(m.first, m.latest)}

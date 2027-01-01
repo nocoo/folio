@@ -15,7 +15,6 @@ import type {
 } from '../api/types';
 import {
   CURATION_TABS,
-  PAGE_SIZE,
   type PageStateCache,
   albumCaption,
   emptyPage,
@@ -23,7 +22,9 @@ import {
   issueRange,
   parseSortValue,
   plural,
+  remapPageForSize,
 } from '../viewmodels';
+import { useGridPagination } from '../components/use-grid-pagination';
 import {
   useCurationController,
   useCurationSummary,
@@ -42,6 +43,7 @@ type CurationSnapshot = {
   tab: EntityType;
   sort: string;
   page: number;
+  pageSize: number;
   loaded: { tab: EntityType; data: PageResult<unknown> };
   querySig: string;
 };
@@ -97,16 +99,22 @@ export function CurationView({
   );
   const [sort, setSort] = useState(() => initial?.sort ?? 'recent:desc');
   const [page, setPage] = useState(() => initial?.page ?? 1);
+  const grid = useGridPagination(tab === 'image' ? 'photo' : 'gallery', {
+    initialPageSize: initial?.pageSize,
+    onPageSizeChange: (prev, next) =>
+      setPage((p) => remapPageForSize(p, prev, next)),
+  });
   const [loaded, setLoaded] = useState<{
     tab: EntityType;
     data: PageResult<unknown>;
-  }>(() => initial?.loaded ?? { tab, data: emptyPage<unknown>(PAGE_SIZE) });
+  }>(() => initial?.loaded ?? { tab, data: emptyPage<unknown>(grid.pageSize) });
 
   const querySig = JSON.stringify([
     action,
     tab,
     sort,
     page,
+    grid.pageSize,
     counts.total,
     summaryRevision,
     scanRevision,
@@ -125,6 +133,7 @@ export function CurationView({
   }, [filterKey]);
 
   useEffect(() => {
+    if (!grid.ready) return;
     const cached = pageCache?.get<CurationSnapshot>(cacheKey);
     if (cached && cached.querySig === querySig) {
       setLoaded(cached.loaded);
@@ -140,7 +149,7 @@ export function CurationView({
         sort: parsed.sort,
         order: parsed.order,
         page,
-        pageSize: PAGE_SIZE,
+        pageSize: grid.pageSize,
       })
       .then((res) => {
         if (!cancelled) {
@@ -165,6 +174,7 @@ export function CurationView({
             tab,
             sort,
             page,
+            pageSize: grid.pageSize,
             loaded: nextLoaded,
             querySig,
           });
@@ -186,6 +196,8 @@ export function CurationView({
     tab,
     sort,
     page,
+    grid.ready,
+    grid.pageSize,
     querySig,
     pageCache,
     curationController,
@@ -193,7 +205,7 @@ export function CurationView({
   ]);
 
   const result =
-    loaded.tab === tab ? loaded.data : emptyPage<unknown>(PAGE_SIZE);
+    loaded.tab === tab ? loaded.data : emptyPage<unknown>(grid.pageSize);
   const isTabLoading = loading || loaded.tab !== tab;
 
   const isLike = action === 'like';
@@ -218,7 +230,7 @@ export function CurationView({
   const imageItems = (tab === 'image' ? result.items : []) as ImageItem[];
 
   return (
-    <div className="page-stack view-enter">
+    <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title={title}
         onBack={onBack}
@@ -267,9 +279,9 @@ export function CurationView({
         <TabsContent value="series">
           {tab === 'series' &&
             (isTabLoading && !seriesItems.length ? (
-              <Loading />
+              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
             ) : seriesItems.length ? (
-              <div className="model-grid">
+              <div className="model-grid" style={grid.gridStyle}>
                 {seriesItems.map((s, idx) => (
                   <GalleryCard
                     key={s.id}
@@ -278,7 +290,7 @@ export function CurationView({
                     title={s.name}
                     album={s.cover}
                     index={s.coverIndex || 0}
-                    eager={idx < 8}
+                    eager={idx < grid.columns * 2}
                     liked={s.liked}
                     marked={s.marked}
                     badge="Series"
@@ -299,9 +311,9 @@ export function CurationView({
         <TabsContent value="model">
           {tab === 'model' &&
             (isTabLoading && !modelItems.length ? (
-              <Loading />
+              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
             ) : modelItems.length ? (
-              <div className="model-grid">
+              <div className="model-grid" style={grid.gridStyle}>
                 {modelItems.map((m, idx) => (
                   <GalleryCard
                     key={m.id}
@@ -311,7 +323,7 @@ export function CurationView({
                     subtitle={m.seriesList.map((s) => s.name).join(' · ')}
                     album={m.cover}
                     index={m.coverIndex || 0}
-                    eager={idx < 8}
+                    eager={idx < grid.columns * 2}
                     liked={m.liked}
                     marked={m.marked}
                     badge={
@@ -335,9 +347,9 @@ export function CurationView({
         <TabsContent value="album">
           {tab === 'album' &&
             (isTabLoading && !albumItems.length ? (
-              <Loading />
+              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
             ) : albumItems.length ? (
-              <div className="album-grid">
+              <div className="album-grid" style={grid.gridStyle}>
                 {albumItems.map((a, idx) => (
                   <GalleryCard
                     key={a.id}
@@ -348,7 +360,7 @@ export function CurationView({
                     badge={a.group}
                     album={a.id}
                     index={a.coverIndex || 0}
-                    eager={idx < 8}
+                    eager={idx < grid.columns * 2}
                     liked={a.liked}
                     marked={a.marked}
                     chips={[plural(a.count, 'frame')]}
@@ -364,9 +376,9 @@ export function CurationView({
         <TabsContent value="video">
           {tab === 'video' &&
             (isTabLoading && !videoItems.length ? (
-              <Loading />
+              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
             ) : videoItems.length ? (
-              <div className="album-grid">
+              <div className="album-grid" style={grid.gridStyle}>
                 {videoItems.map((v) => (
                   <GalleryCard
                     key={v.id}
@@ -395,9 +407,9 @@ export function CurationView({
         <TabsContent value="image">
           {tab === 'image' &&
             (isTabLoading && !imageItems.length ? (
-              <Loading />
+              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
             ) : imageItems.length ? (
-              <div className="curated-photo-grid">
+              <div className="curated-photo-grid" style={grid.gridStyle}>
                 {imageItems.map((img, idx) => (
                   <div key={img.id} className="curated-photo-card">
                     <button
@@ -409,7 +421,7 @@ export function CurationView({
                       <img
                         src={thumbById(img.id, THUMB_MEDIUM)}
                         alt={img.filename}
-                        loading={idx < 10 ? 'eager' : 'lazy'}
+                        loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
                         decoding="async"
                       />
                       <span className="curated-photo-caption">

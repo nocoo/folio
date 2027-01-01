@@ -22,15 +22,16 @@ import type {
 } from '../api/types';
 import {
   CURATION_TABS,
-  PAGE_SIZE,
   type PageStateCache,
   albumCaption,
   emptySearchResponse,
   firstNonEmptySearchTab,
   issueRange,
   plural,
+  remapPageForSize,
   searchViewModel,
 } from '../viewmodels';
+import { useGridPagination } from '../components/use-grid-pagination';
 import {
   CurationActions,
   FolioPageHeader,
@@ -44,6 +45,7 @@ import { useCurationController } from '../components/curation-context';
 type SearchSnapshot = {
   tab: EntityType;
   page: number;
+  pageSize: number;
   result: SearchResponse;
   querySig: string;
 };
@@ -94,11 +96,22 @@ export function SearchView({
     () => initial?.tab ?? initialType ?? 'model',
   );
   const [page, setPage] = useState(() => initial?.page ?? 1);
+  const grid = useGridPagination(tab === 'image' ? 'photo' : 'gallery', {
+    initialPageSize: initial?.pageSize,
+    onPageSizeChange: (prev, next) =>
+      setPage((p) => remapPageForSize(p, prev, next)),
+  });
   const [result, setResult] = useState<SearchResponse>(
     () => initial?.result ?? emptySearchResponse(query),
   );
 
-  const querySig = JSON.stringify([query.trim(), tab, page, scanRevision]);
+  const querySig = JSON.stringify([
+    query.trim(),
+    tab,
+    page,
+    grid.pageSize,
+    scanRevision,
+  ]);
   const [loading, setLoading] = useState(
     () => !!query.trim() && !(initial && initial.querySig === querySig),
   );
@@ -121,6 +134,7 @@ export function SearchView({
       setLoading(false);
       return;
     }
+    if (!grid.ready) return;
     const cached = pageCache?.get<SearchSnapshot>(cacheKey);
     if (cached && cached.querySig === querySig) {
       setResult(cached.result);
@@ -131,7 +145,7 @@ export function SearchView({
     setLoading(true);
     const readGen = curationController?.beginRead() ?? 0;
     void vm
-      .queryPage(clean, tab, page, PAGE_SIZE)
+      .queryPage(clean, tab, page, grid.pageSize)
       .then((res) => {
         if (!cancelled && res) {
           curationController?.syncFromRead(readGen, [
@@ -175,8 +189,15 @@ export function SearchView({
           pageCache?.set<SearchSnapshot>(cacheKey, {
             tab: nextTab,
             page,
+            pageSize: grid.pageSize,
             result: res,
-            querySig: JSON.stringify([clean, nextTab, page, scanRevision]),
+            querySig: JSON.stringify([
+              clean,
+              nextTab,
+              page,
+              grid.pageSize,
+              scanRevision,
+            ]),
           });
         }
       })
@@ -195,6 +216,8 @@ export function SearchView({
     query,
     tab,
     page,
+    grid.ready,
+    grid.pageSize,
     initialType,
     querySig,
     scanRevision,
@@ -209,7 +232,7 @@ export function SearchView({
   };
 
   return (
-    <div className="page-stack view-enter">
+    <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title="Search"
         onBack={onBack}
@@ -295,9 +318,9 @@ export function SearchView({
           <TabsContent value="series">
             {tab === 'series' &&
               (loading ? (
-                <Loading />
+                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
               ) : result.series.length ? (
-                <div className="model-grid">
+                <div className="model-grid" style={grid.gridStyle}>
                   {result.series.map((s) => (
                     <GalleryCard
                       key={s.id}
@@ -331,9 +354,9 @@ export function SearchView({
           <TabsContent value="model">
             {tab === 'model' &&
               (loading ? (
-                <Loading />
+                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
               ) : result.models.length ? (
-                <div className="model-grid">
+                <div className="model-grid" style={grid.gridStyle}>
                   {result.models.map((m, idx) => (
                     <GalleryCard
                       key={m.id}
@@ -343,7 +366,7 @@ export function SearchView({
                       subtitle={m.seriesList.map((s) => s.name).join(' · ')}
                       album={m.cover}
                       index={m.coverIndex}
-                      eager={idx < 8}
+                      eager={idx < grid.columns * 2}
                       liked={m.liked}
                       marked={m.marked}
                       badge={
@@ -373,9 +396,9 @@ export function SearchView({
           <TabsContent value="album">
             {tab === 'album' &&
               (loading ? (
-                <Loading />
+                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
               ) : result.albums.length ? (
-                <div className="album-grid">
+                <div className="album-grid" style={grid.gridStyle}>
                   {result.albums.map((a, idx) => (
                     <GalleryCard
                       key={a.id}
@@ -386,7 +409,7 @@ export function SearchView({
                       badge={a.group}
                       album={a.id}
                       index={a.coverIndex}
-                      eager={idx < 8}
+                      eager={idx < grid.columns * 2}
                       liked={a.liked}
                       marked={a.marked}
                       chips={[plural(a.count, 'frame')]}
@@ -408,9 +431,9 @@ export function SearchView({
           <TabsContent value="video">
             {tab === 'video' &&
               (loading ? (
-                <Loading />
+                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
               ) : result.videos.length ? (
-                <div className="album-grid">
+                <div className="album-grid" style={grid.gridStyle}>
                   {result.videos.map((v) => (
                     <GalleryCard
                       key={v.id}
@@ -445,9 +468,9 @@ export function SearchView({
           <TabsContent value="image">
             {tab === 'image' &&
               (loading ? (
-                <Loading />
+                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
               ) : result.images.length ? (
-                <div className="curated-photo-grid">
+                <div className="curated-photo-grid" style={grid.gridStyle}>
                   {result.images.map((img, idx) => (
                     <div key={img.id} className="curated-photo-card">
                       <button
@@ -459,7 +482,7 @@ export function SearchView({
                         <img
                           src={thumbById(img.id, THUMB_MEDIUM)}
                           alt={img.filename}
-                          loading={idx < 10 ? 'eager' : 'lazy'}
+                          loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
                           decoding="async"
                         />
                         <span className="curated-photo-caption">

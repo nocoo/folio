@@ -19,16 +19,17 @@ const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-responsive-'));
 const media = path.join(fixture, 'media');
 const data = path.join(fixture, 'data');
 
-// 65 subjects in Studio-Editorial so 50/page pagination has 2 pages
+// 130 subjects in Studio-Editorial so dynamic ~100/page pagination has 2 pages across all viewports
 // Includes Chinese names to verify Pinyin letter filtering & interleaved A-Z sorting
+const SUBJECT_COUNT = 130;
 const chineseSubjects = ['安妮', '陈美玲', '林晚'];
-for (let i = 0; i < 65; i++) {
+for (let i = 0; i < SUBJECT_COUNT; i++) {
   const subject =
     i === 0
       ? 'Clara Lin'
       : i <= chineseSubjects.length
         ? chineseSubjects[i - 1]
-        : `Subject${String(i).padStart(2, '0')}`;
+        : `Subject${String(i).padStart(3, '0')}`;
   const album = path.join(
     media,
     'Studio-Editorial',
@@ -190,6 +191,51 @@ try {
       });
     }
 
+    // Verify dynamic ~100/page grid-aligned pagination with full bottom row on EVERY viewport
+    const verifyAlignedGrid = async (selector, label) => {
+      const metrics = await page.evaluate((sel) => {
+        const cards = [...document.querySelectorAll(sel)];
+        const rows = [];
+        for (const card of cards) {
+          const top = Math.round(card.getBoundingClientRect().top);
+          const row = rows.find((r) => Math.abs(r.top - top) <= 4);
+          if (row) row.count += 1;
+          else rows.push({ top, count: 1 });
+        }
+        rows.sort((a, b) => a.top - b.top);
+        return {
+          total: cards.length,
+          rowCount: rows.length,
+          firstRowCols: rows[0]?.count ?? 0,
+          lastRowCols: rows[rows.length - 1]?.count ?? 0,
+        };
+      }, selector);
+      assert.ok(
+        metrics.total >= 96 && metrics.total <= 104,
+        `${label}: expected ~100 aligned cards, got ${JSON.stringify(metrics)}`,
+      );
+      assert.ok(
+        metrics.firstRowCols >= 2,
+        `${label}: expected >=2 grid columns, got ${JSON.stringify(metrics)}`,
+      );
+      assert.equal(
+        metrics.total % metrics.firstRowCols,
+        0,
+        `${label}: page count must divide column count cleanly: ${JSON.stringify(metrics)}`,
+      );
+      assert.equal(
+        metrics.lastRowCols,
+        metrics.firstRowCols,
+        `${label}: bottom row must be completely full: ${JSON.stringify(metrics)}`,
+      );
+      return metrics;
+    };
+
+    const initialGrid = await verifyAlignedGrid(
+      '.model-card',
+      `series-models@${width}`,
+    );
+
     await checkLayout(page, 'series-models', width);
 
     if (width === 1440) {
@@ -217,8 +263,9 @@ try {
         `Library group should be split, got ${JSON.stringify(sidebarGroups)}`,
       );
 
-      // Verify 50/page pagination works from BOTH top and bottom bars, and FAB never covers bottom pagination
-      assert.equal(await page.locator('.model-card').count(), 50);
+      const page1Count = initialGrid.total;
+      const page2Count = SUBJECT_COUNT - page1Count;
+
       const topPag = page.getByRole('navigation', { name: 'Top pagination' });
       const bottomPag = page.getByRole('navigation', {
         name: 'Bottom pagination',
@@ -258,12 +305,37 @@ try {
       // Navigate via Bottom pagination -> page 2 -> then back via Top pagination -> page 1
       await bottomPag.getByRole('button', { name: 'Next page' }).click();
       await page.waitForFunction(
-        () => document.querySelectorAll('.model-card').length === 15,
+        (expected) =>
+          document.querySelectorAll('.model-card').length === expected,
+        page2Count,
       );
       await topPag.getByRole('button', { name: 'Previous page' }).click();
       await page.waitForFunction(
-        () => document.querySelectorAll('.model-card').length === 50,
+        (expected) =>
+          document.querySelectorAll('.model-card').length === expected,
+        page1Count,
       );
+
+      // Verify live resize dynamically realigns pageSize so bottom row stays full (1440 -> 1680 -> 1440)
+      await page.setViewportSize({ width: 1680, height });
+      await page.waitForFunction((prevCount) => {
+        const cards = [...document.querySelectorAll('.model-card')];
+        if (cards.length === prevCount || cards.length < 96) return false;
+        const top0 = Math.round(cards[0].getBoundingClientRect().top);
+        const firstRow = cards.filter(
+          (c) =>
+            Math.abs(Math.round(c.getBoundingClientRect().top) - top0) <= 4,
+        ).length;
+        return firstRow >= 6 && cards.length % firstRow === 0;
+      }, page1Count);
+      await verifyAlignedGrid('.model-card', 'series-models@1680-resized');
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(
+        (expected) =>
+          document.querySelectorAll('.model-card').length === expected,
+        page1Count,
+      );
+      await verifyAlignedGrid('.model-card', 'series-models@1440-restored');
 
       // Verify Pinyin alphabet filtering (L -> 林晚, C -> 陈美玲 + Clara Lin)
       await page
@@ -291,7 +363,9 @@ try {
         .getByRole('button', { name: 'All', exact: true })
         .click();
       await page.waitForFunction(
-        () => document.querySelectorAll('.model-card').length === 50,
+        (expected) =>
+          document.querySelectorAll('.model-card').length === expected,
+        page1Count,
       );
 
       // #18 Selecting Films in By Model then switching to By Album resets incompatible kind filter
@@ -299,10 +373,10 @@ try {
       await page.getByRole('option', { name: 'Films' }).click();
       await page.locator('.model-card').first().waitFor();
 
-      // Switch to By Album mode on Series page — should show all 50 sets instead of empty!
+      // Switch to By Album mode on Series page — should show grid-aligned page of sets!
       await page.getByRole('tab', { name: /By Album/ }).click();
       await page.locator('.album-card').first().waitFor();
-      assert.equal(await page.locator('.album-card').count(), 50);
+      await verifyAlignedGrid('.album-card', `series-albums@${width}`);
       await checkLayout(page, 'series-albums', width);
 
       // Like series itself
@@ -412,7 +486,9 @@ try {
       await page.getByRole('button', { name: 'Cross-series (2+)' }).click();
       await page.getByRole('button', { name: 'Clear filters' }).click();
       await page.waitForFunction(
-        () => document.querySelectorAll('.model-card').length === 50,
+        (expected) =>
+          document.querySelectorAll('.model-card').length === expected,
+        page1Count,
       );
 
       // Verify set-count filter popover (preset 5+ & custom 1-1) + reverse sort toggle
@@ -437,12 +513,12 @@ try {
         .locator('.set-filter-popover')
         .getByRole('spinbutton', { name: 'Maximum sets' })
         .fill('1');
-      await page.waitForFunction(() => {
+      await page.waitForFunction((expected) => {
         const cards = [...document.querySelectorAll('.model-card h2')].map(
           (h) => h.textContent?.trim(),
         );
-        return cards.length === 50 && !cards.includes('Clara Lin');
-      });
+        return cards.length === expected && !cards.includes('Clara Lin');
+      }, page1Count);
       await page
         .locator('.set-filter-popover')
         .getByRole('button', { name: 'Clear', exact: true })

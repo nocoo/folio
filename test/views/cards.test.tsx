@@ -38,7 +38,7 @@ test('pagination and skeletons render accessible Basalt states', () => {
   const html = renderToStaticMarkup(
     <PageBar value={value} change={() => {}} />,
   );
-  expect(html).toContain('Showing 51–100 of 125');
+  expect(html).toContain('Showing 101–125 of 125');
   expect(html).toContain('aria-live="polite"');
   expect(html).toContain('data-slot="pagination"');
   expect(html).toContain('aria-label="Previous page"');
@@ -47,4 +47,6 @@ test('pagination and skeletons render accessible Basalt states', () => {
   const skeleton = renderToStaticMarkup(<Loading />);
   expect(skeleton).toContain('aria-label="Loading archive"');
   expect(skeleton.match(/data-slot="skeleton"/g)).toHaveLength(24);
+  const alignedSkeleton = renderToStaticMarkup(<Loading columns={6} />);
+  expect(alignedSkeleton.match(/data-slot="skeleton"/g)).toHaveLength(36);
 });

@@ -15,7 +15,7 @@ import {
 } from './series/index.mjs';
 import { initialLetter, pinyinSortKey } from './pinyin.mjs';
 
-export const DEFAULT_PAGE_SIZE = 50;
+export const DEFAULT_PAGE_SIZE = 100;
 export const DEFAULT_SETTINGS = Object.freeze({
   pinEnabled: true,
   pin: '0000',

@@ -21,7 +21,6 @@ import type { Client } from '../api/client';
 import type { AlbumSummary, ModelDetailResponse, Video } from '../api/types';
 import {
   ALBUM_SORTS,
-  PAGE_SIZE,
   type PageStateCache,
   VIDEO_SORTS,
   albumCaption,
@@ -29,7 +28,9 @@ import {
   issueRange,
   parseSortValue,
   plural,
+  remapPageForSize,
 } from '../viewmodels';
+import { useGridPagination } from '../components/use-grid-pagination';
 import {
   Choice,
   Cover,
@@ -51,6 +52,7 @@ type ModelSnapshot = {
   videoSort: string;
   albumPage: number;
   videoPage: number;
+  pageSize: number;
   detail: ModelDetailResponse;
   querySig: string;
   scanRevision: number;
@@ -114,6 +116,13 @@ export function ModelView({
   );
   const [albumPage, setAlbumPage] = useState(() => initial?.albumPage ?? 1);
   const [videoPage, setVideoPage] = useState(() => initial?.videoPage ?? 1);
+  const grid = useGridPagination('gallery', {
+    initialPageSize: initial?.pageSize,
+    onPageSizeChange: (prev, next) => {
+      setAlbumPage((p) => remapPageForSize(p, prev, next));
+      setVideoPage((p) => remapPageForSize(p, prev, next));
+    },
+  });
 
   const querySig = JSON.stringify([
     modelId,
@@ -123,6 +132,7 @@ export function ModelView({
     videoSort,
     albumPage,
     videoPage,
+    grid.pageSize,
     scanRevision,
   ]);
   const [loading, setLoading] = useState(
@@ -130,6 +140,7 @@ export function ModelView({
   );
 
   useEffect(() => {
+    if (!grid.ready) return;
     const cached = pageCache?.get<ModelSnapshot>(cacheKey);
     if (cached && cached.querySig === querySig) {
       setDetail(cached.detail);
@@ -158,7 +169,7 @@ export function ModelView({
         videoOrder: parsedVideoSort.order,
         page: albumPage,
         videoPage,
-        pageSize: PAGE_SIZE,
+        pageSize: grid.pageSize,
       })
       .then((res) => {
         if (cancelled) return;
@@ -197,6 +208,7 @@ export function ModelView({
           videoSort,
           albumPage,
           videoPage,
+          pageSize: grid.pageSize,
           detail: res,
           querySig,
           scanRevision,
@@ -221,6 +233,8 @@ export function ModelView({
     videoSort,
     albumPage,
     videoPage,
+    grid.ready,
+    grid.pageSize,
     querySig,
     scanRevision,
     pageCache,
@@ -237,7 +251,14 @@ export function ModelView({
     }
   }, [pageCache, cacheKey, tab]);
 
-  if (loading && !detail) return <ModelSkeleton />;
+  if (loading && !detail)
+    return (
+      <ModelSkeleton
+        containerRef={grid.ref}
+        columns={grid.columns}
+        gridStyle={grid.gridStyle}
+      />
+    );
   if (!detail) return null;
 
   const { model, albums, videos } = detail;
@@ -286,7 +307,7 @@ export function ModelView({
   ];
 
   return (
-    <div className="page-stack view-enter">
+    <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title={model.name}
         onBack={onBack}
@@ -412,7 +433,7 @@ export function ModelView({
           )}
           {activeTab === 'albums' &&
             (albums.items.length ? (
-              <div className="album-grid">
+              <div className="album-grid" style={grid.gridStyle}>
                 {albums.items.map((album, idx) => {
                   const caption = albumCaption(album.title, model.name);
                   const subtitleParts = [
@@ -434,7 +455,7 @@ export function ModelView({
                       badge={album.group}
                       album={album.id}
                       index={album.coverIndex || 0}
-                      eager={idx < 8}
+                      eager={idx < grid.columns * 2}
                       liked={album.liked}
                       marked={album.marked}
                       chips={[plural(album.count, 'frame')]}
@@ -470,7 +491,7 @@ export function ModelView({
           )}
           {activeTab === 'videos' &&
             (videos.items.length ? (
-              <div className="album-grid">
+              <div className="album-grid" style={grid.gridStyle}>
                 {videos.items.map((video) => (
                   <GalleryCard
                     key={video.id}
