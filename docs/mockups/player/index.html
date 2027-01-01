@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>Folio Stage · Player Mockups</title>
+    <link rel="stylesheet" href="stage.css" />
+    <style>
+      html,
+      body {
+        overflow: auto;
+        height: auto;
+      }
+      body {
+        background:
+          radial-gradient(
+            1200px 600px at 20% -10%,
+            rgb(211 185 115 / 0.08),
+            transparent 60%
+          ),
+          radial-gradient(
+            900px 500px at 90% 0%,
+            rgb(242 95 100 / 0.06),
+            transparent 60%
+          ),
+          var(--ink);
+      }
+      main {
+        width: min(1180px, calc(100vw - 48px));
+        margin: 0 auto;
+        padding: 88px 0 120px;
+      }
+      h1 {
+        margin: 0;
+        font-size: clamp(42px, 6vw, 78px);
+        font-weight: 500;
+        line-height: 1.02;
+        letter-spacing: -0.04em;
+      }
+      .lede {
+        max-width: 62ch;
+        margin: 22px 0 0;
+        font-size: 17px;
+        line-height: 1.6;
+        color: var(--plume-2);
+      }
+      .tiles {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+        margin: 56px 0 96px;
+      }
+      .tile {
+        position: relative;
+        display: block;
+        aspect-ratio: 4 / 5;
+        border-radius: 24px;
+        overflow: hidden;
+        color: inherit;
+        text-decoration: none;
+        background: #111 center / cover;
+        box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.12);
+        transition: transform 600ms var(--ease);
+      }
+      .tile::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(to top, rgb(0 0 0 / 0.72), transparent 55%);
+      }
+      .tile:hover {
+        transform: translateY(-4px);
+      }
+      .tile img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        transition: transform 1200ms var(--ease);
+      }
+      .tile:hover img {
+        transform: scale(1.04);
+      }
+      .tile .cap {
+        position: absolute;
+        z-index: 1;
+        left: 14px;
+        right: 14px;
+        bottom: 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 12px 12px 12px 16px;
+        border-radius: 18px;
+      }
+      .tile .cap strong {
+        display: block;
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .tile .cap span {
+        font-size: 12.5px;
+        color: var(--plume-3);
+      }
+      .tile .cap .go {
+        --ctrl: 38px;
+        background: var(--plume);
+        color: var(--ink);
+      }
+      h2 {
+        margin: 0 0 8px;
+        font-size: 28px;
+        font-weight: 500;
+        letter-spacing: -0.03em;
+      }
+      .sub {
+        margin: 0 0 24px;
+        color: var(--plume-3);
+        font-size: 14px;
+        max-width: 70ch;
+        line-height: 1.55;
+      }
+      section {
+        margin-top: 88px;
+      }
+      .anatomy {
+        display: grid;
+        grid-template-columns: 180px 1fr 1fr;
+        border-top: 1px solid rgb(255 255 255 / 0.08);
+      }
+      .anatomy > div {
+        padding: 14px 16px 14px 0;
+        border-bottom: 1px solid rgb(255 255 255 / 0.06);
+        font-size: 13.5px;
+        line-height: 1.5;
+        color: var(--plume-2);
+      }
+      .anatomy .hd {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--plume-3);
+      }
+      .anatomy .zone {
+        color: var(--plume);
+        font-weight: 600;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13.5px;
+      }
+      th {
+        text-align: left;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--plume-3);
+        padding: 0 16px 10px 0;
+        border-bottom: 1px solid rgb(255 255 255 / 0.1);
+      }
+      td {
+        padding: 11px 16px 11px 0;
+        border-bottom: 1px solid rgb(255 255 255 / 0.06);
+        color: var(--plume-2);
+        vertical-align: top;
+        line-height: 1.5;
+      }
+      td:first-child {
+        color: var(--plume);
+        width: 34%;
+      }
+      td kbd {
+        margin-left: 4px;
+      }
+      .two {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 48px;
+      }
+      .new {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 0 48px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .new li {
+        padding: 12px 0;
+        border-bottom: 1px solid rgb(255 255 255 / 0.06);
+        font-size: 13.5px;
+        color: var(--plume-2);
+        line-height: 1.5;
+      }
+      .new li strong {
+        color: var(--plume);
+        font-weight: 600;
+      }
+      .note {
+        margin-top: 64px;
+        padding: 18px 20px;
+        border-radius: 20px;
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--plume-2);
+      }
+      .note code {
+        font-size: 12px;
+        color: var(--plume);
+      }
+      @media (max-width: 900px) {
+        .tiles,
+        .two,
+        .new {
+          grid-template-columns: 1fr;
+        }
+        .tile {
+          aspect-ratio: 16 / 10;
+        }
+        .anatomy {
+          grid-template-columns: 120px 1fr 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Folio Stage</h1>
+      <p class="lede">
+        One immersive stage for photos, slideshows and films. Light is sampled
+        from the media itself, every control lives on one floating glass dock,
+        and each shared action sits in exactly the same place whether you are
+        reviewing a portrait or watching a reel.
+      </p>
+
+      <div class="tiles">
+        <a class="tile" href="image-viewer.html"
+          ><img src="media/p836.jpg" alt="" />
+          <div class="cap glass">
+            <div>
+              <strong>Image viewer</strong
+              ><span>Zoom, navigator, filmstrip, info</span>
+            </div>
+            <span class="btn go">›</span>
+          </div></a
+        >
+        <a class="tile" href="slideshow.html"
+          ><img src="media/l65.jpg" alt="" />
+          <div class="cap glass">
+            <div>
+              <strong>Slideshow</strong
+              ><span>Drift, fade or slide · compact dock</span>
+            </div>
+            <span class="btn go">›</span>
+          </div></a
+        >
+        <a class="tile" href="video-player.html"
+          ><img src="media/reel-poster.jpg" alt="" />
+          <div class="cap glass">
+            <div>
+              <strong>Video player</strong
+              ><span>Timeline previews, episodes, telemetry</span>
+            </div>
+            <span class="btn go">›</span>
+          </div></a
+        >
+      </div>
+
+      <section>
+        <h2>One anatomy, two media</h2>
+        <p class="sub">
+          The album is treated as a timeline. Scrubbing photos feels like
+          scrubbing a film, and the filmstrip and the episode list are the same
+          tray.
+        </p>
+        <div class="anatomy">
+          <div class="hd">Zone</div>
+          <div class="hd">Image &amp; slideshow</div>
+          <div class="hd">Video</div>
+          <div class="zone">Top left</div>
+          <div>
+            Close, then a title capsule: album, model · series, position,
+            curation chips
+          </div>
+          <div>
+            Close, then a title capsule: episode code, title, playback mode, NAS
+            load
+          </div>
+          <div class="zone">Top right</div>
+          <div>Like, Mark, Open album, Info, Shortcuts</div>
+          <div>Like, Mark, Stream stats, PiP, Open with…, Shortcuts</div>
+          <div class="zone">Dock · rail</div>
+          <div>
+            Album position with a tick per photo, liked/marked dots, thumbnail
+            preview on hover, drag to scrub
+          </div>
+          <div>
+            Seek timeline with buffer, frame preview and subtitle line on hover,
+            drag to scrub
+          </div>
+          <div class="zone">Dock · left</div>
+          <div>Previous, Play slideshow, Next</div>
+          <div>Play, previous episode, −10s, +10s, next episode, volume</div>
+          <div class="zone">Dock · centre</div>
+          <div>Zoom out, zoom level / fit, zoom in, rotate</div>
+          <div>n/a</div>
+          <div class="zone">Dock · right</div>
+          <div>HD / RAW, Filmstrip, Settings, Download, Fullscreen</div>
+          <div>
+            Speed, Audio, Subtitles, Quality &amp; speed, Episodes, Fullscreen
+          </div>
+          <div class="zone">Tray</div>
+          <div>Filmstrip with curation flags</div>
+          <div>Episodes with watch progress and a live “playing” mark</div>
+          <div class="zone">Right sheet</div>
+          <div>File, dimensions, size, album, model, series, curation</div>
+          <div>Engine, codec, bitrate, buffer, stalls, decision, NAS</div>
+          <div class="zone">Centre</div>
+          <div>Feedback pill, blur-up loading</div>
+          <div>Play, buffering, feedback, fallback card, seek ripples</div>
+        </div>
+      </section>
+
+      <section>
+        <h2>Nothing lost</h2>
+        <p class="sub">
+          Every control in today’s <code>LightboxView</code> and
+          <code>CinemaPlayer</code>, and where it lives now.
+        </p>
+        <div class="two">
+          <table>
+            <thead>
+              <tr>
+                <th>LightboxView today</th>
+                <th>Folio Stage</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Prev / next, arrows, swipe</td>
+                <td>
+                  Edge buttons, dock, <kbd>←</kbd><kbd>→</kbd>, swipe, rail
+                  scrub
+                </td>
+              </tr>
+              <tr>
+                <td>Like <kbd>L</kbd> / Mark <kbd>M</kbd></td>
+                <td>Top toolbar, with burst animation and rail dots</td>
+              </tr>
+              <tr>
+                <td>Open owning album</td>
+                <td>Top toolbar and info sheet</td>
+              </tr>
+              <tr>
+                <td>Slideshow play / pause <kbd>Space</kbd></td>
+                <td>
+                  Primary dock button, morphs into the compact slideshow dock
+                </td>
+              </tr>
+              <tr>
+                <td>Interval 2 / 3 / 5s</td>
+                <td>Interval chip (cycles) and settings: 2 / 3 / 5 / 8s</td>
+              </tr>
+              <tr>
+                <td>Progress bar</td>
+                <td>Rail fills continuously; hairline when chrome is hidden</td>
+              </tr>
+              <tr>
+                <td>Zoom in / out / reset, wheel, <kbd>+</kbd><kbd>−</kbd></td>
+                <td>
+                  Dock centre, cursor-anchored wheel and trackpad pinch,
+                  <kbd>0</kbd> to fit
+                </td>
+              </tr>
+              <tr>
+                <td>Double-click zoom, drag pan</td>
+                <td>Zoom to point; pan with navigator minimap</td>
+              </tr>
+              <tr>
+                <td>Filmstrip</td>
+                <td>Glass tray above the dock, <kbd>G</kbd></td>
+              </tr>
+              <tr>
+                <td>Fullscreen</td>
+                <td>Dock, <kbd>F</kbd></td>
+              </tr>
+              <tr>
+                <td>HD preview / RAW original</td>
+                <td>HD / RAW toggle; zooming loads the original</td>
+              </tr>
+              <tr>
+                <td>Download original</td>
+                <td>Dock and info sheet</td>
+              </tr>
+              <tr>
+                <td>Counter, title, subtitle</td>
+                <td>Title capsule and rail counter</td>
+              </tr>
+              <tr>
+                <td>Idle hides chrome (2.8s)</td>
+                <td>Same, with blur-out; cursor hides</td>
+              </tr>
+              <tr>
+                <td>Low-res preview → full, preloading</td>
+                <td>Blur-up crossfade; ±1, +2 preloaded</td>
+              </tr>
+              <tr>
+                <td>Close <kbd>Esc</kbd>, focus trap</td>
+                <td>Esc steps back: menu → sheet → zoom → slideshow → close</td>
+              </tr>
+            </tbody>
+          </table>
+          <table>
+            <thead>
+              <tr>
+                <th>CinemaPlayer today</th>
+                <th>Folio Stage</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Title, episode code, mode badge, HDR/DoVi, NAS CPU</td>
+                <td>Title capsule chips</td>
+              </tr>
+              <tr>
+                <td>Like, Mark, Stream stats <kbd>I</kbd>, PiP</td>
+                <td>Top toolbar; stats open as a live telemetry sheet</td>
+              </tr>
+              <tr>
+                <td>IINA / Infuse / VLC, copy URL, download</td>
+                <td>“Open with…” menu and fallback card</td>
+              </tr>
+              <tr>
+                <td>Timeline, buffer, remaining-time toggle</td>
+                <td>Rail with buffer and frame preview; time pill toggles</td>
+              </tr>
+              <tr>
+                <td>
+                  Play <kbd>Space</kbd><kbd>K</kbd>, ±10s <kbd>←</kbd
+                  ><kbd>→</kbd>, ±15s <kbd>J</kbd><kbd>L</kbd>
+                </td>
+                <td>Dock, keys, and double-tap ripples on touch</td>
+              </tr>
+              <tr>
+                <td>
+                  Prev / next episode <kbd>P</kbd><kbd>N</kbd>, episodes sheet
+                </td>
+                <td>Dock and the episodes tray with watch progress</td>
+              </tr>
+              <tr>
+                <td>Volume, mute <kbd>↑</kbd><kbd>↓</kbd><kbd>M</kbd></td>
+                <td>Expanding volume rail and feedback pill</td>
+              </tr>
+              <tr>
+                <td>Audio track menu</td>
+                <td>Audio menu</td>
+              </tr>
+              <tr>
+                <td>
+                  Subtitles, timing <kbd>[</kbd><kbd>]</kbd>, size, <kbd>C</kbd>
+                </td>
+                <td>
+                  Subtitles menu with stepper and size control; bilingual stage
+                  lifts above the dock
+                </td>
+              </tr>
+              <tr>
+                <td>Quality &amp; speed</td>
+                <td>Quality list and speed control; speed chip when not 1×</td>
+              </tr>
+              <tr>
+                <td>Buffering, resume banner, up next</td>
+                <td>
+                  Glass spinner with %, resume pill with Start over, up-next
+                  card with countdown ring
+                </td>
+              </tr>
+              <tr>
+                <td>Fallback / external-only card, Transcode 1080p</td>
+                <td>Fallback card (see the demo-states menu)</td>
+              </tr>
+              <tr>
+                <td>Fullscreen <kbd>F</kbd>, Esc, double-click</td>
+                <td>Same</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>New</h2>
+        <ul class="new">
+          <li>
+            <strong>Ambient light.</strong> Colour from the current photo or the
+            live video frame spills softly around the stage; it can be turned
+            off in settings.
+          </li>
+          <li>
+            <strong>Album as timeline.</strong> A tick per photo, liked/marked
+            dots and hover previews, so you can jump to your picks.
+          </li>
+          <li>
+            <strong>Slideshow transitions.</strong> Drift (Ken Burns), fade or
+            slide, plus shuffle, loop and a preview of the next photo.
+          </li>
+          <li>
+            <strong>Zoom navigator.</strong> A minimap appears above 100% and
+            can be dragged to pan.
+          </li>
+          <li>
+            <strong>Rotate view, info sheet, shortcuts overlay</strong>
+            <kbd>R</kbd> <kbd>I</kbd> <kbd>?</kbd>
+          </li>
+          <li>
+            <strong>Frame previews</strong> on the video timeline, including the
+            subtitle line at that moment.
+          </li>
+          <li>
+            <strong>Jump to 0–90%</strong> with number keys, speed with
+            <kbd>&lt;</kbd> <kbd>&gt;</kbd>.
+          </li>
+          <li>
+            <strong>Touch.</strong> Swipe down to dismiss a photo, double-tap
+            the sides of a video to seek, tap to toggle chrome.
+          </li>
+        </ul>
+      </section>
+
+      <div class="note glass">
+        These are static mockups. Photos are the same synthetic Picsum set used
+        by <code>.local/photo-cache</code>; the reel is built from them by
+        <code>make-reel.sh</code>. Metadata, episodes and subtitles are fixture
+        data. The dashed <code>layers</code> button in each player opens demo
+        states (buffering, errors, up next); it is not part of the design.
+      </div>
+    </main>
+    <script src="icons.js"></script>
+    <script src="stage.js"></script>
+    <script>
+      document
+        .querySelectorAll('.tile .go')
+        .forEach((n) => (n.innerHTML = icon('chevron-right')));
+      glassLight(document);
+    </script>
+  </body>
+</html>
