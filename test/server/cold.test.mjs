@@ -22,7 +22,7 @@ test('listen and health respond while cold scan is still in progress', async () 
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const url = `http://127.0.0.1:${server.address().port}`;
     const health = await (await fetch(`${url}/api/health`)).json();
-    expect(health.version).toBe('0.3.2');
+    expect(health.version).toBe('0.4.0');
     expect(health.scanning).toBe(true);
     expect(health.ready).toBe(false);
     const series = await (await fetch(`${url}/api/series`)).json();

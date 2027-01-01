@@ -105,7 +105,7 @@ test('hashed Vite assets are immutable and other static files use content ETags'
     ]) {
       const file = path.join(f.dist, name);
       await fs.utimes(file, 0, 0);
-      const first = await fetch(`${f.url}/${name}?v=0.3.2`);
+      const first = await fetch(`${f.url}/${name}?v=0.4.0`);
       expect(first.status).toBe(200);
       expect(first.headers.get('cache-control')).toBe('no-cache');
       expect(first.headers.get('etag')).toBe(etag('first icon'));
