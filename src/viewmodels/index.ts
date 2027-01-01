@@ -9,3 +9,4 @@ export * from './curationViewModel';
 export * from './routerViewModel';
 export * from './masonryViewModel';
 export * from './searchViewModel';
+export * from './filterViewModel';

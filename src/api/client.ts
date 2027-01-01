@@ -34,7 +34,7 @@ export class ApiError extends Error {
 
 export type QueryParams = Record<
   string,
-  string | number | boolean | null | undefined
+  string | number | boolean | readonly string[] | null | undefined
 >;
 
 export function buildQuery(params?: QueryParams): string {
@@ -48,8 +48,17 @@ export function buildQuery(params?: QueryParams): string {
       value === false
     )
       continue;
-    if (value === true) search.set(key, '1');
-    else search.set(key, String(value));
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item !== undefined && item !== null && item !== '') {
+          search.append(key, String(item));
+        }
+      }
+    } else if (value === true) {
+      search.set(key, '1');
+    } else {
+      search.set(key, String(value));
+    }
   }
   const str = search.toString();
   return str ? `?${str}` : '';

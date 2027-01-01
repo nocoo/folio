@@ -30,6 +30,7 @@ import {
   albumViewModel,
   archiveViewModel,
   authViewModel,
+  clearVisibleValues,
   computeMasonryAspect,
   computeMasonryPositions,
   createImageLoadQueue,
@@ -39,8 +40,10 @@ import {
   emptyCurationSummary,
   emptyPage,
   emptySearchResponse,
+  filterMultiOptions,
   firstNonEmptyCurationTab,
   firstNonEmptySearchTab,
+  formatMultiTriggerLabel,
   formatRoute,
   imagesToLightboxPhotos,
   isEditableTarget,
@@ -48,6 +51,8 @@ import {
   issueRange,
   lightboxState,
   lightboxViewModel,
+  selectVisibleValues,
+  toggleMultiValue,
   modelDetailViewModel,
   paginate,
   paginationKey,
@@ -913,4 +918,69 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
   await expect(settingsVm.save({ gridColumns: 9 })).rejects.toThrow(
     'Invalid grid columns',
   );
+
+  // Multi-select filter ViewModel & repeated query serialization
+  expect(
+    buildQuery({
+      series: ['studio', 'portfolio', ''],
+      group: ['Editorial'],
+      crossSeries: true,
+    }),
+  ).toBe('?series=studio&series=portfolio&group=Editorial&crossSeries=1');
+
+  const opts = [
+    { value: 'studio', label: 'Studio Archive', meta: '12' },
+    { value: 'portfolio', label: 'Portfolio Series', meta: '8' },
+    { value: 'editorial', label: 'Editorial Light', keywords: 'outdoor' },
+  ];
+  expect(filterMultiOptions(opts, '').map((o) => o.value)).toEqual([
+    'studio',
+    'portfolio',
+    'editorial',
+  ]);
+  expect(filterMultiOptions(opts, 'studio 12').map((o) => o.value)).toEqual([
+    'studio',
+  ]);
+  expect(filterMultiOptions(opts, 'OUTDOOR').map((o) => o.value)).toEqual([
+    'editorial',
+  ]);
+  expect(toggleMultiValue([], 'studio')).toEqual(['studio']);
+  expect(toggleMultiValue(['studio', 'portfolio'], 'studio')).toEqual([
+    'portfolio',
+  ]);
+  expect(selectVisibleValues(['studio'], opts.slice(1))).toEqual([
+    'studio',
+    'portfolio',
+    'editorial',
+  ]);
+  expect(clearVisibleValues(['studio', 'portfolio'], [opts[0]], true)).toEqual([
+    'portfolio',
+  ]);
+  expect(clearVisibleValues(['studio', 'portfolio'], [opts[0]], false)).toEqual(
+    [],
+  );
+  expect(
+    formatMultiTriggerLabel([], opts, {
+      placeholder: 'All series',
+      summaryLabel: 'Series',
+    }),
+  ).toBe('All series');
+  expect(
+    formatMultiTriggerLabel(['studio'], opts, {
+      placeholder: 'All series',
+      summaryLabel: 'Series',
+    }),
+  ).toBe('Studio Archive');
+  expect(
+    formatMultiTriggerLabel(['missing'], opts, {
+      placeholder: 'All series',
+      summaryLabel: 'Series',
+    }),
+  ).toBe('missing');
+  expect(
+    formatMultiTriggerLabel(['studio', 'portfolio'], opts, {
+      placeholder: 'All series',
+      summaryLabel: 'Series',
+    }),
+  ).toBe('Series (2)');
 });

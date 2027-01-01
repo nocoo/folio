@@ -28,6 +28,7 @@ import {
   CurationActions,
   GalleryCard,
   ModelSkeleton,
+  MultiFilter,
   PageBar,
   format,
   issue,
@@ -64,14 +65,14 @@ export function ModelView({
   const [detail, setDetail] = useState<ModelDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'albums' | 'videos'>('albums');
-  const [group, setGroup] = useState('all');
+  const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [albumSort, setAlbumSort] = useState('latest:desc');
   const [videoSort, setVideoSort] = useState('latest:desc');
   const [albumPage, setAlbumPage] = useState(1);
   const [videoPage, setVideoPage] = useState(1);
 
   useEffect(() => {
-    setGroup('all');
+    setSelectedGroups([]);
     setAlbumPage(1);
     setVideoPage(1);
   }, [modelId, initialSeries]);
@@ -91,7 +92,7 @@ export function ModelView({
     void client
       .model(modelId, {
         series: initialSeries || undefined,
-        group: group !== 'all' ? group : undefined,
+        group: selectedGroups.length ? selectedGroups : undefined,
         sort: parsedAlbumSort.sort,
         order: parsedAlbumSort.order,
         videoSort: parsedVideoSort.sort,
@@ -139,7 +140,7 @@ export function ModelView({
     client,
     modelId,
     initialSeries,
-    group,
+    selectedGroups,
     albumSort,
     videoSort,
     albumPage,
@@ -254,19 +255,20 @@ export function ModelView({
 
           <div className="toolbar-controls">
             {multiGroup && (
-              <Choice
-                label="Filter group"
+              <MultiFilter
+                label="Filter groups"
+                placeholder="All groups"
+                summaryLabel="Groups"
+                searchPlaceholder="Filter groups…"
+                emptyLabel="No matching groups"
                 size="sm"
-                value={group}
-                change={(v) => {
-                  setGroup(v);
+                options={model.groups.map((g) => ({ value: g, label: g }))}
+                value={selectedGroups}
+                onChange={(next) => {
+                  setSelectedGroups(next);
                   setAlbumPage(1);
                   setVideoPage(1);
                 }}
-                options={[
-                  { value: 'all', label: 'All groups' },
-                  ...model.groups.map((g) => ({ value: g, label: g })),
-                ]}
               />
             )}
             <Choice

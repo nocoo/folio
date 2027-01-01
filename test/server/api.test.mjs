@@ -191,7 +191,7 @@ test('series models/albums, cross-series models, curations, search and media rou
     enablePortfolio: true,
   });
   try {
-    // Global cross-series models
+    // Global cross-series models & multi-series/multi-group query params
     const modelsRes = await (
       await fetch(`${f.url}/api/models?crossSeries=1`)
     ).json();
@@ -199,6 +199,21 @@ test('series models/albums, cross-series models, curations, search and media rou
     const clara = modelsRes.items[0];
     expect(clara.name).toBe('Clara');
     expect(clara.seriesCount).toBe(2);
+
+    const multiSeriesModels = await (
+      await fetch(`${f.url}/api/models?series=studio&series=portfolio`)
+    ).json();
+    expect(multiSeriesModels.total).toBe(2);
+    const commaSeriesModels = await (
+      await fetch(`${f.url}/api/models?series=studio,portfolio&crossSeries=1`)
+    ).json();
+    expect(commaSeriesModels.total).toBe(1);
+    const multiGroupAlbums = await (
+      await fetch(
+        `${f.url}/api/albums?series=studio&series=portfolio&group=Editorial&group=Series+A`,
+      )
+    ).json();
+    expect(multiGroupAlbums.total).toBe(2);
 
     // Series models & flat albums modes
     const seriesModels = await (

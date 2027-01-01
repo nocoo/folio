@@ -128,6 +128,18 @@ function validatePin(pin) {
 
 const flag = (value) => value === '1' || value === 'true';
 
+function queryList(searchParams, key, { splitComma = false } = {}) {
+  const out = [];
+  for (const raw of searchParams.getAll(key)) {
+    const parts = splitComma ? raw.split(',') : [raw];
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed && trimmed !== 'all') out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 export async function createApp(options = {}) {
   const dataDir =
     options.dataDir || process.env.DATA_DIR || path.join(base, 'data');
@@ -416,7 +428,7 @@ export async function createApp(options = {}) {
         const result = repo.listModels({
           seriesId,
           q: query.q || '',
-          group: query.group || 'all',
+          groups: queryList(url.searchParams, 'group'),
           kind: query.kind || 'all',
           letter: query.letter || '',
           liked: flag(query.liked),
@@ -438,7 +450,7 @@ export async function createApp(options = {}) {
         const result = repo.listAlbums({
           seriesId,
           q: query.q || '',
-          group: query.group || 'all',
+          groups: queryList(url.searchParams, 'group'),
           kind: query.kind || 'all',
           letter: query.letter || '',
           liked: flag(query.liked),
@@ -454,10 +466,12 @@ export async function createApp(options = {}) {
 
       if (route === '/api/models' && method === 'GET') {
         const result = repo.listModels({
-          seriesId: query.series || null,
+          seriesIds: queryList(url.searchParams, 'series', {
+            splitComma: true,
+          }),
           crossSeries: flag(query.crossSeries),
           q: query.q || '',
-          group: query.group || 'all',
+          groups: queryList(url.searchParams, 'group'),
           kind: query.kind || 'all',
           letter: query.letter || '',
           liked: flag(query.liked),
@@ -475,12 +489,13 @@ export async function createApp(options = {}) {
       if (modelRoute && method === 'GET') {
         const idOrKey = decodeURIComponent(modelRoute[1]);
         const seriesId = query.series || null;
+        const groups = queryList(url.searchParams, 'group');
         const model = repo.getModel(idOrKey, { seriesId });
         if (!model) return json(res, 404, { error: 'Model not found' });
         const albums = repo.listAlbums({
           modelId: model.id,
           seriesId,
-          group: query.group || 'all',
+          groups,
           liked: flag(query.liked),
           marked: flag(query.marked),
           includeFree: true,
@@ -492,7 +507,7 @@ export async function createApp(options = {}) {
         const videos = repo.listVideos({
           modelId: model.id,
           seriesId,
-          group: query.group || 'all',
+          groups,
           liked: flag(query.liked),
           marked: flag(query.marked),
           sort: query.videoSort || query.sort || 'latest',
@@ -505,9 +520,11 @@ export async function createApp(options = {}) {
 
       if (route === '/api/albums' && method === 'GET') {
         const result = repo.listAlbums({
-          seriesId: query.series || null,
+          seriesIds: queryList(url.searchParams, 'series', {
+            splitComma: true,
+          }),
           modelId: query.model || null,
-          group: query.group || 'all',
+          groups: queryList(url.searchParams, 'group'),
           kind: query.kind || 'all',
           q: query.q || '',
           letter: query.letter || '',

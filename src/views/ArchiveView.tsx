@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Input,
@@ -9,6 +9,7 @@ import {
   TabsTrigger,
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
+import { FilterChip } from '@nocoo/basalt/components/filter-bar';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import {
@@ -44,6 +45,7 @@ import {
   CurationActions,
   GalleryCard,
   Loading,
+  MultiFilter,
   PageBar,
   format,
   issue,
@@ -77,7 +79,8 @@ export function ArchiveView({
 }) {
   const curationController = useCurationController();
   const [search, setSearch] = useState('');
-  const [dimension, setDimension] = useState('all');
+  const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
+  const [kindFilter, setKindFilter] = useState('all');
   const [curationFilter, setCurationFilter] = useState('all');
   const [letter, setLetter] = useState('');
   const [modelSort, setModelSort] = useState('albums:desc');
@@ -100,26 +103,28 @@ export function ArchiveView({
   const resolvedSeriesId = active?.id || seriesId;
 
   useEffect(() => {
-    setDimension('all');
+    setSelectedGroups([]);
+    setKindFilter('all');
     setLetter('');
     setPage(1);
   }, [resolvedSeriesId]);
 
-  const effectiveDimension =
-    viewMode === 'albums' && dimension === 'video' ? 'all' : dimension;
+  const effectiveKind =
+    viewMode === 'albums' && kindFilter === 'video' ? 'all' : kindFilter;
 
   useEffect(() => {
-    if (viewMode === 'albums' && dimension === 'video') {
-      setDimension('all');
+    if (viewMode === 'albums' && kindFilter === 'video') {
+      setKindFilter('all');
     }
-  }, [viewMode, dimension]);
+  }, [viewMode, kindFilter]);
 
   useEffect(() => {
     setPage(1);
   }, [
     viewMode,
     search,
-    effectiveDimension,
+    selectedGroups,
+    effectiveKind,
     curationFilter,
     letter,
     modelSort,
@@ -136,17 +141,10 @@ export function ArchiveView({
         ? { sort: 'latest', order: 'desc' }
         : { sort: 'albums', order: 'desc' },
     );
-    const isKind =
-      effectiveDimension === 'photo' ||
-      effectiveDimension === 'video' ||
-      effectiveDimension === 'free';
     const params = {
       q: search.trim() || undefined,
-      kind: isKind ? effectiveDimension : undefined,
-      group:
-        !isKind && effectiveDimension !== 'all'
-          ? effectiveDimension
-          : undefined,
+      kind: effectiveKind !== 'all' ? effectiveKind : undefined,
+      group: selectedGroups.length ? selectedGroups : undefined,
       letter: letter || undefined,
       liked: curationFilter === 'liked' ? true : undefined,
       marked: curationFilter === 'marked' ? true : undefined,
@@ -214,7 +212,8 @@ export function ArchiveView({
     resolvedSeriesId,
     viewMode,
     search,
-    effectiveDimension,
+    selectedGroups,
+    effectiveKind,
     curationFilter,
     letter,
     modelSort,
@@ -225,14 +224,28 @@ export function ArchiveView({
     onError,
   ]);
 
-  const groups = seriesGroups(active);
+  const groups = useMemo(() => seriesGroups(active), [active]);
+  const groupOptions = useMemo(
+    () =>
+      groups.map((g) => ({
+        value: g,
+        label: g,
+        meta: format(active?.groups[g] || 0),
+      })),
+    [groups, active],
+  );
   const indexing =
     (archive.scanning && !archive.ready) || !archive.series.length;
   const filtering =
-    !!search || dimension !== 'all' || curationFilter !== 'all' || !!letter;
+    !!search ||
+    selectedGroups.length > 0 ||
+    effectiveKind !== 'all' ||
+    curationFilter !== 'all' ||
+    !!letter;
   const clear = () => {
     setSearch('');
-    setDimension('all');
+    setSelectedGroups([]);
+    setKindFilter('all');
     setCurationFilter('all');
     setLetter('');
   };
@@ -333,23 +346,33 @@ export function ArchiveView({
                 )}
               </div>
 
-              <Choice
-                label="Filter category"
-                className="filter-select"
-                value={effectiveDimension}
-                change={setDimension}
-                options={[
-                  { value: 'all', label: 'All categories' },
-                  { value: 'photo', label: 'Photo sets' },
-                  ...(viewMode === 'models'
-                    ? [{ value: 'video', label: 'Films' }]
-                    : []),
-                  ...groups.map((g) => ({
-                    value: g,
-                    label: `${g} · ${format(active?.groups[g] || 0)}`,
-                  })),
-                ]}
-              />
+              {groupOptions.length > 0 && (
+                <MultiFilter
+                  label="Filter groups"
+                  placeholder="All groups"
+                  summaryLabel="Groups"
+                  searchPlaceholder="Filter groups…"
+                  emptyLabel="No matching groups"
+                  className="filter-select"
+                  options={groupOptions}
+                  value={selectedGroups}
+                  onChange={setSelectedGroups}
+                />
+              )}
+
+              {viewMode === 'models' && (active?.videos || 0) > 0 && (
+                <Choice
+                  label="Filter type"
+                  className="filter-select"
+                  value={effectiveKind}
+                  change={setKindFilter}
+                  options={[
+                    { value: 'all', label: 'All types' },
+                    { value: 'photo', label: 'Photo sets' },
+                    { value: 'video', label: 'Films' },
+                  ]}
+                />
+              )}
 
               <Choice
                 label="Filter curation"
@@ -374,6 +397,31 @@ export function ArchiveView({
                 ).map((o) => ({ value: o.value, label: o.label }))}
               />
             </div>
+
+            {selectedGroups.length > 0 && (
+              <div className="active-filter-chips">
+                {selectedGroups.map((g) => (
+                  <FilterChip
+                    key={g}
+                    label="Group"
+                    value={g}
+                    onRemove={() =>
+                      setSelectedGroups((prev) =>
+                        prev.filter((item) => item !== g),
+                      )
+                    }
+                  />
+                ))}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSelectedGroups([])}
+                >
+                  Clear groups
+                </Button>
+              </div>
+            )}
 
             <div
               className="alphabet"

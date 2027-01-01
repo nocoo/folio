@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button, Input, Spinner } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
+import { FilterChip } from '@nocoo/basalt/components/filter-bar';
 import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import { Search, Users, X } from '@nocoo/basalt/icons';
@@ -15,7 +16,14 @@ import {
   parseSortValue,
   plural,
 } from '../viewmodels';
-import { Choice, GalleryCard, Loading, PageBar } from '../components/ui';
+import {
+  Choice,
+  GalleryCard,
+  Loading,
+  MultiFilter,
+  PageBar,
+  format,
+} from '../components/ui';
 import { useCurationController } from '../components/curation-context';
 
 export function ModelsView({
@@ -35,7 +43,8 @@ export function ModelsView({
 }) {
   const curationController = useCurationController();
   const [search, setSearch] = useState('');
-  const [seriesFilter, setSeriesFilter] = useState('all');
+  const [selectedSeries, setSelectedSeries] = useState<string[]>([]);
+  const [crossSeries, setCrossSeries] = useState(false);
   const [curationFilter, setCurationFilter] = useState('all');
   const [letter, setLetter] = useState('');
   const [sort, setSort] = useState('albums:desc');
@@ -45,9 +54,19 @@ export function ModelsView({
   );
   const [loading, setLoading] = useState(true);
 
+  const seriesOptions = useMemo(
+    () =>
+      archive.series.map((s) => ({
+        value: s.id,
+        label: s.name,
+        meta: format(s.models),
+      })),
+    [archive.series],
+  );
+
   useEffect(() => {
     setPage(1);
-  }, [search, seriesFilter, curationFilter, letter, sort]);
+  }, [search, selectedSeries, crossSeries, curationFilter, letter, sort]);
 
   useEffect(() => {
     let cancelled = false;
@@ -57,11 +76,8 @@ export function ModelsView({
     void client
       .models({
         q: search.trim() || undefined,
-        series:
-          seriesFilter !== 'all' && seriesFilter !== 'cross'
-            ? seriesFilter
-            : undefined,
-        crossSeries: seriesFilter === 'cross' ? true : undefined,
+        series: selectedSeries.length ? selectedSeries : undefined,
+        crossSeries: crossSeries ? true : undefined,
         letter: letter || undefined,
         liked: curationFilter === 'liked' ? true : undefined,
         marked: curationFilter === 'marked' ? true : undefined,
@@ -96,7 +112,8 @@ export function ModelsView({
   }, [
     client,
     search,
-    seriesFilter,
+    selectedSeries,
+    crossSeries,
     curationFilter,
     letter,
     sort,
@@ -107,10 +124,15 @@ export function ModelsView({
   ]);
 
   const filtering =
-    !!search || seriesFilter !== 'all' || curationFilter !== 'all' || !!letter;
+    !!search ||
+    selectedSeries.length > 0 ||
+    crossSeries ||
+    curationFilter !== 'all' ||
+    !!letter;
   const clear = () => {
     setSearch('');
-    setSeriesFilter('all');
+    setSelectedSeries([]);
+    setCrossSeries(false);
     setCurationFilter('all');
     setLetter('');
   };
@@ -166,20 +188,29 @@ export function ModelsView({
                 )}
               </div>
 
-              <Choice
+              <MultiFilter
                 label="Filter series"
+                placeholder="All series"
+                summaryLabel="Series"
+                searchPlaceholder="Filter series…"
+                emptyLabel="No matching series"
                 className="filter-select"
-                value={seriesFilter}
-                change={setSeriesFilter}
-                options={[
-                  { value: 'all', label: 'All series' },
-                  { value: 'cross', label: 'Cross-series (2+)' },
-                  ...archive.series.map((s) => ({
-                    value: s.id,
-                    label: s.name,
-                  })),
-                ]}
+                options={seriesOptions}
+                value={selectedSeries}
+                onChange={setSelectedSeries}
               />
+
+              {archive.series.length > 1 && (
+                <Button
+                  type="button"
+                  variant={crossSeries ? 'secondary' : 'outline'}
+                  className="filter-toggle"
+                  aria-pressed={crossSeries}
+                  onClick={() => setCrossSeries((v) => !v)}
+                >
+                  Cross-series (2+)
+                </Button>
+              )}
 
               <Choice
                 label="Filter curation"
@@ -204,6 +235,44 @@ export function ModelsView({
                 }))}
               />
             </div>
+
+            {(selectedSeries.length > 0 || crossSeries) && (
+              <div className="active-filter-chips">
+                {crossSeries && (
+                  <FilterChip
+                    label="Scope"
+                    value="Cross-series (2+)"
+                    onRemove={() => setCrossSeries(false)}
+                  />
+                )}
+                {selectedSeries.map((id) => {
+                  const seriesItem = archive.series.find((s) => s.id === id);
+                  return (
+                    <FilterChip
+                      key={id}
+                      label="Series"
+                      value={seriesItem?.name || id}
+                      onRemove={() =>
+                        setSelectedSeries((prev) =>
+                          prev.filter((item) => item !== id),
+                        )
+                      }
+                    />
+                  );
+                })}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setSelectedSeries([]);
+                    setCrossSeries(false);
+                  }}
+                >
+                  Clear series
+                </Button>
+              </div>
+            )}
 
             <div
               className="alphabet"

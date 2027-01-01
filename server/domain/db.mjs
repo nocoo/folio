@@ -33,6 +33,24 @@ export const videoIdFor = (seriesId, relPath) =>
 export const imageIdFor = (albumId, filename) =>
   hashId(`${albumId}/${filename}`);
 
+function normalizeFilterList(list, single) {
+  const out = [];
+  const seen = new Set();
+  const push = (value) => {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (!trimmed || trimmed === 'all' || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  if (Array.isArray(list)) {
+    for (const item of list) push(item);
+  }
+  push(single);
+  return out;
+}
+
+const sqlPlaceholders = (items) => items.map(() => '?').join(', ');
+
 const DDL = `
 CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
@@ -1334,10 +1352,12 @@ export class FolioRepository {
     `);
   }
 
-  #hydrateModelCards(rows, { seriesId = null } = {}) {
+  #hydrateModelCards(rows, { seriesId = null, seriesIds = [] } = {}) {
     if (!rows.length) return [];
     const modelIds = rows.map((r) => r.id);
-    const ph = modelIds.map(() => '?').join(', ');
+    const ph = sqlPlaceholders(modelIds);
+    const scopeIds = normalizeFilterList(seriesIds, seriesId);
+    const scopePh = scopeIds.length ? sqlPlaceholders(scopeIds) : '';
 
     const seriesBreakdown = new Map();
     const albumCounts = this.db
@@ -1392,15 +1412,15 @@ export class FolioRepository {
     }
 
     const groupsByModel = new Map();
-    const groupSql = seriesId
-      ? `SELECT model_id, group_name FROM albums WHERE model_id IN (${ph}) AND series_id = ? AND present = 1
+    const groupSql = scopeIds.length
+      ? `SELECT model_id, group_name FROM albums WHERE model_id IN (${ph}) AND series_id IN (${scopePh}) AND present = 1
          UNION
-         SELECT model_id, group_name FROM videos WHERE model_id IN (${ph}) AND series_id = ? AND present = 1`
+         SELECT model_id, group_name FROM videos WHERE model_id IN (${ph}) AND series_id IN (${scopePh}) AND present = 1`
       : `SELECT a.model_id, a.group_name FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id IN (${ph}) AND a.present = 1 AND s.enabled = 1
          UNION
          SELECT v.model_id, v.group_name FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id IN (${ph}) AND v.present = 1 AND s.enabled = 1`;
-    const groupParams = seriesId
-      ? [...modelIds, seriesId, ...modelIds, seriesId]
+    const groupParams = scopeIds.length
+      ? [...modelIds, ...scopeIds, ...modelIds, ...scopeIds]
       : [...modelIds, ...modelIds];
     for (const r of this.db.prepare(groupSql).all(...groupParams)) {
       let list = groupsByModel.get(r.model_id);
@@ -1412,11 +1432,11 @@ export class FolioRepository {
     }
 
     const covers = new Map();
-    const coverStmt = seriesId
+    const coverStmt = scopeIds.length
       ? this.db.prepare(
           `SELECT a.id, a.cover_index FROM albums a
            JOIN series s ON s.id = a.series_id
-           WHERE a.model_id = ? AND a.series_id = ? AND a.present = 1 AND s.enabled = 1 AND a.cover_image_id IS NOT NULL
+           WHERE a.model_id = ? AND a.series_id IN (${scopePh}) AND a.present = 1 AND s.enabled = 1 AND a.cover_image_id IS NOT NULL
            ORDER BY (a.issue_number IS NULL) ASC, a.issue_number DESC, a.name COLLATE NOCASE ASC
            LIMIT 1`,
         )
@@ -1428,7 +1448,9 @@ export class FolioRepository {
            LIMIT 1`,
         );
     for (const id of modelIds) {
-      const c = seriesId ? coverStmt.get(id, seriesId) : coverStmt.get(id);
+      const c = scopeIds.length
+        ? coverStmt.get(id, ...scopeIds)
+        : coverStmt.get(id);
       if (c) covers.set(id, { id: c.id, index: c.cover_index });
     }
 
@@ -1459,9 +1481,11 @@ export class FolioRepository {
 
   listModels({
     seriesId = null,
+    seriesIds = [],
     crossSeries = false,
     q = '',
     group = 'all',
+    groups = [],
     kind = 'all',
     letter = '',
     liked = false,
@@ -1474,10 +1498,13 @@ export class FolioRepository {
   } = {}) {
     const paging = clampPage(page, pageSize);
     const params = [];
-    const scopeJoin = seriesId ? 'AND a.series_id = ?' : '';
-    const vScopeJoin = seriesId ? 'AND v.series_id = ?' : '';
-    const aScopeParams = seriesId ? [seriesId] : [];
-    const vScopeParams = seriesId ? [seriesId] : [];
+    const scopeIds = normalizeFilterList(seriesIds, seriesId);
+    const groupList = normalizeFilterList(groups, group);
+    const scopePh = scopeIds.length ? sqlPlaceholders(scopeIds) : '';
+    const scopeJoin = scopeIds.length ? `AND a.series_id IN (${scopePh})` : '';
+    const vScopeJoin = scopeIds.length ? `AND v.series_id IN (${scopePh})` : '';
+    const aScopeParams = scopeIds;
+    const vScopeParams = scopeIds;
 
     const cte = `
       WITH model_stats AS (
@@ -1534,12 +1561,12 @@ export class FolioRepository {
       liked ||
       marked ||
       kind === 'free' ||
-      (group !== 'all' &&
+      (groupList.length > 0 &&
         !!this.db
           .prepare(
-            "SELECT 1 FROM series_sources WHERE kind = 'free' AND group_name = ?",
+            `SELECT 1 FROM series_sources WHERE kind = 'free' AND group_name IN (${sqlPlaceholders(groupList)})`,
           )
-          .get(group));
+          .get(...groupList));
     if (!wantsFree) where.push('is_free = 0');
     if (crossSeries) where.push('series_count >= 2');
     if (liked) where.push('liked = 1');
@@ -1548,14 +1575,19 @@ export class FolioRepository {
     else if (kind === 'video') where.push('video_count > 0');
     else if (kind === 'free') where.push('is_free = 1');
 
-    if (group && group !== 'all') {
-      const seriesFilterA = seriesId ? 'AND a.series_id = ?' : '';
-      const seriesFilterV = seriesId ? 'AND v.series_id = ?' : '';
+    if (groupList.length > 0) {
+      const groupPh = sqlPlaceholders(groupList);
+      const seriesFilterA = scopeIds.length
+        ? `AND a.series_id IN (${scopePh})`
+        : '';
+      const seriesFilterV = scopeIds.length
+        ? `AND v.series_id IN (${scopePh})`
+        : '';
       where.push(
-        `(EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = model_stats.id AND a.present = 1 AND s.enabled = 1 AND a.group_name = ? ${seriesFilterA})
-          OR EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = model_stats.id AND v.present = 1 AND s.enabled = 1 AND v.group_name = ? ${seriesFilterV}))`,
+        `(EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = model_stats.id AND a.present = 1 AND s.enabled = 1 AND a.group_name IN (${groupPh}) ${seriesFilterA})
+          OR EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = model_stats.id AND v.present = 1 AND s.enabled = 1 AND v.group_name IN (${groupPh}) ${seriesFilterV}))`,
       );
-      params.push(group, ...aScopeParams, group, ...vScopeParams);
+      params.push(...groupList, ...aScopeParams, ...groupList, ...vScopeParams);
     }
 
     if (letter) {
@@ -1565,8 +1597,12 @@ export class FolioRepository {
 
     const tokens = queryTokens(q);
     if (tokens.length) {
-      const albumScopeSql = seriesId ? 'AND al.series_id = ?' : '';
-      const videoScopeSql = seriesId ? 'AND vi.series_id = ?' : '';
+      const albumScopeSql = scopeIds.length
+        ? `AND al.series_id IN (${scopePh})`
+        : '';
+      const videoScopeSql = scopeIds.length
+        ? `AND vi.series_id IN (${scopePh})`
+        : '';
       const searchCond = tokenWhere(
         [
           'name',
@@ -1628,7 +1664,7 @@ export class FolioRepository {
       .all(...params, meta.pageSize, meta.offset);
 
     return {
-      items: this.#hydrateModelCards(rows, { seriesId }),
+      items: this.#hydrateModelCards(rows, { seriesIds: scopeIds }),
       total: meta.total,
       page: meta.page,
       pageSize: meta.pageSize,
@@ -1940,8 +1976,10 @@ export class FolioRepository {
 
   listAlbums({
     seriesId = null,
+    seriesIds = [],
     modelId = null,
     group = 'all',
+    groups = [],
     kind = 'all',
     q = '',
     letter = '',
@@ -1956,10 +1994,12 @@ export class FolioRepository {
     const paging = clampPage(page, pageSize);
     const params = [];
     const where = ['a.present = 1', 's.enabled = 1'];
+    const scopeIds = normalizeFilterList(seriesIds, seriesId);
+    const groupList = normalizeFilterList(groups, group);
 
-    if (seriesId) {
-      where.push('a.series_id = ?');
-      params.push(seriesId);
+    if (scopeIds.length) {
+      where.push(`a.series_id IN (${sqlPlaceholders(scopeIds)})`);
+      params.push(...scopeIds);
     }
     if (modelId) {
       const resolved = this.resolveModelRow(modelId);
@@ -1969,9 +2009,9 @@ export class FolioRepository {
     if (!includeFree && !liked && !marked && kind !== 'free') {
       where.push('a.is_free = 0');
     }
-    if (group && group !== 'all') {
-      where.push('a.group_name = ?');
-      params.push(group);
+    if (groupList.length) {
+      where.push(`a.group_name IN (${sqlPlaceholders(groupList)})`);
+      params.push(...groupList);
     }
     if (kind && kind !== 'all' && kind !== 'video') {
       where.push('a.kind = ?');
@@ -2163,8 +2203,10 @@ export class FolioRepository {
 
   listVideos({
     seriesId = null,
+    seriesIds = [],
     modelId = null,
     group = 'all',
+    groups = [],
     q = '',
     liked = false,
     marked = false,
@@ -2176,18 +2218,20 @@ export class FolioRepository {
     const paging = clampPage(page, pageSize);
     const params = [];
     const where = ['v.present = 1', 's.enabled = 1'];
-    if (seriesId) {
-      where.push('v.series_id = ?');
-      params.push(seriesId);
+    const scopeIds = normalizeFilterList(seriesIds, seriesId);
+    const groupList = normalizeFilterList(groups, group);
+    if (scopeIds.length) {
+      where.push(`v.series_id IN (${sqlPlaceholders(scopeIds)})`);
+      params.push(...scopeIds);
     }
     if (modelId) {
       const resolved = this.resolveModelRow(modelId);
       where.push('v.model_id = ?');
       params.push(resolved ? resolved.id : modelId);
     }
-    if (group && group !== 'all') {
-      where.push('v.group_name = ?');
-      params.push(group);
+    if (groupList.length) {
+      where.push(`v.group_name IN (${sqlPlaceholders(groupList)})`);
+      params.push(...groupList);
     }
     if (liked) where.push(`${curationExistsSql('video', 'v.id', 'like')}`);
     if (marked) where.push(`${curationExistsSql('video', 'v.id', 'mark')}`);

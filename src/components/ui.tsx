@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
+  Checkbox,
+  Input,
   LayerCard,
   Pagination,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   Skeleton,
   Tooltip,
   TooltipContent,
@@ -15,9 +20,25 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@nocoo/basalt/components/select';
-import { Bookmark, Heart, Image as ImageIcon, Play } from '@nocoo/basalt/icons';
+import {
+  Bookmark,
+  ChevronDown,
+  Heart,
+  Image as ImageIcon,
+  Play,
+  Search,
+  X,
+} from '@nocoo/basalt/icons';
 import type { EntityType, PageResult } from '../api/types';
 import { thumb } from '../api/client';
+import {
+  type MultiFilterOption,
+  clearVisibleValues,
+  filterMultiOptions,
+  formatMultiTriggerLabel,
+  selectVisibleValues,
+  toggleMultiValue,
+} from '../viewmodels';
 import { useCurationItem } from './curation-context';
 
 export function Cover({
@@ -385,7 +406,7 @@ export function Choice({
       <SelectTrigger aria-label={label} className={className} size={size}>
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent className="choice-content" collisionPadding={12}>
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
             {option.label}
@@ -393,6 +414,189 @@ export function Choice({
         ))}
       </SelectContent>
     </Select>
+  );
+}
+
+export function MultiFilter({
+  label,
+  placeholder,
+  summaryLabel,
+  searchPlaceholder = 'Filter options…',
+  emptyLabel = 'No matching options',
+  options,
+  value,
+  onChange,
+  className = '',
+  size,
+}: {
+  label: string;
+  placeholder: string;
+  summaryLabel: string;
+  searchPlaceholder?: string;
+  emptyLabel?: string;
+  options: readonly MultiFilterOption[];
+  value: readonly string[];
+  onChange: (next: string[]) => void;
+  className?: string;
+  size?: 'sm' | 'md';
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const visible = useMemo(
+    () => filterMultiOptions(options, query),
+    [options, query],
+  );
+  const selectedSet = useMemo(() => new Set(value), [value]);
+  const triggerText = useMemo(
+    () =>
+      formatMultiTriggerLabel(value, options, { placeholder, summaryLabel }),
+    [value, options, placeholder, summaryLabel],
+  );
+  const hasQuery = query.trim().length > 0;
+  const allVisibleSelected =
+    visible.length > 0 && visible.every((opt) => selectedSet.has(opt.value));
+  const anyVisibleSelected = visible.some((opt) => selectedSet.has(opt.value));
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (!next) setQuery('');
+  };
+
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size={size === 'sm' ? 'sm' : 'md'}
+          aria-label={label}
+          data-active={value.length > 0 ? 'true' : undefined}
+          className={`multi-filter-trigger${className ? ` ${className}` : ''}`}
+        >
+          <span className="multi-filter-trigger-text">{triggerText}</span>
+          <ChevronDown
+            size={14}
+            strokeWidth={1.5}
+            className="multi-filter-chevron"
+            aria-hidden="true"
+          />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        collisionPadding={12}
+        className="multi-filter-popover"
+        aria-label={label}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          inputRef.current?.focus();
+        }}
+      >
+        <div className="multi-filter-search">
+          <Search
+            size={14}
+            strokeWidth={1.5}
+            className="multi-filter-search-icon"
+            aria-hidden="true"
+          />
+          <Input
+            ref={inputRef}
+            type="search"
+            aria-label={`${label} keyword filter`}
+            placeholder={searchPlaceholder}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && visible.length === 1) {
+                e.preventDefault();
+                onChange(toggleMultiValue(value, visible[0].value));
+              }
+            }}
+          />
+          {hasQuery && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="multi-filter-search-clear"
+              aria-label="Clear filter search"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+            >
+              <X size={13} strokeWidth={1.5} aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+
+        <div className="multi-filter-list" role="group" aria-label={label}>
+          {visible.length > 0 ? (
+            visible.map((option) => {
+              const checked = selectedSet.has(option.value);
+              return (
+                <label
+                  key={option.value}
+                  className="multi-filter-item"
+                  data-checked={checked ? 'true' : 'false'}
+                >
+                  <Checkbox
+                    size="sm"
+                    checked={checked}
+                    onCheckedChange={() =>
+                      onChange(toggleMultiValue(value, option.value))
+                    }
+                  />
+                  <span className="multi-filter-label" title={option.label}>
+                    {option.label}
+                  </span>
+                  {option.meta ? (
+                    <span className="multi-filter-meta">{option.meta}</span>
+                  ) : null}
+                </label>
+              );
+            })
+          ) : (
+            <div className="multi-filter-empty">{emptyLabel}</div>
+          )}
+        </div>
+
+        <div className="multi-filter-footer">
+          <span className="multi-filter-count">
+            {value.length > 0
+              ? `${value.length} selected`
+              : `${options.length} options`}
+          </span>
+          <div className="multi-filter-actions">
+            {visible.length > 0 && !allVisibleSelected && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => onChange(selectVisibleValues(value, visible))}
+              >
+                {hasQuery ? 'Select matches' : 'Select all'}
+              </Button>
+            )}
+            {(hasQuery ? anyVisibleSelected : value.length > 0) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  onChange(clearVisibleValues(value, visible, hasQuery))
+                }
+              >
+                {hasQuery ? 'Clear matches' : 'Clear'}
+              </Button>
+            )}
+          </div>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 

@@ -177,6 +177,30 @@ test('cross-series models, series albums, sorting and 50/page pagination work vi
     );
     expect(f.repo.listModels({ kind: 'video' }).total).toBe(2);
     expect(f.repo.listModels({ group: 'Series A' }).total).toBe(2);
+    expect(
+      f.repo.listModels({ seriesIds: ['studio', 'portfolio'] }).total,
+    ).toBe(6);
+    expect(
+      f.repo.listModels({
+        seriesIds: ['studio', 'portfolio'],
+        crossSeries: true,
+      }).total,
+    ).toBe(1);
+    expect(f.repo.listModels({ groups: ['Editorial', 'Series A'] }).total).toBe(
+      5,
+    );
+    expect(
+      f.repo.listAlbums({
+        seriesIds: ['studio', 'portfolio'],
+        groups: ['Editorial', 'Series A'],
+      }).total,
+    ).toBe(7);
+    expect(
+      f.repo.listVideos({
+        seriesIds: ['studio'],
+        groups: ['Film'],
+      }).total,
+    ).toBe(2);
 
     // Series album flat listing & sorting
     const byLatest = f.repo.listAlbums({ seriesId: 'studio', sort: 'latest' });

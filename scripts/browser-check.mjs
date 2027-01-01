@@ -137,7 +137,7 @@ try {
       );
 
       // #18 Selecting Films in By Model then switching to By Album resets incompatible kind filter
-      await page.getByRole('combobox', { name: 'Filter category' }).click();
+      await page.getByRole('combobox', { name: 'Filter type' }).click();
       await page.getByRole('option', { name: 'Films' }).click();
       await page.locator('.model-card').first().waitFor();
 
@@ -178,6 +178,69 @@ try {
         .click();
       await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
       await page.locator('.model-card').first().waitFor();
+
+      // Verify Select popup fits longest option on a single line without wrapping/overflow
+      await page.getByRole('combobox', { name: 'Sort models' }).click();
+      const selectMetrics = await page.evaluate(() => {
+        const content = document.querySelector('.choice-content');
+        const rect = content?.getBoundingClientRect();
+        const options = [
+          ...document.querySelectorAll('.choice-content [role="option"]'),
+        ];
+        return {
+          withinViewport:
+            !!rect && rect.left >= 0 && rect.right <= window.innerWidth,
+          maxOptionHeight: Math.max(
+            ...options.map((el) => el.getBoundingClientRect().height),
+          ),
+          count: options.length,
+        };
+      });
+      assert.equal(
+        selectMetrics.withinViewport,
+        true,
+        'Select popup should fit inside viewport',
+      );
+      assert.ok(selectMetrics.count >= 4, 'Sort models should list options');
+      assert.ok(
+        selectMetrics.maxOptionHeight < 44,
+        `Select options should not wrap onto 2 lines (got ${selectMetrics.maxOptionHeight}px)`,
+      );
+      await page.keyboard.press('Escape');
+
+      // Verify searchable MultiFilter checkbox popover for series + Cross-series toggle
+      await page.getByRole('button', { name: 'Filter series' }).click();
+      const filterSearch = page.getByRole('searchbox', {
+        name: 'Filter series keyword filter',
+      });
+      await filterSearch.waitFor();
+      const popoverOk = await page.evaluate(() => {
+        const pop = document.querySelector('.multi-filter-popover');
+        const rect = pop?.getBoundingClientRect();
+        return !!rect && rect.width >= 260 && rect.right <= window.innerWidth;
+      });
+      assert.equal(
+        popoverOk,
+        true,
+        'MultiFilter popover should be wide and within viewport',
+      );
+      await filterSearch.fill('Portfolio');
+      await page
+        .locator('.multi-filter-item', { hasText: 'Portfolio Series' })
+        .click();
+      await page.waitForTimeout(250);
+      await checkLayout(page, 'models-multifilter', width);
+      await page.keyboard.press('Escape');
+      await page
+        .locator('.multi-filter-popover')
+        .waitFor({ state: 'hidden', timeout: 3000 });
+      await page.getByRole('button', { name: 'Remove Series' }).waitFor();
+      await page.getByRole('button', { name: 'Cross-series (2+)' }).click();
+      await page.getByRole('button', { name: 'Clear series' }).click();
+      await page.waitForFunction(
+        () => document.querySelectorAll('.model-card').length === 50,
+      );
+
       await checkLayout(page, 'models', width);
 
       // Test Global Search palette via keyboard shortcut '/'
@@ -216,6 +279,7 @@ try {
       await page.waitForFunction(() =>
         document.documentElement.classList.contains('light'),
       );
+      await page.waitForTimeout(300);
       await checkLayout(page, 'models-light', width);
       await page.getByRole('button', { name: 'Switch to dark theme' }).click();
 
