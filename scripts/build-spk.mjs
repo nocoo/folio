@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { craneIcon, dsmSizes } from './icons.mjs';
+import { dsmSizes, spkIcon } from './icons.mjs';
 import {
   copy,
   entries,
@@ -13,7 +13,7 @@ import {
   tarOptions,
 } from './package-utils.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
-const version = '0.2.1-0001';
+const version = '0.2.2-0001';
 const lifecycle = [
   'preinst',
   'postinst',
@@ -36,16 +36,16 @@ export async function buildSpk(base = root) {
     for (const size of dsmSizes)
       await fs.writeFile(
         path.join(inner, `ui/images/folio_${size}.png`),
-        await craneIcon(size, base),
+        await spkIcon(size, base),
       );
     await normalize(inner);
     await fs.writeFile(
       path.join(outer, 'PACKAGE_ICON.PNG'),
-      await craneIcon(64, base),
+      await spkIcon(64, base),
     );
     await fs.writeFile(
       path.join(outer, 'PACKAGE_ICON_256.PNG'),
-      await craneIcon(256, base),
+      await spkIcon(256, base),
     );
     await copy(path.join(base, 'conf'), path.join(outer, 'conf'));
     for (const name of lifecycle)

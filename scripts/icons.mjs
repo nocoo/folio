@@ -262,6 +262,148 @@ function resizeRgbLanczos(rgb, srcW, srcH, dstW, dstH) {
   }
   return pixels;
 }
+function cleanExteriorHaze(pixels, width, height, threshold = 24) {
+  const visited = new Uint8Array(width * height);
+  const queue = new Int32Array(width * height);
+  let head = 0;
+  let tail = 0;
+  const enqueue = (idx) => {
+    if (visited[idx]) return;
+    if (pixels[idx * 4 + 3] <= threshold) {
+      visited[idx] = 1;
+      queue[tail++] = idx;
+    }
+  };
+  for (let x = 0; x < width; x++) {
+    enqueue(x);
+    enqueue((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y++) {
+    enqueue(y * width);
+    enqueue(y * width + width - 1);
+  }
+  while (head < tail) {
+    const idx = queue[head++];
+    const x = idx % width;
+    const y = (idx - x) / width;
+    const o = idx * 4;
+    pixels[o] = 0;
+    pixels[o + 1] = 0;
+    pixels[o + 2] = 0;
+    pixels[o + 3] = 0;
+    if (x > 0) enqueue(idx - 1);
+    if (x + 1 < width) enqueue(idx + 1);
+    if (y > 0) enqueue(idx - width);
+    if (y + 1 < height) enqueue(idx + width);
+  }
+}
+function resizeRgbaPremulLanczos(pixels, srcW, srcH, dstW, dstH) {
+  const premul = new Float64Array(srcW * srcH * 4);
+  for (let i = 0; i < pixels.length; i += 4) {
+    const rawAlpha = pixels[i + 3] >= 252 ? 255 : pixels[i + 3];
+    const alpha = rawAlpha / 255;
+    premul[i] = pixels[i] * alpha;
+    premul[i + 1] = pixels[i + 1] * alpha;
+    premul[i + 2] = pixels[i + 2] * alpha;
+    premul[i + 3] = rawAlpha;
+  }
+  const xFilters = buildLanczosFilters(srcW, dstW);
+  const yFilters =
+    srcW === srcH && dstW === dstH ? xFilters : buildLanczosFilters(srcH, dstH);
+  const horizontal = new Float64Array(srcH * dstW * 4);
+  for (let y = 0; y < srcH; y++) {
+    for (let x = 0; x < dstW; x++) {
+      const { start, weights } = xFilters[x];
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      for (let k = 0; k < weights.length; k++) {
+        const w = weights[k];
+        const idx = (y * srcW + start + k) * 4;
+        r += premul[idx] * w;
+        g += premul[idx + 1] * w;
+        b += premul[idx + 2] * w;
+        a += premul[idx + 3] * w;
+      }
+      const out = (y * dstW + x) * 4;
+      horizontal[out] = r;
+      horizontal[out + 1] = g;
+      horizontal[out + 2] = b;
+      horizontal[out + 3] = a;
+    }
+  }
+  const out = Buffer.alloc(dstW * dstH * 4);
+  for (let y = 0; y < dstH; y++) {
+    const { start, weights } = yFilters[y];
+    for (let x = 0; x < dstW; x++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      for (let k = 0; k < weights.length; k++) {
+        const w = weights[k];
+        const idx = ((start + k) * dstW + x) * 4;
+        r += horizontal[idx] * w;
+        g += horizontal[idx + 1] * w;
+        b += horizontal[idx + 2] * w;
+        a += horizontal[idx + 3] * w;
+      }
+      const o = (y * dstW + x) * 4;
+      const alpha = Math.max(0, Math.min(255, Math.round(a)));
+      if (alpha === 0) {
+        out[o] = 0;
+        out[o + 1] = 0;
+        out[o + 2] = 0;
+        out[o + 3] = 0;
+      } else {
+        const inv = 255 / alpha;
+        out[o] = Math.max(0, Math.min(255, Math.round(r * inv)));
+        out[o + 1] = Math.max(0, Math.min(255, Math.round(g * inv)));
+        out[o + 2] = Math.max(0, Math.min(255, Math.round(b * inv)));
+        out[o + 3] = alpha;
+      }
+    }
+  }
+  return out;
+}
+export async function spkIcon(size, base = root) {
+  const source = path.join(base, 'assets/logo-spk-aperture.png');
+  const decoded = decodePng(await fs.readFile(source));
+  const { width, height, pixels } = decoded;
+  cleanExteriorHaze(pixels, width, height, 24);
+  let minX = width;
+  let minY = height;
+  let maxX = 0;
+  let maxY = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (pixels[(y * width + x) * 4 + 3] > 24) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  const bw = maxX - minX + 1;
+  const bh = maxY - minY + 1;
+  const side = Math.max(bw, bh);
+  const pad = Math.round(side * 0.04);
+  const square = side + pad * 2;
+  const canvas = Buffer.alloc(square * square * 4);
+  const offsetX = Math.floor((square - bw) / 2);
+  const offsetY = Math.floor((square - bh) / 2);
+  for (let y = 0; y < bh; y++) {
+    const srcOff = ((minY + y) * width + minX) * 4;
+    const dstOff = ((offsetY + y) * square + offsetX) * 4;
+    pixels.copy(canvas, dstOff, srcOff, srcOff + bw * 4);
+  }
+  return encode(
+    size,
+    resizeRgbaPremulLanczos(canvas, square, square, size, size),
+  );
+}
 export async function craneIcon(size, base = root, rounded = false) {
   const source = path.join(base, 'assets/logo-crane-original.png');
   const decoded = decodePng(await fs.readFile(source));
@@ -299,7 +441,7 @@ export async function writeIcons(base = root) {
   for (const size of dsmSizes)
     await fs.writeFile(
       path.join(ui, `folio_${size}.png`),
-      await craneIcon(size, base),
+      await spkIcon(size, base),
     );
   for (const [name, size] of Object.entries(webSizes))
     await fs.writeFile(

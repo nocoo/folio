@@ -7,7 +7,12 @@ import { createHash } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { buildSpk } from '../../scripts/build-spk.mjs';
-import { craneIcon, dsmSizes, webSizes } from '../../scripts/icons.mjs';
+import {
+  craneIcon,
+  dsmSizes,
+  spkIcon,
+  webSizes,
+} from '../../scripts/icons.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const lifecycle = [
   'preinst',
@@ -84,7 +89,9 @@ test('original crane PNG is untouched and web branding uses derived assets', asy
     const data = await fs.readFile(path.join(root, 'public', name));
     const raw = png(data, size);
     expect(
-      data.equals(await craneIcon(size, root, name !== 'apple-touch-icon.png')),
+      raw.equals(
+        png(await craneIcon(size, root, name !== 'apple-touch-icon.png'), size),
+      ),
     ).toBe(true);
     expect(pixel(raw, size, 0, 0)[3]).toBe(
       name === 'apple-touch-icon.png' ? 255 : 0,
@@ -96,14 +103,32 @@ test('original crane PNG is untouched and web branding uses derived assets', asy
       245, 245, 247, 255,
     ]);
   }
+  const aperture = await fs.readFile(
+    path.join(root, 'assets/logo-spk-aperture.png'),
+  );
+  expect(hash(aperture)).toBe(
+    '7b7e4aae4e73a2411c6ab087003c532fafff0f6ad6745f31e70f7fe291b3b0b8',
+  );
+  expect(aperture.readUInt32BE(16)).toBe(1024);
+  expect(aperture.readUInt32BE(20)).toBe(1024);
   for (const size of dsmSizes) {
     const data = await fs.readFile(
       path.join(root, 'ui/images', `folio_${size}.png`),
     );
     const raw = png(data, size);
-    expect(data.equals(await craneIcon(size, root))).toBe(true);
-    expect(pixel(raw, size, 0, 0)).toEqual([245, 245, 247, 255]);
-    expect(pixel(raw, size, size - 1, size - 1)[3]).toBe(255);
+    expect(raw.equals(png(await spkIcon(size, root), size))).toBe(true);
+    expect(pixel(raw, size, 0, 0)[3]).toBe(0);
+    expect(pixel(raw, size, size - 1, 0)[3]).toBe(0);
+    expect(pixel(raw, size, 0, size - 1)[3]).toBe(0);
+    expect(pixel(raw, size, size - 1, size - 1)[3]).toBe(0);
+    expect(
+      pixel(raw, size, Math.floor(size * 0.45), Math.floor(size * 0.28))[3],
+    ).toBeGreaterThan(200);
+    if (size >= 64) {
+      expect(
+        pixel(raw, size, Math.floor(size * 0.55), Math.floor(size * 0.58))[3],
+      ).toBe(0);
+    }
   }
 }, 30000);
 
@@ -131,7 +156,7 @@ test('SPK is a deterministic pure DSM desktop-entry shell', async () => {
     const info = await fs.readFile(path.join(extract, 'INFO'), 'utf8');
     for (const line of [
       'package="folio"',
-      'version="0.2.1-0001"',
+      'version="0.2.2-0001"',
       'displayname="Folio"',
       'description="Folio — Visual Archive desktop launcher"',
       'arch="noarch"',
@@ -158,18 +183,29 @@ test('SPK is a deterministic pure DSM desktop-entry shell', async () => {
     );
     for (const size of [64, 256]) {
       const name = size === 64 ? 'PACKAGE_ICON.PNG' : 'PACKAGE_ICON_256.PNG';
-      const raw = png(await fs.readFile(path.join(extract, name)), size);
-      expect(pixel(raw, size, 0, 0)).toEqual([245, 245, 247, 255]);
+      const data = await fs.readFile(path.join(extract, name));
+      const raw = png(data, size);
+      expect(data.equals(await spkIcon(size, temp))).toBe(true);
+      expect(pixel(raw, size, 0, 0)[3]).toBe(0);
+      expect(pixel(raw, size, size - 1, size - 1)[3]).toBe(0);
+      expect(
+        pixel(raw, size, Math.floor(size * 0.45), Math.floor(size * 0.28))[3],
+      ).toBeGreaterThan(200);
+      expect(
+        pixel(raw, size, Math.floor(size * 0.55), Math.floor(size * 0.58))[3],
+      ).toBe(0);
     }
     const ui = path.join(temp, 'ui-extract');
     await fs.mkdir(ui);
     tar(['-xzf', packageFile, '-C', ui]);
     for (const size of dsmSizes) {
-      const raw = png(
-        await fs.readFile(path.join(ui, 'ui/images', `folio_${size}.png`)),
-        size,
+      const data = await fs.readFile(
+        path.join(ui, 'ui/images', `folio_${size}.png`),
       );
-      expect(pixel(raw, size, 0, 0)).toEqual([245, 245, 247, 255]);
+      const raw = png(data, size);
+      expect(data.equals(await spkIcon(size, temp))).toBe(true);
+      expect(pixel(raw, size, 0, 0)[3]).toBe(0);
+      expect(pixel(raw, size, size - 1, size - 1)[3]).toBe(0);
     }
     expect(JSON.parse(await fs.readFile(path.join(ui, 'ui/config')))).toEqual({
       '.url': {
