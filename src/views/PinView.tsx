@@ -58,7 +58,7 @@ export function PinView({
         badgeId="STUDIO-ARCHIVE"
         brandLogo={
           <img
-            src="/logo-mark.png?v=0.5.0"
+            src="/logo-mark.png?v=0.6.0"
             alt=""
             width={20}
             height={20}

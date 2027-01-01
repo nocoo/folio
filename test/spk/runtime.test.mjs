@@ -83,7 +83,7 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
     );
     expect(manifest).toEqual({
       name: 'folio',
-      version: '0.5.0',
+      version: '0.6.0',
       private: true,
       type: 'module',
       bin: { folio: './bin/folio.mjs' },
@@ -93,8 +93,8 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
       path.join(extract, 'dist/index.html'),
       'utf8',
     );
-    expect(html).toContain('/favicon.png?v=0.5.0');
-    expect(html).toContain('/apple-touch-icon.png?v=0.5.0');
+    expect(html).toContain('/favicon.png?v=0.6.0');
+    expect(html).toContain('/apple-touch-icon.png?v=0.6.0');
     const media = path.join(temp, 'media');
     const data = path.join(temp, 'data');
     await fs.mkdir(media);
@@ -111,7 +111,7 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
     const port = await listening(child);
     const base = `http://127.0.0.1:${port}`;
     const health = await (await fetch(`${base}/api/health`)).json();
-    expect(health.version).toBe('0.5.0');
+    expect(health.version).toBe('0.6.0');
     const login = await (
       await fetch(`${base}/api/auth/unlock`, {
         method: 'POST',
@@ -151,7 +151,7 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
     );
     expect(directHelp.status).toBe(0);
     expect(Array.isArray(JSON.parse(directHelp.stdout).commands)).toBe(true);
-    const image = await fetch(`${base}/logo-mark.png?v=0.5.0`);
+    const image = await fetch(`${base}/logo-mark.png?v=0.6.0`);
     expect(image.headers.get('content-type')).toBe('image/png');
     expect(image.headers.get('cache-control')).toBe('no-cache');
     expect(image.headers.get('etag')).toMatch(/^"[a-f0-9]{64}"$/);
@@ -160,7 +160,7 @@ test('runtime bundle builds Vite and runs standalone in user space', async () =>
     expect(page.headers.get('cache-control')).toBe(
       'no-cache, no-store, must-revalidate',
     );
-    expect((await page.text()).includes('favicon.png?v=0.5.0')).toBe(true);
+    expect((await page.text()).includes('favicon.png?v=0.6.0')).toBe(true);
     child.kill('SIGTERM');
     await new Promise((resolve) => child.once('exit', resolve));
     child = null;
