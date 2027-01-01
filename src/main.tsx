@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -33,6 +34,7 @@ import {
   TooltipProvider,
   toast,
 } from '@nocoo/basalt';
+import type { LinkComponent } from '@nocoo/basalt/providers/link';
 import {
   AppHeader,
   AppHeaderMenuButton,
@@ -72,21 +74,24 @@ import type {
   Video,
 } from './api/types';
 import {
+  type NavMode,
+  type NavigationSnapshot,
   type Route,
   albumColumns,
   albumToLightboxPhotos,
   albumViewModel,
   archiveViewModel,
   authViewModel,
-  createNavigationHistory,
+  createBrowserHistoryAdapter,
+  createHistoryRouter,
   createPageStateCache,
   curationViewModel,
   emptyArchive,
   formatRoute,
   imagesToLightboxPhotos,
   isGlobalSearchShortcut,
-  parseRoute,
   resolveFallbackBackRoute,
+  resolveInternalHref,
   settingsViewModel,
 } from './viewmodels';
 import {
@@ -190,25 +195,16 @@ function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [archiveData, setArchiveData] = useState<SeriesPayload>(emptyArchive);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [route, setRoute] = useState<Route>(() =>
-    parseRoute(window.location.hash),
-  );
   const [pageCache] = useState(() => createPageStateCache(24));
-  const navHistoryRef = useRef<ReturnType<
-    typeof createNavigationHistory
-  > | null>(null);
-  if (!navHistoryRef.current) {
-    navHistoryRef.current = createNavigationHistory(
-      formatRoute(parseRoute(window.location.hash)),
-    );
-  }
-  const pushedHistoryRef = useRef(0);
-  const ignoreHashRef = useRef<string | null>(null);
+  const [router] = useState(() =>
+    createHistoryRouter(createBrowserHistoryAdapter()),
+  );
+  const [nav, setNav] = useState<NavigationSnapshot>(() => router.current());
+  const route = nav.route;
   const pendingScrollRef = useRef<{
-    routeKey: string;
+    entryKey: string;
     scrollTop: number;
   } | null>(null);
-  const [restoredView, setRestoredView] = useState(false);
   const [loadingAlbum, setLoadingAlbum] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -321,110 +317,113 @@ function App() {
     else toast((e as Error).message);
   }, []);
 
-  const navigate = useCallback(
-    (next: Route, mode: 'push' | 'root' | 'replace' = 'push') => {
-      const nextHash = formatRoute(next);
-      const scrollTop = getIslandScrollTop();
-      const history = navHistoryRef.current!;
-      if (mode === 'replace') {
-        history.replace(nextHash, scrollTop);
-        if (window.location.hash !== nextHash) {
-          window.history.replaceState(null, '', nextHash);
-        }
-        setRestoredView(false);
-        setRoute(next);
-        setDrawerOpen(false);
-        return;
-      }
-      if (mode === 'root') {
-        history.root(nextHash, scrollTop);
-        pushedHistoryRef.current = 0;
-        if (window.location.hash !== nextHash) {
-          ignoreHashRef.current = nextHash;
-          window.location.hash = nextHash;
-        }
-        pendingScrollRef.current = { routeKey: nextHash, scrollTop: 0 };
-        setRestoredView(false);
-        setRoute(next);
-        setDrawerOpen(false);
-        return;
-      }
-      const prevHash = history.current().hash;
-      history.push(nextHash, scrollTop);
-      if (nextHash !== prevHash) {
-        pushedHistoryRef.current += 1;
-        if (window.location.hash !== nextHash) {
-          ignoreHashRef.current = nextHash;
-          window.location.hash = nextHash;
+  const applyNavigation = useCallback(
+    (snapshot: NavigationSnapshot) => {
+      if (snapshot.restoreScroll !== null) {
+        if (snapshot.path === nav.path && snapshot.key === nav.key) {
+          scrollIslandTop('smooth');
+        } else {
+          pendingScrollRef.current = {
+            entryKey: snapshot.key,
+            scrollTop: snapshot.restoreScroll,
+          };
         }
       }
-      pendingScrollRef.current = { routeKey: nextHash, scrollTop: 0 };
-      setRestoredView(false);
-      setRoute(next);
+      setNav(snapshot);
       setDrawerOpen(false);
     },
-    [getIslandScrollTop],
+    [nav.path, nav.key, scrollIslandTop],
   );
 
-  const goBack = useCallback(() => {
-    const history = navHistoryRef.current!;
-    if (!history.canGoBack()) return;
-    if (pushedHistoryRef.current > 0) {
-      window.history.back();
-      return;
-    }
-    const popped = history.pop(getIslandScrollTop());
-    if (!popped) return;
-    if (window.location.hash !== popped.hash) {
-      window.history.replaceState(null, '', popped.hash);
-    }
-    pendingScrollRef.current = {
-      routeKey: popped.hash,
-      scrollTop: popped.restoreScroll,
+  const navigate = useCallback(
+    (next: Route, mode: NavMode = 'push') => {
+      const snapshot = router.navigate(next, mode, getIslandScrollTop());
+      applyNavigation(snapshot);
+    },
+    [router, getIslandScrollTop, applyNavigation],
+  );
+
+  const navigatePath = useCallback(
+    (rawPath: string) => {
+      const snapshot = router.navigatePath(rawPath, getIslandScrollTop());
+      if (snapshot) applyNavigation(snapshot);
+    },
+    [router, getIslandScrollTop, applyNavigation],
+  );
+
+  const navigatePathRef = useRef(navigatePath);
+  navigatePathRef.current = navigatePath;
+
+  const HistoryLink = useMemo<LinkComponent>(() => {
+    return function FolioHistoryLink({ href, className, children, ...rest }) {
+      return (
+        <a
+          href={href}
+          className={className}
+          {...rest}
+          onClick={(e) => {
+            if (
+              e.defaultPrevented ||
+              e.button !== 0 ||
+              e.metaKey ||
+              e.ctrlKey ||
+              e.shiftKey ||
+              e.altKey
+            ) {
+              return;
+            }
+            const internal = resolveInternalHref(href, window.location.origin);
+            if (!internal) return;
+            e.preventDefault();
+            navigatePathRef.current(internal);
+          }}
+        >
+          {children}
+        </a>
+      );
     };
-    setRestoredView(true);
-    setRoute(parseRoute(popped.hash));
-    setDrawerOpen(false);
-  }, [getIslandScrollTop]);
+  }, []);
+
+  const goBack = useCallback(() => {
+    router.back(getIslandScrollTop());
+  }, [router, getIslandScrollTop]);
 
   useEffect(() => {
-    const onHash = () => {
-      const nextRoute = parseRoute(window.location.hash);
-      const nextHash = formatRoute(nextRoute);
-      if (ignoreHashRef.current === nextHash) {
-        ignoreHashRef.current = null;
-        return;
-      }
-      ignoreHashRef.current = null;
-      const sync = navHistoryRef.current!.syncExternalHash(
-        nextHash,
+    const onPopState = (event: PopStateEvent) => {
+      const nextPath = `${window.location.pathname}${window.location.search}`;
+      const snapshot = router.handlePopState(
+        nextPath,
+        event.state,
         getIslandScrollTop(),
       );
-      if (sync.action === 'noop') return;
-      if (sync.action === 'back' && pushedHistoryRef.current > 0) {
-        pushedHistoryRef.current -= 1;
-      } else if (sync.action === 'forward') {
-        pushedHistoryRef.current += 1;
-      }
-      if (sync.restoreScroll !== null) {
+      if (snapshot.restoreScroll !== null) {
         pendingScrollRef.current = {
-          routeKey: nextHash,
-          scrollTop: sync.restoreScroll,
+          entryKey: snapshot.key,
+          scrollTop: snapshot.restoreScroll,
         };
       }
-      setRestoredView(sync.restored);
-      setRoute(nextRoute);
+      setNav(snapshot);
       setDrawerOpen(false);
     };
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, [getIslandScrollTop]);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [router, getIslandScrollTop]);
 
-  const currentHash = formatRoute(route);
+  // Canonicalize bare root '/' to '/series/<default>' once series load so breadcrumbs align with history entries.
+  const firstEnabledSeriesId = archiveData.series.find((s) => s.enabled)?.id;
+  useEffect(() => {
+    if (route.page === 'series' && !route.id && firstEnabledSeriesId) {
+      navigate(
+        { page: 'series', id: firstEnabledSeriesId, view: route.view },
+        'replace',
+      );
+    }
+  }, [route, firstEnabledSeriesId, navigate]);
+
   const routeAlbumId = route.page === 'album' ? route.id : '';
   useLayoutEffect(() => {
     const pending = pendingScrollRef.current;
-    if (!pending || pending.routeKey !== currentHash) return;
+    if (!pending || pending.entryKey !== nav.key) return;
     if (routeAlbumId && (loadingAlbum || !album || album.id !== routeAlbumId)) {
       return;
     }
@@ -441,7 +440,7 @@ function App() {
       });
       return () => cancelAnimationFrame(raf);
     }
-  }, [currentHash, routeAlbumId, loadingAlbum, album]);
+  }, [nav.key, nav.path, routeAlbumId, loadingAlbum, album]);
 
   useEffect(() => {
     if (locked !== false) return;
@@ -761,7 +760,7 @@ function App() {
     trail.push({ label: 'Settings' });
   }
 
-  const canGoBack = navHistoryRef.current.canGoBack();
+  const canGoBack = nav.canGoBack;
   const fallbackBack = !canGoBack
     ? resolveFallbackBackRoute(route, {
         album:
@@ -916,7 +915,7 @@ function App() {
   );
 
   return (
-    <>
+    <LinkProvider render={HistoryLink}>
       <div
         ref={shellWrapRef}
         aria-hidden={lightbox ? 'true' : undefined}
@@ -987,7 +986,7 @@ function App() {
             <div ref={islandFrameRef} className="island-frame">
               <ContentIsland
                 className="folio-island"
-                data-restored={restoredView ? 'true' : undefined}
+                data-restored={nav.restored ? 'true' : undefined}
               >
                 {route.page === 'series' ? (
                   <ArchiveView
@@ -1229,7 +1228,7 @@ function App() {
       )}
 
       <Toaster />
-    </>
+    </LinkProvider>
   );
 }
 
@@ -1240,13 +1239,11 @@ createRoot(document.getElementById('root')!).render(
         primary: { light: '358 74% 46%', dark: '358 85% 66%' },
       }}
     >
-      <LinkProvider>
-        <TooltipProvider delayDuration={0}>
-          <CurationProvider controller={curationController}>
-            <App />
-          </CurationProvider>
-        </TooltipProvider>
-      </LinkProvider>
+      <TooltipProvider delayDuration={0}>
+        <CurationProvider controller={curationController}>
+          <App />
+        </CurationProvider>
+      </TooltipProvider>
     </AccentProvider>
   </ThemeProvider>,
 );

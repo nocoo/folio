@@ -20,13 +20,29 @@ const VALID_TYPES = new Set<EntityType>([
   'image',
 ]);
 
-export function parseRoute(hash: string): Route {
-  const cleaned = hash.replace(/^#/, '');
-  const [rawPath, rawQuery = ''] = cleaned.split('?');
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+export function normalizeAppPath(input: string): string {
+  const raw = String(input || '').trim();
+  if (!raw) return '/';
+  const [pathPart, queryPart = ''] = raw.split('?');
+  const cleanedPath = `/${pathPart.replace(/^\/+|\/+$/g, '')}`;
+  return queryPart ? `${cleanedPath}?${queryPart}` : cleanedPath;
+}
+
+export function parseRoute(input: string): Route {
+  const normalized = normalizeAppPath(input);
+  const [rawPath, rawQuery = ''] = normalized.split('?');
   const trimmed = rawPath.replace(/^\/+/, '');
   const params = new URLSearchParams(rawQuery);
   if (!trimmed) return { page: 'series', id: '', view: 'models' };
-  const parts = trimmed.split('/').map((part) => decodeURIComponent(part));
+  const parts = trimmed.split('/').map(safeDecode);
 
   if (parts[0] === 'series' && parts[1]) {
     const view: SeriesViewMode =
@@ -70,34 +86,49 @@ export function parseRoute(hash: string): Route {
 export function formatRoute(route: Route): string {
   switch (route.page) {
     case 'series': {
-      if (!route.id) return '#/';
-      const base = `#/series/${encodeURIComponent(route.id)}`;
+      if (!route.id) return '/';
+      const base = `/series/${encodeURIComponent(route.id)}`;
       return route.view === 'albums' ? `${base}?view=albums` : base;
     }
     case 'models':
-      return '#/models';
+      return '/models';
     case 'model': {
-      const base = `#/models/${encodeURIComponent(route.id)}`;
+      const base = `/models/${encodeURIComponent(route.id)}`;
       return route.series
         ? `${base}?series=${encodeURIComponent(route.series)}`
         : base;
     }
     case 'album': {
-      const base = `#/albums/${encodeURIComponent(route.id)}`;
+      const base = `/albums/${encodeURIComponent(route.id)}`;
       return route.photo !== undefined ? `${base}?photo=${route.photo}` : base;
     }
     case 'likes':
-      return '#/likes';
+      return '/likes';
     case 'marks':
-      return '#/marks';
+      return '/marks';
     case 'search': {
       const params = new URLSearchParams();
       if (route.q) params.set('q', route.q);
       if (route.type) params.set('type', route.type);
       const qs = params.toString();
-      return qs ? `#/search?${qs}` : '#/search';
+      return qs ? `/search?${qs}` : '/search';
     }
     case 'settings':
-      return '#/settings';
+      return '/settings';
+  }
+}
+
+export function resolveInternalHref(
+  href: string,
+  origin: string,
+): string | null {
+  if (!href) return null;
+  try {
+    const parsed = new URL(href, origin);
+    if (parsed.origin !== origin) return null;
+    if (parsed.pathname.startsWith('/api/')) return null;
+    return normalizeAppPath(`${parsed.pathname}${parsed.search}`);
+  } catch {
+    return null;
   }
 }

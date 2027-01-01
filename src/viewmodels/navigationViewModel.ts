@@ -1,21 +1,42 @@
-import type { Route } from './routerViewModel';
+import {
+  type Route,
+  formatRoute,
+  normalizeAppPath,
+  parseRoute,
+} from './routerViewModel';
 
-export type NavEntry = {
-  hash: string;
-  scrollTop: number;
+export type HistoryEntryState = {
+  __folio: 1;
+  idx: number;
+  key: string;
+  depth: number;
 };
 
-export type NavTransition = {
-  hash: string;
-  restoreScroll: number;
-  restored: boolean;
+export type NavMode = 'push' | 'root' | 'replace';
+
+export type NavRecord = HistoryEntryState & {
+  path: string;
 };
 
-export type ExternalHashSync = {
-  action: 'noop' | 'back' | 'forward' | 'push';
+export type NavigationSnapshot = {
+  route: Route;
+  path: string;
+  key: string;
+  idx: number;
+  depth: number;
+  canGoBack: boolean;
   restoreScroll: number | null;
   restored: boolean;
 };
+
+export interface HistoryAdapter {
+  getPath(): string;
+  getState(): unknown;
+  pushState(state: HistoryEntryState, path: string): void;
+  replaceState(state: HistoryEntryState, path: string): void;
+  go(delta: number): void;
+  setManualScrollRestoration?(): void;
+}
 
 export interface PageStateCache {
   get<T>(key: string): T | undefined;
@@ -56,121 +77,217 @@ export function createPageStateCache(maxEntries = 24): PageStateCache {
   };
 }
 
-export function createNavigationHistory(initialHash: string, maxEntries = 30) {
-  let stack: NavEntry[] = [{ hash: initialHash, scrollTop: 0 }];
-  let cursor = 0;
-  const scrollByHash = new Map<string, number>();
+export function isFolioHistoryState(
+  value: unknown,
+): value is HistoryEntryState {
+  if (!value || typeof value !== 'object') return false;
+  const rec = value as Record<string, unknown>;
+  return (
+    rec.__folio === 1 &&
+    typeof rec.idx === 'number' &&
+    Number.isInteger(rec.idx) &&
+    rec.idx >= 0 &&
+    typeof rec.key === 'string' &&
+    rec.key.length > 0 &&
+    typeof rec.depth === 'number' &&
+    Number.isInteger(rec.depth) &&
+    rec.depth >= 0
+  );
+}
 
-  function rememberScroll(hash: string, scrollTop: number) {
-    const safe = Math.max(0, Math.round(scrollTop));
-    if (scrollByHash.has(hash)) scrollByHash.delete(hash);
-    scrollByHash.set(hash, safe);
-    while (scrollByHash.size > maxEntries * 2) {
-      const oldest = scrollByHash.keys().next().value;
+export function createHistoryRouter(
+  adapter: HistoryAdapter,
+  { maxScrollEntries = 60 }: { maxScrollEntries?: number } = {},
+) {
+  adapter.setManualScrollRestoration?.();
+
+  let seq = 0;
+  const nextKey = () => `f-${++seq}`;
+  const scrollByKey = new Map<string, number>();
+  const scrollByPath = new Map<string, number>();
+  const timeline = new Map<number, NavRecord>();
+
+  function setBounded(map: Map<string, number>, key: string, value: number) {
+    const safe = Math.max(0, Math.round(value));
+    if (map.has(key)) map.delete(key);
+    map.set(key, safe);
+    while (map.size > maxScrollEntries) {
+      const oldest = map.keys().next().value;
       if (oldest === undefined) break;
-      scrollByHash.delete(oldest);
+      map.delete(oldest);
     }
     return safe;
   }
 
+  function rememberScroll(record: NavRecord, scrollTop: number) {
+    setBounded(scrollByKey, record.key, scrollTop);
+    setBounded(scrollByPath, record.path, scrollTop);
+  }
+
+  function pruneTimelineAfter(idx: number) {
+    for (const key of timeline.keys()) {
+      if (key > idx) timeline.delete(key);
+    }
+  }
+
+  function makeState(
+    idx: number,
+    key: string,
+    depth: number,
+  ): HistoryEntryState {
+    return { __folio: 1, idx, key, depth };
+  }
+
+  function toSnapshot(
+    record: NavRecord,
+    restoreScroll: number | null,
+    restored: boolean,
+  ): NavigationSnapshot {
+    return {
+      route: parseRoute(record.path),
+      path: record.path,
+      key: record.key,
+      idx: record.idx,
+      depth: record.depth,
+      canGoBack: record.depth > 0,
+      restoreScroll,
+      restored,
+    };
+  }
+
+  const bootRawPath = normalizeAppPath(adapter.getPath());
+  const bootRoute = parseRoute(bootRawPath);
+  const bootCanonicalPath = formatRoute(bootRoute);
+  const existing = adapter.getState();
+
+  let current: NavRecord;
+  if (isFolioHistoryState(existing)) {
+    current = { ...existing, path: bootCanonicalPath };
+    if (bootCanonicalPath !== bootRawPath) {
+      adapter.replaceState(
+        makeState(current.idx, current.key, current.depth),
+        bootCanonicalPath,
+      );
+    }
+  } else {
+    const state = makeState(0, nextKey(), 0);
+    current = { ...state, path: bootCanonicalPath };
+    adapter.replaceState(state, bootCanonicalPath);
+  }
+  timeline.set(current.idx, current);
+
   return {
-    current(): NavEntry {
-      return stack[cursor];
+    current(): NavigationSnapshot {
+      return toSnapshot(current, null, false);
     },
     canGoBack(): boolean {
-      return cursor > 0;
+      return current.depth > 0;
     },
-    previousHash(): string | null {
-      return cursor > 0 ? stack[cursor - 1].hash : null;
-    },
-    depth(): number {
-      return cursor;
-    },
-    push(nextHash: string, currentScrollTop: number): NavTransition {
-      const saved = rememberScroll(stack[cursor].hash, currentScrollTop);
-      stack[cursor] = { ...stack[cursor], scrollTop: saved };
-      if (nextHash === stack[cursor].hash) {
-        return { hash: nextHash, restoreScroll: 0, restored: false };
-      }
-      stack = stack.slice(0, cursor + 1);
-      stack.push({ hash: nextHash, scrollTop: 0 });
-      if (stack.length > maxEntries) {
-        stack = stack.slice(stack.length - maxEntries);
-      }
-      cursor = stack.length - 1;
-      return { hash: nextHash, restoreScroll: 0, restored: false };
-    },
-    root(nextHash: string, currentScrollTop: number): NavTransition {
-      rememberScroll(stack[cursor].hash, currentScrollTop);
-      stack = [{ hash: nextHash, scrollTop: 0 }];
-      cursor = 0;
-      return { hash: nextHash, restoreScroll: 0, restored: false };
-    },
-    replace(nextHash: string, currentScrollTop: number): NavTransition {
-      const saved = rememberScroll(nextHash, currentScrollTop);
-      stack[cursor] = { hash: nextHash, scrollTop: saved };
-      return { hash: nextHash, restoreScroll: saved, restored: false };
-    },
-    pop(currentScrollTop: number): NavTransition | null {
-      if (cursor <= 0) return null;
-      const saved = rememberScroll(stack[cursor].hash, currentScrollTop);
-      stack[cursor] = { ...stack[cursor], scrollTop: saved };
-      cursor -= 1;
-      const target = stack[cursor];
-      return {
-        hash: target.hash,
-        restoreScroll: target.scrollTop,
-        restored: true,
-      };
-    },
-    syncExternalHash(
-      nextHash: string,
+    navigate(
+      next: Route,
+      mode: NavMode,
       currentScrollTop: number,
-    ): ExternalHashSync {
-      if (nextHash === stack[cursor].hash) {
-        return { action: 'noop', restoreScroll: null, restored: false };
+    ): NavigationSnapshot {
+      const nextPath = formatRoute(next);
+      if (mode === 'replace') {
+        const state = makeState(current.idx, current.key, current.depth);
+        current = { ...state, path: nextPath };
+        timeline.set(current.idx, current);
+        adapter.replaceState(state, nextPath);
+        rememberScroll(current, currentScrollTop);
+        return toSnapshot(current, null, false);
       }
-      const saved = rememberScroll(stack[cursor].hash, currentScrollTop);
-      stack[cursor] = { ...stack[cursor], scrollTop: saved };
 
-      if (cursor > 0 && stack[cursor - 1].hash === nextHash) {
-        cursor -= 1;
-        return {
-          action: 'back',
-          restoreScroll: stack[cursor].scrollTop,
-          restored: true,
-        };
+      rememberScroll(current, currentScrollTop);
+      if (nextPath === current.path) {
+        return toSnapshot(current, 0, false);
       }
-      if (cursor + 1 < stack.length && stack[cursor + 1].hash === nextHash) {
-        cursor += 1;
-        return {
-          action: 'forward',
-          restoreScroll: stack[cursor].scrollTop,
-          restored: true,
-        };
+
+      const nextIdx = current.idx + 1;
+      const nextDepth = mode === 'root' ? 0 : current.depth + 1;
+      const nextState = makeState(nextIdx, nextKey(), nextDepth);
+      pruneTimelineAfter(current.idx);
+      current = { ...nextState, path: nextPath };
+      timeline.set(current.idx, current);
+      adapter.pushState(nextState, nextPath);
+      return toSnapshot(current, 0, false);
+    },
+    /**
+     * Navigate to an in-app path (e.g. breadcrumb link). If the path matches an
+     * ancestor in the active drill-down flow, jumps back via history.go(delta)
+     * so browser history stays clean and the ancestor's exact scroll restores.
+     */
+    navigatePath(
+      rawPath: string,
+      currentScrollTop: number,
+    ): NavigationSnapshot | null {
+      const nextRoute = parseRoute(rawPath);
+      const nextPath = formatRoute(nextRoute);
+      if (nextPath === current.path) {
+        return toSnapshot(current, 0, false);
       }
-      for (let i = cursor - 2; i >= 0; i -= 1) {
-        if (stack[i].hash === nextHash) {
-          cursor = i;
-          return {
-            action: 'back',
-            restoreScroll: stack[i].scrollTop,
-            restored: true,
-          };
+      for (let step = 1; step <= current.depth; step += 1) {
+        const ancestor = timeline.get(current.idx - step);
+        if (ancestor && ancestor.path === nextPath) {
+          rememberScroll(current, currentScrollTop);
+          adapter.go(-step);
+          return null;
         }
       }
-      const priorScroll = scrollByHash.get(nextHash) ?? 0;
-      stack = stack.slice(0, cursor + 1);
-      stack.push({ hash: nextHash, scrollTop: priorScroll });
-      if (stack.length > maxEntries) {
-        stack = stack.slice(stack.length - maxEntries);
+      return this.navigate(nextRoute, 'push', currentScrollTop);
+    },
+    back(currentScrollTop: number): boolean {
+      if (current.depth <= 0) return false;
+      rememberScroll(current, currentScrollTop);
+      adapter.go(-1);
+      return true;
+    },
+    handlePopState(
+      rawPath: string,
+      rawState: unknown,
+      leavingScrollTop: number,
+    ): NavigationSnapshot {
+      rememberScroll(current, leavingScrollTop);
+      const canonical = formatRoute(parseRoute(rawPath));
+
+      if (isFolioHistoryState(rawState)) {
+        const hasKeyScroll = scrollByKey.has(rawState.key);
+        const hasPathScroll = scrollByPath.has(canonical);
+        const restoreScroll =
+          scrollByKey.get(rawState.key) ?? scrollByPath.get(canonical) ?? 0;
+        current = { ...rawState, path: canonical };
+        timeline.set(current.idx, current);
+        return toSnapshot(
+          current,
+          restoreScroll,
+          hasKeyScroll || hasPathScroll,
+        );
       }
-      cursor = stack.length - 1;
-      return {
-        action: 'push',
-        restoreScroll: priorScroll,
-        restored: scrollByHash.has(nextHash),
-      };
+
+      const fallbackState = makeState(current.idx + 1, nextKey(), 0);
+      const hasPathScroll = scrollByPath.has(canonical);
+      const restoreScroll = scrollByPath.get(canonical) ?? 0;
+      current = { ...fallbackState, path: canonical };
+      timeline.set(current.idx, current);
+      adapter.replaceState(fallbackState, canonical);
+      return toSnapshot(current, restoreScroll, hasPathScroll);
+    },
+  };
+}
+
+export function createBrowserHistoryAdapter(
+  win: Pick<Window, 'location' | 'history'> = window,
+): HistoryAdapter {
+  return {
+    getPath: () => `${win.location.pathname}${win.location.search}`,
+    getState: () => win.history.state,
+    pushState: (state, path) => win.history.pushState(state, '', path),
+    replaceState: (state, path) => win.history.replaceState(state, '', path),
+    go: (delta) => win.history.go(delta),
+    setManualScrollRestoration() {
+      if ('scrollRestoration' in win.history) {
+        win.history.scrollRestoration = 'manual';
+      }
     },
   };
 }

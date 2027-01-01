@@ -33,8 +33,9 @@ import {
   clearVisibleValues,
   computeMasonryAspect,
   computeMasonryPositions,
+  createBrowserHistoryAdapter,
+  createHistoryRouter,
   createImageLoadQueue,
-  createNavigationHistory,
   createPageStateCache,
   curationKey,
   curationViewModel,
@@ -49,11 +50,14 @@ import {
   formatRoute,
   imagesToLightboxPhotos,
   isEditableTarget,
+  isFolioHistoryState,
   isGlobalSearchShortcut,
   issueRange,
   lightboxState,
   lightboxViewModel,
+  normalizeAppPath,
   resolveFallbackBackRoute,
+  resolveInternalHref,
   selectVisibleValues,
   toggleMultiValue,
   modelDetailViewModel,
@@ -159,70 +163,94 @@ test('client builds query strings, calls typed SQLite routes and surfaces ApiErr
   await expect(genericErr.auth()).rejects.toThrow('Request failed');
 });
 
-test('router parses and formats all routes including series view mode, model series scope and search', () => {
+test('router parses and formats clean History API paths without hash', () => {
+  expect(normalizeAppPath('')).toBe('/');
+  expect(normalizeAppPath('/models/')).toBe('/models');
+  expect(normalizeAppPath('series/studio/?view=albums')).toBe(
+    '/series/studio?view=albums',
+  );
+  expect(
+    resolveInternalHref('/models/m1?series=studio', 'https://folio.test'),
+  ).toBe('/models/m1?series=studio');
+  expect(
+    resolveInternalHref('https://folio.test/albums/a1', 'https://folio.test'),
+  ).toBe('/albums/a1');
+  expect(
+    resolveInternalHref('https://other.test/models', 'https://folio.test'),
+  ).toBeNull();
+  expect(resolveInternalHref('/api/models', 'https://folio.test')).toBeNull();
+  expect(resolveInternalHref('', 'https://folio.test')).toBeNull();
+  expect(resolveInternalHref('http://[::1', 'https://folio.test')).toBeNull();
+  expect(parseRoute('/series/%E0%A4%A')).toEqual({
+    page: 'series',
+    id: '%E0%A4%A',
+    view: 'models',
+  });
+
   expect(parseRoute('')).toEqual({ page: 'series', id: '', view: 'models' });
-  expect(parseRoute('#/series/studio')).toEqual({
+  expect(parseRoute('/')).toEqual({ page: 'series', id: '', view: 'models' });
+  expect(parseRoute('/series/studio')).toEqual({
     page: 'series',
     id: 'studio',
     view: 'models',
   });
-  expect(parseRoute('#/series/studio?view=albums')).toEqual({
+  expect(parseRoute('/series/studio?view=albums')).toEqual({
     page: 'series',
     id: 'studio',
     view: 'albums',
   });
-  expect(parseRoute('#/models')).toEqual({ page: 'models' });
-  expect(parseRoute('#/models/abc123?series=studio')).toEqual({
+  expect(parseRoute('/models')).toEqual({ page: 'models' });
+  expect(parseRoute('/models/abc123?series=studio')).toEqual({
     page: 'model',
     id: 'abc123',
     series: 'studio',
   });
-  expect(parseRoute('#/albums/alb1?photo=4')).toEqual({
+  expect(parseRoute('/albums/alb1?photo=4')).toEqual({
     page: 'album',
     id: 'alb1',
     photo: 4,
   });
-  expect(parseRoute('#/likes')).toEqual({ page: 'likes' });
-  expect(parseRoute('#/marks')).toEqual({ page: 'marks' });
-  expect(parseRoute('#/search?q=Clara&type=album')).toEqual({
+  expect(parseRoute('/likes')).toEqual({ page: 'likes' });
+  expect(parseRoute('/marks')).toEqual({ page: 'marks' });
+  expect(parseRoute('/search?q=Clara&type=album')).toEqual({
     page: 'search',
     q: 'Clara',
     type: 'album',
   });
-  expect(parseRoute('#/search?q=Clara&type=bogus')).toEqual({
+  expect(parseRoute('/search?q=Clara&type=bogus')).toEqual({
     page: 'search',
     q: 'Clara',
   });
-  expect(parseRoute('#/settings')).toEqual({ page: 'settings' });
-  expect(parseRoute('#/unknown/path')).toEqual({
+  expect(parseRoute('/settings')).toEqual({ page: 'settings' });
+  expect(parseRoute('/unknown/path')).toEqual({
     page: 'series',
     id: '',
     view: 'models',
   });
 
-  expect(formatRoute({ page: 'series', id: '', view: 'models' })).toBe('#/');
+  expect(formatRoute({ page: 'series', id: '', view: 'models' })).toBe('/');
   expect(formatRoute({ page: 'series', id: 'studio', view: 'models' })).toBe(
-    '#/series/studio',
+    '/series/studio',
   );
   expect(formatRoute({ page: 'series', id: 'studio', view: 'albums' })).toBe(
-    '#/series/studio?view=albums',
+    '/series/studio?view=albums',
   );
-  expect(formatRoute({ page: 'models' })).toBe('#/models');
-  expect(formatRoute({ page: 'model', id: 'm1' })).toBe('#/models/m1');
+  expect(formatRoute({ page: 'models' })).toBe('/models');
+  expect(formatRoute({ page: 'model', id: 'm1' })).toBe('/models/m1');
   expect(formatRoute({ page: 'model', id: 'm1', series: 'studio' })).toBe(
-    '#/models/m1?series=studio',
+    '/models/m1?series=studio',
   );
-  expect(formatRoute({ page: 'album', id: 'a1' })).toBe('#/albums/a1');
+  expect(formatRoute({ page: 'album', id: 'a1' })).toBe('/albums/a1');
   expect(formatRoute({ page: 'album', id: 'a1', photo: 3 })).toBe(
-    '#/albums/a1?photo=3',
+    '/albums/a1?photo=3',
   );
-  expect(formatRoute({ page: 'likes' })).toBe('#/likes');
-  expect(formatRoute({ page: 'marks' })).toBe('#/marks');
-  expect(formatRoute({ page: 'search', q: '' })).toBe('#/search');
+  expect(formatRoute({ page: 'likes' })).toBe('/likes');
+  expect(formatRoute({ page: 'marks' })).toBe('/marks');
+  expect(formatRoute({ page: 'search', q: '' })).toBe('/search');
   expect(formatRoute({ page: 'search', q: 'Clara', type: 'image' })).toBe(
-    '#/search?q=Clara&type=image',
+    '/search?q=Clara&type=image',
   );
-  expect(formatRoute({ page: 'settings' })).toBe('#/settings');
+  expect(formatRoute({ page: 'settings' })).toBe('/settings');
 });
 
 test('pagination defaults to 50 per page and resets on key change', () => {
@@ -987,7 +1015,7 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
     }),
   ).toBe('Series (2)');
 
-  // Navigation history, scroll restoration and bounded PageStateCache
+  // History API router, typed state, scroll restoration and bounded PageStateCache
   const cache = createPageStateCache(2);
   cache.set('a', { n: 1 });
   cache.set('b', { n: 2 });
@@ -1001,67 +1029,189 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
   cache.clear();
   expect(cache.size()).toBe(0);
 
-  const nav = createNavigationHistory('#models', 4);
-  expect(nav.canGoBack()).toBe(false);
-  expect(nav.previousHash()).toBeNull();
-  expect(nav.pop(100)).toBeNull();
-  expect(nav.push('#models', 50)).toEqual({
-    hash: '#models',
+  expect(isFolioHistoryState(null)).toBe(false);
+  expect(isFolioHistoryState({ __folio: 1, idx: -1, key: 'k', depth: 0 })).toBe(
+    false,
+  );
+  expect(isFolioHistoryState({ __folio: 1, idx: 0, key: 'k', depth: 0 })).toBe(
+    true,
+  );
+
+  // Simulated browser History API stack
+  const entries: { path: string; state: unknown }[] = [
+    { path: '/models/', state: null },
+  ];
+  let cursor = 0;
+  let manualScroll = false;
+  const goLog: number[] = [];
+  const adapter = {
+    getPath: () => entries[cursor].path,
+    getState: () => entries[cursor].state,
+    pushState(state: unknown, nextPath: string) {
+      entries.splice(cursor + 1);
+      entries.push({ path: nextPath, state });
+      cursor = entries.length - 1;
+    },
+    replaceState(state: unknown, nextPath: string) {
+      entries[cursor] = { path: nextPath, state };
+    },
+    go(delta: number) {
+      goLog.push(delta);
+      cursor = Math.max(0, Math.min(entries.length - 1, cursor + delta));
+    },
+    setManualScrollRestoration() {
+      manualScroll = true;
+    },
+  };
+
+  const router = createHistoryRouter(adapter, { maxScrollEntries: 4 });
+  expect(manualScroll).toBe(true);
+  expect(router.current().path).toBe('/models');
+  expect(router.canGoBack()).toBe(false);
+  expect(router.back(100)).toBe(false);
+
+  // Re-clicking same path scrolls to top without pushing duplicate history
+  expect(router.navigate({ page: 'models' }, 'root', 120)).toMatchObject({
+    path: '/models',
     restoreScroll: 0,
-    restored: false,
+    canGoBack: false,
   });
-  nav.push('#model/m1', 640);
-  expect(nav.canGoBack()).toBe(true);
-  expect(nav.depth()).toBe(1);
-  expect(nav.previousHash()).toBe('#models');
-  nav.replace('#model/m1?series=studio', 120);
-  nav.push('#album/a1', 320);
-  expect(nav.depth()).toBe(2);
-  expect(nav.pop(80)).toEqual({
-    hash: '#model/m1?series=studio',
-    restoreScroll: 320,
-    restored: true,
+
+  // Drill down: /models -> /models/m1 -> replace series scope -> /albums/a1
+  const toModel = router.navigate({ page: 'model', id: 'm1' }, 'push', 640);
+  expect(toModel).toMatchObject({
+    path: '/models/m1',
+    depth: 1,
+    canGoBack: true,
+    restoreScroll: 0,
   });
-  expect(nav.syncExternalHash('#model/m1?series=studio', 320)).toEqual({
-    action: 'noop',
-    restoreScroll: null,
-    restored: false,
+  router.navigate({ page: 'model', id: 'm1', series: 'studio' }, 'replace', 90);
+  expect(entries[cursor].path).toBe('/models/m1?series=studio');
+  const toAlbum = router.navigate({ page: 'album', id: 'a1' }, 'push', 320);
+  expect(toAlbum).toMatchObject({
+    path: '/albums/a1',
+    depth: 2,
+    canGoBack: true,
   });
-  expect(nav.syncExternalHash('#album/a1', 320)).toEqual({
-    action: 'forward',
-    restoreScroll: 80,
-    restored: true,
-  });
-  // Breadcrumb jump directly to earlier ancestor restores its saved scroll
-  expect(nav.syncExternalHash('#models', 95)).toEqual({
-    action: 'back',
+
+  // Breadcrumb jump directly to ancestor /models uses history.go(-2)
+  expect(router.navigatePath('/models', 150)).toBeNull();
+  expect(goLog[goLog.length - 1]).toBe(-2);
+  const popToModels = router.handlePopState(
+    entries[cursor].path,
+    entries[cursor].state,
+    150,
+  );
+  expect(popToModels).toMatchObject({
+    path: '/models',
+    depth: 0,
+    canGoBack: false,
     restoreScroll: 640,
     restored: true,
   });
-  expect(nav.syncExternalHash('#model/m1?series=studio', 640)).toEqual({
-    action: 'forward',
+
+  // Browser Forward back to /models/m1?series=studio restores its scroll
+  adapter.go(1);
+  expect(
+    router.handlePopState(entries[cursor].path, entries[cursor].state, 640),
+  ).toMatchObject({
+    path: '/models/m1?series=studio',
+    depth: 1,
+    canGoBack: true,
     restoreScroll: 320,
     restored: true,
   });
-  expect(nav.syncExternalHash('#models', 320)).toEqual({
-    action: 'back',
+
+  // Back button pops via history.go(-1)
+  expect(router.back(210)).toBe(true);
+  expect(goLog[goLog.length - 1]).toBe(-1);
+  expect(
+    router.handlePopState(entries[cursor].path, entries[cursor].state, 210),
+  ).toMatchObject({
+    path: '/models',
     restoreScroll: 640,
     restored: true,
   });
-  // External push to unseen hash & maxEntries clamping
-  expect(nav.syncExternalHash('#likes', 100)).toMatchObject({
-    action: 'push',
+
+  // Non-ancestor navigatePath pushes cleanly; same-path returns top; sidebar root sets depth 0
+  expect(router.navigatePath('/models', 40)).toMatchObject({
+    path: '/models',
     restoreScroll: 0,
-    restored: false,
   });
-  nav.push('#s1', 10);
-  nav.push('#s2', 20);
-  nav.push('#s3', 30);
-  nav.push('#s4', 40);
-  expect(nav.depth()).toBeLessThanOrEqual(3);
-  nav.root('#series/studio/models', 40);
-  expect(nav.canGoBack()).toBe(false);
-  expect(nav.current().hash).toBe('#series/studio/models');
+  expect(router.navigatePath('/likes', 40)).toMatchObject({
+    path: '/likes',
+    depth: 1,
+    canGoBack: true,
+  });
+  expect(
+    router.navigate(
+      { page: 'series', id: 'studio', view: 'models' },
+      'root',
+      20,
+    ),
+  ).toMatchObject({
+    path: '/series/studio',
+    depth: 0,
+    canGoBack: false,
+  });
+
+  // Foreign/untagged popstate falls back cleanly to latest saved path scroll (40) and stamps state
+  expect(router.handlePopState('/models', null, 15)).toMatchObject({
+    path: '/models',
+    depth: 0,
+    restoreScroll: 40,
+    restored: true,
+  });
+
+  // Browser adapter wires History API methods and manual scrollRestoration
+  const histOps: string[] = [];
+  const fakeHistory = {
+    state: null as unknown,
+    scrollRestoration: 'auto' as ScrollRestoration,
+    pushState(s: unknown, _t: string, url?: string | URL | null) {
+      this.state = s;
+      histOps.push(`push:${String(url)}`);
+    },
+    replaceState(s: unknown, _t: string, url?: string | URL | null) {
+      this.state = s;
+      histOps.push(`replace:${String(url)}`);
+    },
+    go(delta?: number) {
+      histOps.push(`go:${delta}`);
+    },
+  };
+  const browserAdapter = createBrowserHistoryAdapter({
+    location: { pathname: '/models', search: '' } as Location,
+    history: fakeHistory as unknown as History,
+  });
+  browserAdapter.setManualScrollRestoration?.();
+  expect(fakeHistory.scrollRestoration).toBe('manual');
+  expect(browserAdapter.getPath()).toBe('/models');
+  expect(browserAdapter.getState()).toBeNull();
+  browserAdapter.pushState(
+    { __folio: 1, idx: 1, key: 'k1', depth: 1 },
+    '/likes',
+  );
+  browserAdapter.replaceState(
+    { __folio: 1, idx: 1, key: 'k1', depth: 1 },
+    '/marks',
+  );
+  browserAdapter.go(-1);
+  expect(histOps).toEqual(['push:/likes', 'replace:/marks', 'go:-1']);
+
+  // Boot adopting existing Folio history state
+  const adopted = createHistoryRouter({
+    ...adapter,
+    getPath: () => '/models/m1/',
+    getState: () => ({ __folio: 1, idx: 3, key: 'k-existing', depth: 1 }),
+  });
+  expect(adopted.current()).toMatchObject({
+    path: '/models/m1',
+    idx: 3,
+    key: 'k-existing',
+    depth: 1,
+    canGoBack: true,
+  });
 
   // Deep-link fallback back routes
   expect(

@@ -241,8 +241,15 @@ try {
         () => document.querySelectorAll('.model-card').length === 50,
       );
 
-      // Verify scroll + zero-refresh state restoration via Title-left Back button
+      // Verify History API clean URLs (no hash) + scroll & zero-refresh state restoration
+      const modelsLoc = await page.evaluate(() => ({
+        pathname: window.location.pathname,
+        hash: window.location.hash,
+      }));
+      assert.equal(modelsLoc.pathname, '/models');
+      assert.equal(modelsLoc.hash, '');
       await page.evaluate(() => {
+        window.__folioSpaMarker = 'alive';
         const island = document.querySelector('.folio-island');
         if (island) island.scrollTop = 640;
       });
@@ -261,11 +268,18 @@ try {
       };
       await page.locator('.model-card').nth(10).locator('.card-media').click();
       await page.getByRole('button', { name: 'Back', exact: true }).waitFor();
+      const modelLoc = await page.evaluate(() => ({
+        pathname: window.location.pathname,
+        hash: window.location.hash,
+      }));
+      assert.match(modelLoc.pathname, /^\/models\/[^/]+$/);
+      assert.equal(modelLoc.hash, '');
+
+      // 1) Title-left Back button -> pops History API, zero refetch, exact scroll
       page.on('request', trackModelsReq);
       await page.getByRole('button', { name: 'Back', exact: true }).click();
       await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
       await page.waitForTimeout(150);
-      page.off('request', trackModelsReq);
       const restoredScroll = await page.evaluate(
         () => document.querySelector('.folio-island')?.scrollTop ?? 0,
       );
@@ -277,6 +291,39 @@ try {
       assert.ok(
         Math.abs(restoredScroll - beforeScroll) <= 2,
         `Expected scrollTop ~${beforeScroll}, got ${restoredScroll}`,
+      );
+
+      // 2) Browser Forward -> Breadcrumb click -> zero reload (SPA marker intact), zero refetch, exact scroll
+      await page.goForward();
+      await page.getByRole('button', { name: 'Back', exact: true }).waitFor();
+      await page
+        .getByRole('navigation', { name: 'Archive navigation' })
+        .getByRole('link', { name: 'Models' })
+        .click();
+      await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
+      await page.waitForTimeout(150);
+      page.off('request', trackModelsReq);
+      const afterBreadcrumb = await page.evaluate(() => ({
+        marker: window.__folioSpaMarker,
+        pathname: window.location.pathname,
+        hash: window.location.hash,
+        scrollTop: document.querySelector('.folio-island')?.scrollTop ?? 0,
+      }));
+      assert.equal(
+        afterBreadcrumb.marker,
+        'alive',
+        'Breadcrumb must navigate via History API without reloading',
+      );
+      assert.equal(afterBreadcrumb.pathname, '/models');
+      assert.equal(afterBreadcrumb.hash, '');
+      assert.equal(
+        modelsRequestsAfterBack,
+        0,
+        'Breadcrumb return must not refetch /api/models',
+      );
+      assert.ok(
+        Math.abs(afterBreadcrumb.scrollTop - beforeScroll) <= 2,
+        `Expected breadcrumb scrollTop ~${beforeScroll}, got ${afterBreadcrumb.scrollTop}`,
       );
       await page.evaluate(() => {
         const island = document.querySelector('.folio-island');
@@ -610,7 +657,7 @@ try {
       .waitFor({ state: 'hidden' });
 
     // R3-09: Active SearchView updates live in place when index refreshes with new file
-    await coldPage.goto(`${coldUrl}/#/search?q=Cold%20Clara&type=image`);
+    await coldPage.goto(`${coldUrl}/search?q=Cold%20Clara&type=image`);
     await coldPage.getByRole('heading', { name: 'Search', level: 1 }).waitFor();
     await coldPage.waitForFunction(
       () => document.querySelectorAll('.curated-photo-card').length === 3,
