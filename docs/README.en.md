@@ -26,7 +26,7 @@ Folio ships as a pure DSM 7 desktop-entry shell plus a standalone user-space run
 bun run build:runtime
 ```
 
-Extract `dist-spk/folio-runtime-0.4.4.tar.gz` and start directly with Node.js v26 (no `node_modules` or native addons required):
+Extract `dist-spk/folio-runtime-0.5.0.tar.gz` and start directly with Node.js v26 (no `node_modules` or native addons required):
 
 ```sh
 PORT=8868 HOST=0.0.0.0 MEDIA_ROOT=/volume1/archive DATA_DIR=/absolute/user/data node server/index.mjs
