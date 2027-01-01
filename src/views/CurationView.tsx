@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
-import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Bookmark, Heart } from '@nocoo/basalt/icons';
 import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
 import type {
@@ -17,6 +16,7 @@ import type {
 import {
   CURATION_TABS,
   PAGE_SIZE,
+  type PageStateCache,
   albumCaption,
   emptyPage,
   firstNonEmptyCurationTab,
@@ -31,11 +31,20 @@ import {
 import {
   Choice,
   CurationActions,
+  FolioPageHeader,
   GalleryCard,
   Loading,
   PageBar,
   issue,
 } from '../components/ui';
+
+type CurationSnapshot = {
+  tab: EntityType;
+  sort: string;
+  page: number;
+  loaded: { tab: EntityType; data: PageResult<unknown> };
+  querySig: string;
+};
 
 const CURATION_SORTS = [
   { value: 'recent:desc', label: 'Recently added' },
@@ -48,6 +57,9 @@ export function CurationView({
   action,
   client,
   scanRevision,
+  pageCache,
+  onBack,
+  backLabel,
   onOpenSeries,
   onOpenModel,
   onOpenAlbum,
@@ -59,6 +71,9 @@ export function CurationView({
   action: CurationAction;
   client: Client;
   scanRevision: number;
+  pageCache?: PageStateCache;
+  onBack?: () => void;
+  backLabel?: string;
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
@@ -71,22 +86,51 @@ export function CurationView({
   const summary = useCurationSummary();
   const counts = action === 'like' ? summary.likes : summary.marks;
   const summaryRevision = summary.revision ?? 0;
-  const [tab, setTab] = useState<EntityType>(() =>
-    firstNonEmptyCurationTab(counts),
+  const cacheKey = `curation:${action}`;
+  const initialRef = useRef<CurationSnapshot | undefined>(
+    pageCache?.get<CurationSnapshot>(cacheKey),
   );
-  const [sort, setSort] = useState('recent:desc');
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const initial = initialRef.current;
+
+  const [tab, setTab] = useState<EntityType>(
+    () => initial?.tab ?? firstNonEmptyCurationTab(counts),
+  );
+  const [sort, setSort] = useState(() => initial?.sort ?? 'recent:desc');
+  const [page, setPage] = useState(() => initial?.page ?? 1);
   const [loaded, setLoaded] = useState<{
     tab: EntityType;
     data: PageResult<unknown>;
-  }>(() => ({ tab, data: emptyPage<unknown>(PAGE_SIZE) }));
+  }>(() => initial?.loaded ?? { tab, data: emptyPage<unknown>(PAGE_SIZE) });
+
+  const querySig = JSON.stringify([
+    action,
+    tab,
+    sort,
+    page,
+    counts.total,
+    summaryRevision,
+    scanRevision,
+  ]);
+  const [loading, setLoading] = useState(
+    () => !(initial && initial.querySig === querySig),
+  );
+
+  const filterKey = JSON.stringify([action, tab, sort]);
+  const prevFilterKeyRef = useRef(filterKey);
+  useEffect(() => {
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      setPage(1);
+    }
+  }, [filterKey]);
 
   useEffect(() => {
-    setPage(1);
-  }, [action, tab, sort]);
-
-  useEffect(() => {
+    const cached = pageCache?.get<CurationSnapshot>(cacheKey);
+    if (cached && cached.querySig === querySig) {
+      setLoaded(cached.loaded);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     const parsed = parseSortValue(sort, { sort: 'recent', order: 'desc' });
@@ -115,7 +159,15 @@ export function CurationView({
               marked: !!item.marked,
             })),
           );
-          setLoaded({ tab, data: res });
+          const nextLoaded = { tab, data: res };
+          setLoaded(nextLoaded);
+          pageCache?.set<CurationSnapshot>(cacheKey, {
+            tab,
+            sort,
+            page,
+            loaded: nextLoaded,
+            querySig,
+          });
         }
       })
       .catch((err) => {
@@ -129,13 +181,13 @@ export function CurationView({
     };
   }, [
     client,
+    cacheKey,
     action,
     tab,
     sort,
     page,
-    counts.total,
-    summaryRevision,
-    scanRevision,
+    querySig,
+    pageCache,
     curationController,
     onError,
   ]);
@@ -167,8 +219,10 @@ export function CurationView({
 
   return (
     <div className="page-stack view-enter">
-      <PageHeader
+      <FolioPageHeader
         title={title}
+        onBack={onBack}
+        backLabel={backLabel}
         description={
           <span className="stats-strip">
             {[

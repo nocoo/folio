@@ -10,3 +10,4 @@ export * from './routerViewModel';
 export * from './masonryViewModel';
 export * from './searchViewModel';
 export * from './filterViewModel';
+export * from './navigationViewModel';

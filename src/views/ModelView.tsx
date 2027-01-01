@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -9,13 +9,13 @@ import {
   TabsTrigger,
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
-import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Film, Image as ImageIcon } from '@nocoo/basalt/icons';
 import type { Client } from '../api/client';
 import type { AlbumSummary, ModelDetailResponse, Video } from '../api/types';
 import {
   ALBUM_SORTS,
   PAGE_SIZE,
+  type PageStateCache,
   VIDEO_SORTS,
   albumCaption,
   issueRange,
@@ -26,6 +26,7 @@ import {
   Choice,
   Cover,
   CurationActions,
+  FolioPageHeader,
   GalleryCard,
   ModelSkeleton,
   MultiFilter,
@@ -35,6 +36,18 @@ import {
 } from '../components/ui';
 import { useCurationController } from '../components/curation-context';
 
+type ModelSnapshot = {
+  tab: 'albums' | 'videos';
+  selectedGroups: string[];
+  albumSort: string;
+  videoSort: string;
+  albumPage: number;
+  videoPage: number;
+  detail: ModelDetailResponse;
+  querySig: string;
+  scanRevision: number;
+};
+
 const dateOf = (item: { date?: string | null; title: string }) =>
   item.date || item.title.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0] || null;
 
@@ -43,6 +56,9 @@ export function ModelView({
   modelId,
   initialSeries,
   scanRevision,
+  pageCache,
+  onBack,
+  backLabel,
   onChangeSeriesScope,
   onOpenAlbum,
   onOpenVideo,
@@ -54,6 +70,9 @@ export function ModelView({
   modelId: string;
   initialSeries?: string;
   scanRevision: number;
+  pageCache?: PageStateCache;
+  onBack?: () => void;
+  backLabel?: string;
   onChangeSeriesScope: (seriesId?: string) => void;
   onOpenAlbum: (v: AlbumSummary) => void;
   onOpenVideo: (v: Video) => void;
@@ -62,22 +81,54 @@ export function ModelView({
   onScrollTop: () => void;
 }) {
   const curationController = useCurationController();
-  const [detail, setDetail] = useState<ModelDetailResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'albums' | 'videos'>('albums');
-  const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
-  const [albumSort, setAlbumSort] = useState('latest:desc');
-  const [videoSort, setVideoSort] = useState('latest:desc');
-  const [albumPage, setAlbumPage] = useState(1);
-  const [videoPage, setVideoPage] = useState(1);
+  const cacheKey = `model:${modelId}:${initialSeries || ''}`;
+  const initialRef = useRef<ModelSnapshot | undefined>(
+    pageCache?.get<ModelSnapshot>(cacheKey),
+  );
+  const initial = initialRef.current;
+
+  const [detail, setDetail] = useState<ModelDetailResponse | null>(
+    () => initial?.detail ?? null,
+  );
+  const [tab, setTab] = useState<'albums' | 'videos'>(
+    () => initial?.tab ?? 'albums',
+  );
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const [selectedGroups, setSelectedGroups] = useState<string[]>(
+    () => initial?.selectedGroups ?? [],
+  );
+  const [albumSort, setAlbumSort] = useState(
+    () => initial?.albumSort ?? 'latest:desc',
+  );
+  const [videoSort, setVideoSort] = useState(
+    () => initial?.videoSort ?? 'latest:desc',
+  );
+  const [albumPage, setAlbumPage] = useState(() => initial?.albumPage ?? 1);
+  const [videoPage, setVideoPage] = useState(() => initial?.videoPage ?? 1);
+
+  const querySig = JSON.stringify([
+    modelId,
+    initialSeries || '',
+    selectedGroups,
+    albumSort,
+    videoSort,
+    albumPage,
+    videoPage,
+    scanRevision,
+  ]);
+  const [loading, setLoading] = useState(
+    () => !(initial && initial.querySig === querySig),
+  );
 
   useEffect(() => {
-    setSelectedGroups([]);
-    setAlbumPage(1);
-    setVideoPage(1);
-  }, [modelId, initialSeries]);
-
-  useEffect(() => {
+    const cached = pageCache?.get<ModelSnapshot>(cacheKey);
+    if (cached && cached.querySig === querySig) {
+      setDetail(cached.detail);
+      onModelLoaded(cached.detail);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     const parsedAlbumSort = parseSortValue(albumSort, {
@@ -123,9 +174,25 @@ export function ModelView({
             marked: !!v.marked,
           })),
         ]);
+        const currentTab = tabRef.current;
+        const nextTab =
+          res.albums.total === 0 && res.videos.total > 0
+            ? 'videos'
+            : currentTab;
         setDetail(res);
         onModelLoaded(res);
-        if (res.albums.total === 0 && res.videos.total > 0) setTab('videos');
+        if (nextTab !== currentTab) setTab(nextTab);
+        pageCache?.set<ModelSnapshot>(cacheKey, {
+          tab: nextTab,
+          selectedGroups,
+          albumSort,
+          videoSort,
+          albumPage,
+          videoPage,
+          detail: res,
+          querySig,
+          scanRevision,
+        });
       })
       .catch((err) => {
         if (!cancelled) onError(err);
@@ -138,6 +205,7 @@ export function ModelView({
     };
   }, [
     client,
+    cacheKey,
     modelId,
     initialSeries,
     selectedGroups,
@@ -145,11 +213,21 @@ export function ModelView({
     videoSort,
     albumPage,
     videoPage,
+    querySig,
     scanRevision,
+    pageCache,
     curationController,
     onModelLoaded,
     onError,
   ]);
+
+  // Persist tab switches immediately so Back restores the exact tab without refetching.
+  useEffect(() => {
+    const cached = pageCache?.get<ModelSnapshot>(cacheKey);
+    if (cached && cached.tab !== tab) {
+      pageCache?.set<ModelSnapshot>(cacheKey, { ...cached, tab });
+    }
+  }, [pageCache, cacheKey, tab]);
 
   if (loading && !detail) return <ModelSkeleton />;
   if (!detail) return null;
@@ -179,8 +257,10 @@ export function ModelView({
 
   return (
     <div className="page-stack view-enter">
-      <PageHeader
+      <FolioPageHeader
         title={model.name}
+        onBack={onBack}
+        backLabel={backLabel}
         actions={
           <CurationActions
             kind="model"

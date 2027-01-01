@@ -163,6 +163,34 @@ textarea {
   animation: folio-enter 0.24s var(--folio-ease);
 }
 
+.folio-island[data-restored='true'] .view-enter,
+.folio-island[data-restored='true'] .model-grid > *,
+.folio-island[data-restored='true'] .album-grid > * {
+  animation: none;
+}
+
+.page-header-with-back {
+  position: relative;
+  min-width: 0;
+}
+
+.page-header-with-back [data-slot='page-header'] h1 {
+  padding-left: 38px;
+}
+
+.page-header-with-back .page-back-btn {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 30px;
+  height: 30px;
+  color: hsl(var(--basalt-muted-foreground));
+}
+
+.page-header-with-back .page-back-btn:hover {
+  color: hsl(var(--basalt-foreground));
+}
+
 .model-grid > *,
 .album-grid > * {
   animation: folio-rise 0.42s var(--folio-ease) both;
@@ -427,6 +455,19 @@ textarea {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.toolbar-controls > button[role='combobox'],
+.toolbar-controls .multi-filter-trigger {
+  width: auto;
+  min-width: 108px;
 }
 
 @media (max-width: 767px) {

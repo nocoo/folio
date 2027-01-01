@@ -14,6 +14,10 @@ import {
   TooltipTrigger,
 } from '@nocoo/basalt';
 import {
+  PageHeader,
+  type PageHeaderProps,
+} from '@nocoo/basalt/components/page-header';
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -21,6 +25,7 @@ import {
   SelectValue,
 } from '@nocoo/basalt/components/select';
 import {
+  ArrowLeft,
   Bookmark,
   ChevronDown,
   Heart,
@@ -41,6 +46,49 @@ import {
 } from '../viewmodels';
 import { useCurationItem } from './curation-context';
 
+const loadedCovers = new Set<string>();
+const MAX_LOADED_COVERS = 600;
+
+function rememberLoadedCover(key: string) {
+  if (loadedCovers.has(key)) return;
+  loadedCovers.add(key);
+  if (loadedCovers.size > MAX_LOADED_COVERS) {
+    const oldest = loadedCovers.values().next().value;
+    if (oldest !== undefined) loadedCovers.delete(oldest);
+  }
+}
+
+export function FolioPageHeader({
+  onBack,
+  backLabel = 'Back',
+  ...props
+}: PageHeaderProps & {
+  onBack?: () => void;
+  backLabel?: string;
+}) {
+  if (!onBack) return <PageHeader {...props} />;
+  return (
+    <div className="page-header-with-back">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="page-back-btn"
+            aria-label={backLabel}
+            onClick={onBack}
+          >
+            <ArrowLeft size={18} strokeWidth={1.75} aria-hidden="true" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{backLabel}</TooltipContent>
+      </Tooltip>
+      <PageHeader {...props} />
+    </div>
+  );
+}
+
 export function Cover({
   album,
   index = 0,
@@ -54,12 +102,13 @@ export function Cover({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const key = `${album}:${index}`;
+  const alreadyLoaded = !!album && loadedCovers.has(key);
   const [visible, setVisible] = useState(
-    () => eager || typeof IntersectionObserver === 'undefined',
+    () => eager || alreadyLoaded || typeof IntersectionObserver === 'undefined',
   );
   const [failed, setFailed] = useState('');
-  const [loaded, setLoaded] = useState('');
-  const key = `${album}:${index}`;
+  const [loaded, setLoaded] = useState(() => (alreadyLoaded ? key : ''));
   const isLoaded = loaded === key;
   const isFailed = failed === key;
 
@@ -87,6 +136,7 @@ export function Cover({
   useEffect(() => {
     const img = imgRef.current;
     if (visible && img && img.complete && img.naturalWidth > 0 && !isLoaded) {
+      rememberLoadedCover(key);
       setLoaded(key);
     }
   }, [visible, key, isLoaded]);
@@ -107,9 +157,12 @@ export function Cover({
           ref={imgRef}
           className={`gallery-image ${isLoaded ? 'loaded' : ''}`}
           src={thumb(album, index)}
-          loading={eager ? 'eager' : 'lazy'}
+          loading={eager || alreadyLoaded ? 'eager' : 'lazy'}
           decoding="async"
-          onLoad={() => setLoaded(key)}
+          onLoad={() => {
+            rememberLoadedCover(key);
+            setLoaded(key);
+          }}
           onError={() => setFailed(key)}
           alt=""
         />

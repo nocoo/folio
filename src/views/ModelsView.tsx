@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Spinner } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { FilterChip } from '@nocoo/basalt/components/filter-bar';
-import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import { Search, Users, X } from '@nocoo/basalt/icons';
 import type { Client } from '../api/client';
@@ -10,6 +9,7 @@ import type { Model, PageResult, SeriesPayload } from '../api/types';
 import {
   GLOBAL_MODEL_SORTS,
   PAGE_SIZE,
+  type PageStateCache,
   emptyPage,
   issueRange,
   letters,
@@ -18,6 +18,7 @@ import {
 } from '../viewmodels';
 import {
   Choice,
+  FolioPageHeader,
   GalleryCard,
   Loading,
   MultiFilter,
@@ -26,10 +27,28 @@ import {
 } from '../components/ui';
 import { useCurationController } from '../components/curation-context';
 
+type ModelsSnapshot = {
+  search: string;
+  selectedSeries: string[];
+  crossSeries: boolean;
+  curationFilter: string;
+  letter: string;
+  sort: string;
+  page: number;
+  result: PageResult<Model>;
+  querySig: string;
+  scanRevision: number;
+};
+
+const MODELS_CACHE_KEY = 'models';
+
 export function ModelsView({
   client,
   archive,
   scanRevision,
+  pageCache,
+  onBack,
+  backLabel,
   onOpenModel,
   onError,
   onScrollTop,
@@ -37,22 +56,49 @@ export function ModelsView({
   client: Client;
   archive: SeriesPayload;
   scanRevision: number;
+  pageCache?: PageStateCache;
+  onBack?: () => void;
+  backLabel?: string;
   onOpenModel: (m: Model) => void;
   onError: (e: unknown) => void;
   onScrollTop: () => void;
 }) {
   const curationController = useCurationController();
-  const [search, setSearch] = useState('');
-  const [selectedSeries, setSelectedSeries] = useState<string[]>([]);
-  const [crossSeries, setCrossSeries] = useState(false);
-  const [curationFilter, setCurationFilter] = useState('all');
-  const [letter, setLetter] = useState('');
-  const [sort, setSort] = useState('albums:desc');
-  const [page, setPage] = useState(1);
-  const [result, setResult] = useState<PageResult<Model>>(() =>
-    emptyPage<Model>(PAGE_SIZE),
+  const initialRef = useRef<ModelsSnapshot | undefined>(
+    pageCache?.get<ModelsSnapshot>(MODELS_CACHE_KEY),
   );
-  const [loading, setLoading] = useState(true);
+  const initial = initialRef.current;
+
+  const [search, setSearch] = useState(() => initial?.search ?? '');
+  const [selectedSeries, setSelectedSeries] = useState<string[]>(
+    () => initial?.selectedSeries ?? [],
+  );
+  const [crossSeries, setCrossSeries] = useState(
+    () => initial?.crossSeries ?? false,
+  );
+  const [curationFilter, setCurationFilter] = useState(
+    () => initial?.curationFilter ?? 'all',
+  );
+  const [letter, setLetter] = useState(() => initial?.letter ?? '');
+  const [sort, setSort] = useState(() => initial?.sort ?? 'albums:desc');
+  const [page, setPage] = useState(() => initial?.page ?? 1);
+  const [result, setResult] = useState<PageResult<Model>>(
+    () => initial?.result ?? emptyPage<Model>(PAGE_SIZE),
+  );
+
+  const querySig = JSON.stringify([
+    search.trim(),
+    selectedSeries,
+    crossSeries,
+    curationFilter,
+    letter,
+    sort,
+    page,
+    scanRevision,
+  ]);
+  const [loading, setLoading] = useState(
+    () => !(initial && initial.querySig === querySig),
+  );
 
   const seriesOptions = useMemo(
     () =>
@@ -64,11 +110,29 @@ export function ModelsView({
     [archive.series],
   );
 
+  const filterKey = JSON.stringify([
+    search,
+    selectedSeries,
+    crossSeries,
+    curationFilter,
+    letter,
+    sort,
+  ]);
+  const prevFilterKeyRef = useRef(filterKey);
   useEffect(() => {
-    setPage(1);
-  }, [search, selectedSeries, crossSeries, curationFilter, letter, sort]);
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      setPage(1);
+    }
+  }, [filterKey]);
 
   useEffect(() => {
+    const cached = pageCache?.get<ModelsSnapshot>(MODELS_CACHE_KEY);
+    if (cached && cached.querySig === querySig) {
+      setResult(cached.result);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     const parsedSort = parseSortValue(sort, { sort: 'albums', order: 'desc' });
@@ -98,6 +162,18 @@ export function ModelsView({
             })),
           );
           setResult(res);
+          pageCache?.set<ModelsSnapshot>(MODELS_CACHE_KEY, {
+            search,
+            selectedSeries,
+            crossSeries,
+            curationFilter,
+            letter,
+            sort,
+            page,
+            result: res,
+            querySig,
+            scanRevision,
+          });
         }
       })
       .catch((err) => {
@@ -118,7 +194,9 @@ export function ModelsView({
     letter,
     sort,
     page,
+    querySig,
     scanRevision,
+    pageCache,
     curationController,
     onError,
   ]);
@@ -155,9 +233,11 @@ export function ModelsView({
 
   return (
     <div className="page-stack view-enter">
-      <PageHeader
+      <FolioPageHeader
         title="Models"
         description={summary}
+        onBack={onBack}
+        backLabel={backLabel}
         filters={
           <div className="archive-filters">
             <div className="filters-row">

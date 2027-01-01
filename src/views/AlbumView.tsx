@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@nocoo/basalt';
-import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Image as ImageIcon, Play } from '@nocoo/basalt/icons';
 import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
 import type { AlbumDetail, AlbumImage } from '../api/types';
 import {
   type ImageLoadQueue,
+  type PageStateCache,
   albumCaption,
   computeMasonryAspect,
   createImageLoadQueue,
@@ -13,7 +13,12 @@ import {
 } from '../viewmodels';
 import { MasonryGrid } from '../components/MasonryGrid';
 import { useCurationItem } from '../components/curation-context';
-import { Choice, CurationActions, issue } from '../components/ui';
+import {
+  Choice,
+  CurationActions,
+  FolioPageHeader,
+  issue,
+} from '../components/ui';
 
 function MasonryPhotoTile({
   image,
@@ -163,6 +168,9 @@ export function AlbumView({
   album,
   columns,
   setColumns,
+  pageCache,
+  onBack,
+  backLabel,
   openLight,
   startSlide,
 }: {
@@ -170,12 +178,18 @@ export function AlbumView({
   album: AlbumDetail;
   columns: number;
   setColumns: (v: number) => void;
+  pageCache?: PageStateCache;
+  onBack?: () => void;
+  backLabel?: string;
   openLight: (index: number) => void;
   startSlide: () => void;
 }) {
   const title = album.number === null ? album.title : issue(album.number);
   const caption = albumCaption(album.title, album.modelName || '');
-  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const previewKey = `album-previews:${album.id}`;
+  const [previews, setPreviews] = useState<Record<string, string>>(
+    () => pageCache?.get<Record<string, string>>(previewKey) ?? {},
+  );
 
   const [loadQueue] = useState(() => createImageLoadQueue(6));
   useEffect(() => {
@@ -185,10 +199,16 @@ export function AlbumView({
 
   // Fetch instant EXIF previews in 1–2 ms batch chunks so viewport frames paint immediately.
   useEffect(() => {
+    const cached = pageCache?.get<Record<string, string>>(previewKey);
+    if (cached) {
+      setPreviews(cached);
+      return;
+    }
     let cancelled = false;
     setPreviews({});
     if (!album.images.length) return;
     const chunkSize = 48;
+    const merged: Record<string, string> = {};
     const loadChunks = async () => {
       for (let offset = 0; offset < album.images.length; offset += chunkSize) {
         if (cancelled) return;
@@ -199,18 +219,20 @@ export function AlbumView({
           });
           if (cancelled) return;
           if (res?.previews && Object.keys(res.previews).length) {
+            Object.assign(merged, res.previews);
             setPreviews((prev) => ({ ...prev, ...res.previews }));
           }
         } catch {
           return;
         }
       }
+      if (!cancelled) pageCache?.set(previewKey, merged);
     };
     void loadChunks();
     return () => {
       cancelled = true;
     };
-  }, [client, album.id, album.images.length]);
+  }, [client, album.id, album.images.length, previewKey, pageCache]);
 
   const getHeight = useCallback(
     (img: AlbumImage, idx: number, colWidth: number) => {
@@ -239,8 +261,10 @@ export function AlbumView({
 
   return (
     <div className="page-stack view-enter">
-      <PageHeader
+      <FolioPageHeader
         title={title}
+        onBack={onBack}
+        backLabel={backLabel}
         description={
           <span className="stats-strip">
             {[

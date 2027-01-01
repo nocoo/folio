@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -9,7 +9,6 @@ import {
   TabsTrigger,
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
-import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Search, X } from '@nocoo/basalt/icons';
 import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
 import type {
@@ -24,6 +23,7 @@ import type {
 import {
   CURATION_TABS,
   PAGE_SIZE,
+  type PageStateCache,
   albumCaption,
   emptySearchResponse,
   firstNonEmptySearchTab,
@@ -33,6 +33,7 @@ import {
 } from '../viewmodels';
 import {
   CurationActions,
+  FolioPageHeader,
   GalleryCard,
   Loading,
   PageBar,
@@ -40,11 +41,21 @@ import {
 } from '../components/ui';
 import { useCurationController } from '../components/curation-context';
 
+type SearchSnapshot = {
+  tab: EntityType;
+  page: number;
+  result: SearchResponse;
+  querySig: string;
+};
+
 export function SearchView({
   client,
   query,
   initialType,
   scanRevision,
+  pageCache,
+  onBack,
+  backLabel,
   onUpdateRoute,
   onOpenSeries,
   onOpenModel,
@@ -58,6 +69,9 @@ export function SearchView({
   query: string;
   initialType?: EntityType;
   scanRevision: number;
+  pageCache?: PageStateCache;
+  onBack?: () => void;
+  backLabel?: string;
   onUpdateRoute: (q: string, type?: EntityType) => void;
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
@@ -69,27 +83,47 @@ export function SearchView({
 }) {
   const curationController = useCurationController();
   const [vm] = useState(() => searchViewModel(client));
+  const cacheKey = `search:${query.trim()}:${initialType || ''}`;
+  const initialRef = useRef<SearchSnapshot | undefined>(
+    pageCache?.get<SearchSnapshot>(cacheKey),
+  );
+  const initial = initialRef.current;
+
   const [input, setInput] = useState(query);
-  const [tab, setTab] = useState<EntityType>(initialType || 'model');
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<SearchResponse>(() =>
-    emptySearchResponse(query),
+  const [tab, setTab] = useState<EntityType>(
+    () => initial?.tab ?? initialType ?? 'model',
+  );
+  const [page, setPage] = useState(() => initial?.page ?? 1);
+  const [result, setResult] = useState<SearchResponse>(
+    () => initial?.result ?? emptySearchResponse(query),
   );
 
-  useEffect(() => {
-    setInput(query);
-    setPage(1);
-  }, [query, initialType]);
+  const querySig = JSON.stringify([query.trim(), tab, page, scanRevision]);
+  const [loading, setLoading] = useState(
+    () => !!query.trim() && !(initial && initial.querySig === querySig),
+  );
 
+  const routeKey = `${query}\0${initialType || ''}`;
+  const prevRouteKeyRef = useRef(routeKey);
   useEffect(() => {
-    if (initialType) setTab(initialType);
-  }, [initialType]);
+    if (prevRouteKeyRef.current !== routeKey) {
+      prevRouteKeyRef.current = routeKey;
+      setInput(query);
+      setPage(1);
+      if (initialType) setTab(initialType);
+    }
+  }, [routeKey, query, initialType]);
 
   useEffect(() => {
     const clean = query.trim();
     if (!clean) {
       setResult(emptySearchResponse(''));
+      setLoading(false);
+      return;
+    }
+    const cached = pageCache?.get<SearchSnapshot>(cacheKey);
+    if (cached && cached.querySig === querySig) {
+      setResult(cached.result);
       setLoading(false);
       return;
     }
@@ -133,10 +167,17 @@ export function SearchView({
             })),
           ]);
           setResult(res);
-          if (!initialType && res.counts[tab] === 0 && res.counts.total > 0) {
-            const first = firstNonEmptySearchTab(res.counts);
-            if (first !== tab) setTab(first);
-          }
+          const nextTab =
+            !initialType && res.counts[tab] === 0 && res.counts.total > 0
+              ? firstNonEmptySearchTab(res.counts)
+              : tab;
+          if (nextTab !== tab) setTab(nextTab);
+          pageCache?.set<SearchSnapshot>(cacheKey, {
+            tab: nextTab,
+            page,
+            result: res,
+            querySig: JSON.stringify([clean, nextTab, page, scanRevision]),
+          });
         }
       })
       .catch((err) => {
@@ -150,11 +191,14 @@ export function SearchView({
     };
   }, [
     vm,
+    cacheKey,
     query,
     tab,
     page,
     initialType,
+    querySig,
     scanRevision,
+    pageCache,
     curationController,
     onError,
   ]);
@@ -166,8 +210,10 @@ export function SearchView({
 
   return (
     <div className="page-stack view-enter">
-      <PageHeader
+      <FolioPageHeader
         title="Search"
+        onBack={onBack}
+        backLabel={backLabel}
         description={
           query.trim()
             ? `${result.counts.total.toLocaleString('en-US')} matches for “${query.trim()}”`

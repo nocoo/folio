@@ -78,12 +78,15 @@ import {
   albumViewModel,
   archiveViewModel,
   authViewModel,
+  createNavigationHistory,
+  createPageStateCache,
   curationViewModel,
   emptyArchive,
   formatRoute,
   imagesToLightboxPhotos,
   isGlobalSearchShortcut,
   parseRoute,
+  resolveFallbackBackRoute,
   settingsViewModel,
 } from './viewmodels';
 import {
@@ -190,6 +193,22 @@ function App() {
   const [route, setRoute] = useState<Route>(() =>
     parseRoute(window.location.hash),
   );
+  const [pageCache] = useState(() => createPageStateCache(24));
+  const navHistoryRef = useRef<ReturnType<
+    typeof createNavigationHistory
+  > | null>(null);
+  if (!navHistoryRef.current) {
+    navHistoryRef.current = createNavigationHistory(
+      formatRoute(parseRoute(window.location.hash)),
+    );
+  }
+  const pushedHistoryRef = useRef(0);
+  const ignoreHashRef = useRef<string | null>(null);
+  const pendingScrollRef = useRef<{
+    routeKey: string;
+    scrollTop: number;
+  } | null>(null);
+  const [restoredView, setRestoredView] = useState(false);
   const [loadingAlbum, setLoadingAlbum] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -255,6 +274,13 @@ function App() {
 
   const curationSummary = useCurationSummary();
 
+  const getIslandScrollTop = useCallback(
+    () =>
+      islandFrameRef.current?.querySelector<HTMLElement>('.folio-island')
+        ?.scrollTop ?? 0,
+    [],
+  );
+
   const scrollIslandTop = useCallback(
     (behavior: ScrollBehavior = 'instant') => {
       islandFrameRef.current
@@ -296,21 +322,126 @@ function App() {
   }, []);
 
   const navigate = useCallback(
-    (next: Route) => {
-      const hash = formatRoute(next);
-      if (window.location.hash !== hash) window.location.hash = hash;
+    (next: Route, mode: 'push' | 'root' | 'replace' = 'push') => {
+      const nextHash = formatRoute(next);
+      const scrollTop = getIslandScrollTop();
+      const history = navHistoryRef.current!;
+      if (mode === 'replace') {
+        history.replace(nextHash, scrollTop);
+        if (window.location.hash !== nextHash) {
+          window.history.replaceState(null, '', nextHash);
+        }
+        setRestoredView(false);
+        setRoute(next);
+        setDrawerOpen(false);
+        return;
+      }
+      if (mode === 'root') {
+        history.root(nextHash, scrollTop);
+        pushedHistoryRef.current = 0;
+        if (window.location.hash !== nextHash) {
+          ignoreHashRef.current = nextHash;
+          window.location.hash = nextHash;
+        }
+        pendingScrollRef.current = { routeKey: nextHash, scrollTop: 0 };
+        setRestoredView(false);
+        setRoute(next);
+        setDrawerOpen(false);
+        return;
+      }
+      const prevHash = history.current().hash;
+      history.push(nextHash, scrollTop);
+      if (nextHash !== prevHash) {
+        pushedHistoryRef.current += 1;
+        if (window.location.hash !== nextHash) {
+          ignoreHashRef.current = nextHash;
+          window.location.hash = nextHash;
+        }
+      }
+      pendingScrollRef.current = { routeKey: nextHash, scrollTop: 0 };
+      setRestoredView(false);
       setRoute(next);
       setDrawerOpen(false);
-      scrollIslandTop('instant');
     },
-    [scrollIslandTop],
+    [getIslandScrollTop],
   );
 
+  const goBack = useCallback(() => {
+    const history = navHistoryRef.current!;
+    if (!history.canGoBack()) return;
+    if (pushedHistoryRef.current > 0) {
+      window.history.back();
+      return;
+    }
+    const popped = history.pop(getIslandScrollTop());
+    if (!popped) return;
+    if (window.location.hash !== popped.hash) {
+      window.history.replaceState(null, '', popped.hash);
+    }
+    pendingScrollRef.current = {
+      routeKey: popped.hash,
+      scrollTop: popped.restoreScroll,
+    };
+    setRestoredView(true);
+    setRoute(parseRoute(popped.hash));
+    setDrawerOpen(false);
+  }, [getIslandScrollTop]);
+
   useEffect(() => {
-    const onHash = () => setRoute(parseRoute(window.location.hash));
+    const onHash = () => {
+      const nextRoute = parseRoute(window.location.hash);
+      const nextHash = formatRoute(nextRoute);
+      if (ignoreHashRef.current === nextHash) {
+        ignoreHashRef.current = null;
+        return;
+      }
+      ignoreHashRef.current = null;
+      const sync = navHistoryRef.current!.syncExternalHash(
+        nextHash,
+        getIslandScrollTop(),
+      );
+      if (sync.action === 'noop') return;
+      if (sync.action === 'back' && pushedHistoryRef.current > 0) {
+        pushedHistoryRef.current -= 1;
+      } else if (sync.action === 'forward') {
+        pushedHistoryRef.current += 1;
+      }
+      if (sync.restoreScroll !== null) {
+        pendingScrollRef.current = {
+          routeKey: nextHash,
+          scrollTop: sync.restoreScroll,
+        };
+      }
+      setRestoredView(sync.restored);
+      setRoute(nextRoute);
+      setDrawerOpen(false);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+  }, [getIslandScrollTop]);
+
+  const currentHash = formatRoute(route);
+  const routeAlbumId = route.page === 'album' ? route.id : '';
+  useLayoutEffect(() => {
+    const pending = pendingScrollRef.current;
+    if (!pending || pending.routeKey !== currentHash) return;
+    if (routeAlbumId && (loadingAlbum || !album || album.id !== routeAlbumId)) {
+      return;
+    }
+    pendingScrollRef.current = null;
+    const island =
+      islandFrameRef.current?.querySelector<HTMLElement>('.folio-island');
+    if (!island) return;
+    island.scrollTop = pending.scrollTop;
+    if (pending.scrollTop > 0) {
+      const raf = requestAnimationFrame(() => {
+        if (island.scrollTop !== pending.scrollTop) {
+          island.scrollTop = pending.scrollTop;
+        }
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [currentHash, routeAlbumId, loadingAlbum, album]);
 
   useEffect(() => {
     if (locked !== false) return;
@@ -362,6 +493,24 @@ function App() {
   useEffect(() => {
     if (locked !== false) return;
     if (route.page !== 'album') return;
+    const albumCacheKey = `album:${route.id}`;
+    const cachedAlbum = pageCache.get<{
+      data: AlbumDetail;
+      scanRevision: number;
+    }>(albumCacheKey);
+    if (cachedAlbum && cachedAlbum.scanRevision === scanRevision) {
+      loadedAlbumRevRef.current = scanRevision;
+      if (album?.id !== cachedAlbum.data.id) setAlbum(cachedAlbum.data);
+      setLoadingAlbum(false);
+      if (route.photo !== undefined) {
+        openLightbox({
+          photos: albumToLightboxPhotos(cachedAlbum.data),
+          index: route.photo,
+          playing: false,
+        });
+      }
+      return;
+    }
     const stale = loadedAlbumRevRef.current !== scanRevision;
     if (album?.id === route.id && !stale) {
       if (route.photo !== undefined) {
@@ -395,6 +544,7 @@ function App() {
           })),
         ]);
         loadedAlbumRevRef.current = scanRevision;
+        pageCache.set(albumCacheKey, { data: value, scanRevision });
         setAlbum(value);
         const refreshedPhotos = albumToLightboxPhotos(value);
         setLightbox((prev) => {
@@ -413,7 +563,7 @@ function App() {
       })
       .catch((e) => {
         if (cancelled) return;
-        navigate({ page: 'models' });
+        navigate({ page: 'models' }, 'root');
         handleError(e);
       })
       .finally(() => {
@@ -422,7 +572,16 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [locked, route, album, scanRevision, navigate, handleError, openLightbox]);
+  }, [
+    locked,
+    route,
+    album,
+    scanRevision,
+    pageCache,
+    navigate,
+    handleError,
+    openLightbox,
+  ]);
 
   const scan = () => {
     setScanning(true);
@@ -460,7 +619,8 @@ function App() {
         setLightbox(null);
         setVideo(null);
         setSearchOpen(false);
-        navigate({ page: 'series', id: '', view: 'models' });
+        pageCache.clear();
+        navigate({ page: 'series', id: '', view: 'models' }, 'root');
       })
       .catch(handleError);
   };
@@ -491,10 +651,17 @@ function App() {
   const openAlbum = useCallback(
     (a: AlbumSummary | string) => {
       const id = typeof a === 'string' ? a : a.id;
-      setAlbum(null);
-      navigate({ page: 'album', id });
+      const cached = pageCache.get<{ data: AlbumDetail; scanRevision: number }>(
+        `album:${id}`,
+      );
+      if (cached && cached.scanRevision === scanRevision) {
+        setAlbum(cached.data);
+      } else {
+        setAlbum(null);
+      }
+      navigate({ page: 'album', id }, 'push');
     },
-    [navigate],
+    [navigate, pageCache, scanRevision],
   );
 
   const openImageList = useCallback(
@@ -594,6 +761,23 @@ function App() {
     trail.push({ label: 'Settings' });
   }
 
+  const canGoBack = navHistoryRef.current.canGoBack();
+  const fallbackBack = !canGoBack
+    ? resolveFallbackBackRoute(route, {
+        album:
+          album && album.id === (route.page === 'album' ? route.id : '')
+            ? album
+            : null,
+        seriesName: activeSeries?.name,
+      })
+    : null;
+  const handleBack = canGoBack
+    ? goBack
+    : fallbackBack
+      ? () => navigate(fallbackBack.route, 'root')
+      : undefined;
+  const backLabel = canGoBack ? 'Back' : fallbackBack?.label;
+
   const currentTrail = trail[trail.length - 1];
   const ancestorTrail = trail.slice(0, -1);
 
@@ -662,7 +846,7 @@ function App() {
               route.page === 'models' ||
               (route.page === 'model' && !route.series)
             }
-            onClick={() => navigate({ page: 'models' })}
+            onClick={() => navigate({ page: 'models' }, 'root')}
           />
           {enabledSeries.map((item) => (
             <SidebarItem
@@ -677,7 +861,10 @@ function App() {
                   route.page === 'album')
               }
               onClick={() =>
-                navigate({ page: 'series', id: item.id, view: 'models' })
+                navigate(
+                  { page: 'series', id: item.id, view: 'models' },
+                  'root',
+                )
               }
             />
           ))}
@@ -689,20 +876,20 @@ function App() {
             label="Likes"
             count={curationSummary.likes.total}
             active={route.page === 'likes'}
-            onClick={() => navigate({ page: 'likes' })}
+            onClick={() => navigate({ page: 'likes' }, 'root')}
           />
           <SidebarItem
             icon={<Bookmark size={16} strokeWidth={1.5} aria-hidden="true" />}
             label="Marks"
             count={curationSummary.marks.total}
             active={route.page === 'marks'}
-            onClick={() => navigate({ page: 'marks' })}
+            onClick={() => navigate({ page: 'marks' }, 'root')}
           />
           <SidebarItem
             icon={<Search size={16} strokeWidth={1.5} aria-hidden="true" />}
             label="Search"
             active={route.page === 'search'}
-            onClick={() => navigate({ page: 'search', q: '' })}
+            onClick={() => navigate({ page: 'search', q: '' }, 'root')}
           />
           <SidebarItem
             icon={
@@ -710,7 +897,7 @@ function App() {
             }
             label="Settings"
             active={route.page === 'settings'}
-            onClick={() => navigate({ page: 'settings' })}
+            onClick={() => navigate({ page: 'settings' }, 'root')}
           />
         </SidebarGroup>
       </SidebarNav>
@@ -798,20 +985,30 @@ function App() {
             />
 
             <div ref={islandFrameRef} className="island-frame">
-              <ContentIsland className="folio-island">
+              <ContentIsland
+                className="folio-island"
+                data-restored={restoredView ? 'true' : undefined}
+              >
                 {route.page === 'series' ? (
                   <ArchiveView
+                    key={route.id || defaultSeriesId}
                     client={client}
                     archive={archiveData}
                     seriesId={route.id || defaultSeriesId}
                     viewMode={route.view}
                     scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
                     onChangeViewMode={(view) =>
-                      navigate({
-                        page: 'series',
-                        id: route.id || defaultSeriesId,
-                        view,
-                      })
+                      navigate(
+                        {
+                          page: 'series',
+                          id: route.id || defaultSeriesId,
+                          view,
+                        },
+                        'replace',
+                      )
                     }
                     onOpenModel={openModel}
                     onOpenAlbum={openAlbum}
@@ -824,22 +1021,32 @@ function App() {
                     client={client}
                     archive={archiveData}
                     scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
                     onOpenModel={(m) => openModel(m)}
                     onError={handleError}
                     onScrollTop={() => scrollIslandTop('smooth')}
                   />
                 ) : route.page === 'model' ? (
                   <ModelView
+                    key={`${route.id}:${route.series || ''}`}
                     client={client}
                     modelId={route.id}
                     initialSeries={route.series}
                     scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
                     onChangeSeriesScope={(nextSeries) =>
-                      navigate({
-                        page: 'model',
-                        id: route.id,
-                        ...(nextSeries ? { series: nextSeries } : {}),
-                      })
+                      navigate(
+                        {
+                          page: 'model',
+                          id: route.id,
+                          ...(nextSeries ? { series: nextSeries } : {}),
+                        },
+                        'replace',
+                      )
                     }
                     onOpenAlbum={openAlbum}
                     onOpenVideo={(v) => {
@@ -855,10 +1062,14 @@ function App() {
                     <AlbumSkeleton columns={grid} />
                   ) : (
                     <AlbumView
+                      key={album.id}
                       client={client}
                       album={album}
                       columns={grid}
                       setColumns={setGrid}
+                      pageCache={pageCache}
+                      onBack={handleBack}
+                      backLabel={backLabel}
                       openLight={(idx) =>
                         openLightbox({
                           photos: albumToLightboxPhotos(album),
@@ -881,8 +1092,14 @@ function App() {
                     action={route.page === 'likes' ? 'like' : 'mark'}
                     client={client}
                     scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
                     onOpenSeries={(s) =>
-                      navigate({ page: 'series', id: s.id, view: 'models' })
+                      navigate(
+                        { page: 'series', id: s.id, view: 'models' },
+                        'push',
+                      )
                     }
                     onOpenModel={(m) => openModel(m)}
                     onOpenAlbum={openAlbum}
@@ -896,15 +1113,25 @@ function App() {
                   />
                 ) : route.page === 'search' ? (
                   <SearchView
+                    key={`${route.q}:${route.type || ''}`}
                     client={client}
                     query={route.q}
                     initialType={route.type}
                     scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
                     onUpdateRoute={(q, type) =>
-                      navigate({ page: 'search', q, ...(type ? { type } : {}) })
+                      navigate(
+                        { page: 'search', q, ...(type ? { type } : {}) },
+                        'replace',
+                      )
                     }
                     onOpenSeries={(s) =>
-                      navigate({ page: 'series', id: s.id, view: 'models' })
+                      navigate(
+                        { page: 'series', id: s.id, view: 'models' },
+                        'push',
+                      )
                     }
                     onOpenModel={(m) => openModel(m)}
                     onOpenAlbum={openAlbum}
@@ -921,6 +1148,8 @@ function App() {
                     settings={settings}
                     data={archiveData}
                     scanning={scanning}
+                    onBack={handleBack}
+                    backLabel={backLabel}
                     save={save}
                     scan={scan}
                     lock={lock}

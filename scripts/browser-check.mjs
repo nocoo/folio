@@ -241,6 +241,48 @@ try {
         () => document.querySelectorAll('.model-card').length === 50,
       );
 
+      // Verify scroll + zero-refresh state restoration via Title-left Back button
+      await page.evaluate(() => {
+        const island = document.querySelector('.folio-island');
+        if (island) island.scrollTop = 640;
+      });
+      const beforeScroll = await page.evaluate(
+        () => document.querySelector('.folio-island')?.scrollTop ?? 0,
+      );
+      assert.ok(
+        beforeScroll >= 500,
+        `Expected scrolled Models view, got ${beforeScroll}`,
+      );
+      let modelsRequestsAfterBack = 0;
+      const trackModelsReq = (req) => {
+        if (new URL(req.url()).pathname === '/api/models') {
+          modelsRequestsAfterBack += 1;
+        }
+      };
+      await page.locator('.model-card').nth(10).locator('.card-media').click();
+      await page.getByRole('button', { name: 'Back', exact: true }).waitFor();
+      page.on('request', trackModelsReq);
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
+      await page.waitForTimeout(150);
+      page.off('request', trackModelsReq);
+      const restoredScroll = await page.evaluate(
+        () => document.querySelector('.folio-island')?.scrollTop ?? 0,
+      );
+      assert.equal(
+        modelsRequestsAfterBack,
+        0,
+        'Back navigation to cached Models view must not refetch /api/models',
+      );
+      assert.ok(
+        Math.abs(restoredScroll - beforeScroll) <= 2,
+        `Expected scrollTop ~${beforeScroll}, got ${restoredScroll}`,
+      );
+      await page.evaluate(() => {
+        const island = document.querySelector('.folio-island');
+        if (island) island.scrollTop = 0;
+      });
+
       await checkLayout(page, 'models', width);
 
       // Test Global Search palette via keyboard shortcut '/'

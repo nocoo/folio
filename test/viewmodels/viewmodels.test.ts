@@ -34,6 +34,8 @@ import {
   computeMasonryAspect,
   computeMasonryPositions,
   createImageLoadQueue,
+  createNavigationHistory,
+  createPageStateCache,
   curationKey,
   curationViewModel,
   emptyArchive,
@@ -51,6 +53,7 @@ import {
   issueRange,
   lightboxState,
   lightboxViewModel,
+  resolveFallbackBackRoute,
   selectVisibleValues,
   toggleMultiValue,
   modelDetailViewModel,
@@ -983,4 +986,105 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
       summaryLabel: 'Series',
     }),
   ).toBe('Series (2)');
+
+  // Navigation history, scroll restoration and bounded PageStateCache
+  const cache = createPageStateCache(2);
+  cache.set('a', { n: 1 });
+  cache.set('b', { n: 2 });
+  expect(cache.get<{ n: number }>('a')).toEqual({ n: 1 });
+  cache.set('c', { n: 3 }); // evicts 'b' (LRU)
+  expect(cache.size()).toBe(2);
+  expect(cache.get('b')).toBeUndefined();
+  expect(cache.get<{ n: number }>('a')).toEqual({ n: 1 });
+  cache.delete('a');
+  expect(cache.size()).toBe(1);
+  cache.clear();
+  expect(cache.size()).toBe(0);
+
+  const nav = createNavigationHistory('#models', 4);
+  expect(nav.canGoBack()).toBe(false);
+  expect(nav.previousHash()).toBeNull();
+  expect(nav.pop(100)).toBeNull();
+  expect(nav.push('#models', 50)).toEqual({
+    hash: '#models',
+    restoreScroll: 0,
+    restored: false,
+  });
+  nav.push('#model/m1', 640);
+  expect(nav.canGoBack()).toBe(true);
+  expect(nav.depth()).toBe(1);
+  expect(nav.previousHash()).toBe('#models');
+  nav.replace('#model/m1?series=studio', 120);
+  nav.push('#album/a1', 320);
+  expect(nav.depth()).toBe(2);
+  expect(nav.pop(80)).toEqual({
+    hash: '#model/m1?series=studio',
+    restoreScroll: 320,
+    restored: true,
+  });
+  expect(nav.syncExternalHash('#model/m1?series=studio', 320)).toEqual({
+    action: 'noop',
+    restoreScroll: null,
+    restored: false,
+  });
+  expect(nav.syncExternalHash('#album/a1', 320)).toEqual({
+    action: 'forward',
+    restoreScroll: 80,
+    restored: true,
+  });
+  // Breadcrumb jump directly to earlier ancestor restores its saved scroll
+  expect(nav.syncExternalHash('#models', 95)).toEqual({
+    action: 'back',
+    restoreScroll: 640,
+    restored: true,
+  });
+  expect(nav.syncExternalHash('#model/m1?series=studio', 640)).toEqual({
+    action: 'forward',
+    restoreScroll: 320,
+    restored: true,
+  });
+  expect(nav.syncExternalHash('#models', 320)).toEqual({
+    action: 'back',
+    restoreScroll: 640,
+    restored: true,
+  });
+  // External push to unseen hash & maxEntries clamping
+  expect(nav.syncExternalHash('#likes', 100)).toMatchObject({
+    action: 'push',
+    restoreScroll: 0,
+    restored: false,
+  });
+  nav.push('#s1', 10);
+  nav.push('#s2', 20);
+  nav.push('#s3', 30);
+  nav.push('#s4', 40);
+  expect(nav.depth()).toBeLessThanOrEqual(3);
+  nav.root('#series/studio/models', 40);
+  expect(nav.canGoBack()).toBe(false);
+  expect(nav.current().hash).toBe('#series/studio/models');
+
+  // Deep-link fallback back routes
+  expect(
+    resolveFallbackBackRoute(
+      { page: 'album', id: 'a1' },
+      { album: { model: 'm1', modelName: 'Clara Lin', series: 'studio' } },
+    ),
+  ).toEqual({
+    route: { page: 'model', id: 'm1', series: 'studio' },
+    label: 'Back to Clara Lin',
+  });
+  expect(
+    resolveFallbackBackRoute(
+      { page: 'model', id: 'm1', series: 'studio' },
+      { seriesName: 'Studio Archive' },
+    ),
+  ).toEqual({
+    route: { page: 'series', id: 'studio', view: 'models' },
+    label: 'Back to Studio Archive',
+  });
+  expect(resolveFallbackBackRoute({ page: 'model', id: 'm1' })).toEqual({
+    route: { page: 'models' },
+    label: 'Back to Models',
+  });
+  expect(resolveFallbackBackRoute({ page: 'models' })).toBeNull();
 });

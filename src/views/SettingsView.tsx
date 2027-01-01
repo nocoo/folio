@@ -1,8 +1,7 @@
 import { Badge, Button, Input, LayerCard, Switch } from '@nocoo/basalt';
-import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { Lock, RefreshCw } from '@nocoo/basalt/icons';
 import type { SeriesPayload, Settings } from '../api/types';
-import { Choice } from '../components/ui';
+import { Choice, FolioPageHeader } from '../components/ui';
 
 const scannedLabel = (data: SeriesPayload) => {
   const last = data.stats.lastScan;
@@ -18,6 +17,8 @@ export function SettingsView({
   settings,
   data,
   scanning,
+  onBack,
+  backLabel,
   save,
   scan,
   lock,
@@ -25,6 +26,8 @@ export function SettingsView({
   settings: Settings | null;
   data: SeriesPayload;
   scanning: boolean;
+  onBack?: () => void;
+  backLabel?: string;
   save: (patch: Partial<Settings>) => void;
   scan: () => void;
   lock: () => void;
@@ -37,7 +40,7 @@ export function SettingsView({
 
   return (
     <div className="page-stack settings-stack view-enter">
-      <PageHeader title="Settings" />
+      <FolioPageHeader title="Settings" onBack={onBack} backLabel={backLabel} />
 
       <LayerCard>
         <LayerCard.Header divided>

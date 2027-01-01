@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Input,
@@ -10,7 +10,6 @@ import {
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { FilterChip } from '@nocoo/basalt/components/filter-bar';
-import { PageHeader } from '@nocoo/basalt/components/page-header';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import {
   FolderOpen,
@@ -30,6 +29,7 @@ import type {
 import {
   ALBUM_SORTS,
   PAGE_SIZE,
+  type PageStateCache,
   SERIES_MODEL_SORTS,
   type SeriesViewMode,
   albumCaption,
@@ -43,6 +43,7 @@ import {
 import {
   Choice,
   CurationActions,
+  FolioPageHeader,
   GalleryCard,
   Loading,
   MultiFilter,
@@ -52,12 +53,32 @@ import {
 } from '../components/ui';
 import { useCurationController } from '../components/curation-context';
 
+type ArchiveSnapshot = {
+  search: string;
+  selectedGroups: string[];
+  kindFilter: string;
+  curationFilter: string;
+  letter: string;
+  modelSort: string;
+  albumSort: string;
+  page: number;
+  seriesDetail: Series | null;
+  modelsPage: PageResult<Model>;
+  albumsPage: PageResult<AlbumSummary>;
+  modelsQuerySig: string;
+  albumsQuerySig: string;
+  scanRevision: number;
+};
+
 export function ArchiveView({
   client,
   archive,
   seriesId,
   viewMode,
   scanRevision,
+  pageCache,
+  onBack,
+  backLabel,
   onChangeViewMode,
   onOpenModel,
   onOpenAlbum,
@@ -70,6 +91,9 @@ export function ArchiveView({
   seriesId: string;
   viewMode: SeriesViewMode;
   scanRevision: number;
+  pageCache?: PageStateCache;
+  onBack?: () => void;
+  backLabel?: string;
   onChangeViewMode: (mode: SeriesViewMode) => void;
   onOpenModel: (m: Model, seriesScope?: string) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
@@ -78,39 +102,72 @@ export function ArchiveView({
   onScrollTop: () => void;
 }) {
   const curationController = useCurationController();
-  const [search, setSearch] = useState('');
-  const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
-  const [kindFilter, setKindFilter] = useState('all');
-  const [curationFilter, setCurationFilter] = useState('all');
-  const [letter, setLetter] = useState('');
-  const [modelSort, setModelSort] = useState('albums:desc');
-  const [albumSort, setAlbumSort] = useState('latest:desc');
-  const [page, setPage] = useState(1);
+  const resolvedSeriesId =
+    archive.series.find((s) => s.id === seriesId)?.id ||
+    archive.series[0]?.id ||
+    seriesId;
+  const cacheKey = `series:${resolvedSeriesId}`;
+  const initialRef = useRef<ArchiveSnapshot | undefined>(
+    pageCache?.get<ArchiveSnapshot>(cacheKey),
+  );
+  const initial = initialRef.current;
 
-  const [seriesDetail, setSeriesDetail] = useState<Series | null>(null);
-  const [modelsPage, setModelsPage] = useState<PageResult<Model>>(() =>
-    emptyPage<Model>(PAGE_SIZE),
+  const [search, setSearch] = useState(() => initial?.search ?? '');
+  const [selectedGroups, setSelectedGroups] = useState<string[]>(
+    () => initial?.selectedGroups ?? [],
   );
-  const [albumsPage, setAlbumsPage] = useState<PageResult<AlbumSummary>>(() =>
-    emptyPage<AlbumSummary>(PAGE_SIZE),
+  const [kindFilter, setKindFilter] = useState(
+    () => initial?.kindFilter ?? 'all',
   );
-  const [loading, setLoading] = useState(true);
+  const [curationFilter, setCurationFilter] = useState(
+    () => initial?.curationFilter ?? 'all',
+  );
+  const [letter, setLetter] = useState(() => initial?.letter ?? '');
+  const [modelSort, setModelSort] = useState(
+    () => initial?.modelSort ?? 'albums:desc',
+  );
+  const [albumSort, setAlbumSort] = useState(
+    () => initial?.albumSort ?? 'latest:desc',
+  );
+  const [page, setPage] = useState(() => initial?.page ?? 1);
+
+  const [seriesDetail, setSeriesDetail] = useState<Series | null>(
+    () => initial?.seriesDetail ?? null,
+  );
+  const [modelsPage, setModelsPage] = useState<PageResult<Model>>(
+    () => initial?.modelsPage ?? emptyPage<Model>(PAGE_SIZE),
+  );
+  const [albumsPage, setAlbumsPage] = useState<PageResult<AlbumSummary>>(
+    () => initial?.albumsPage ?? emptyPage<AlbumSummary>(PAGE_SIZE),
+  );
 
   const active =
-    seriesDetail?.id === seriesId
+    seriesDetail?.id === resolvedSeriesId
       ? seriesDetail
-      : archive.series.find((s) => s.id === seriesId) || archive.series[0];
-  const resolvedSeriesId = active?.id || seriesId;
-
-  useEffect(() => {
-    setSelectedGroups([]);
-    setKindFilter('all');
-    setLetter('');
-    setPage(1);
-  }, [resolvedSeriesId]);
+      : archive.series.find((s) => s.id === resolvedSeriesId) ||
+        archive.series[0];
 
   const effectiveKind =
     viewMode === 'albums' && kindFilter === 'video' ? 'all' : kindFilter;
+
+  const querySig = JSON.stringify([
+    resolvedSeriesId,
+    viewMode,
+    search.trim(),
+    selectedGroups,
+    effectiveKind,
+    curationFilter,
+    letter,
+    viewMode === 'albums' ? albumSort : modelSort,
+    page,
+    scanRevision,
+  ]);
+  const [loading, setLoading] = useState(() => {
+    if (!initial) return true;
+    const matchedSig =
+      viewMode === 'albums' ? initial.albumsQuerySig : initial.modelsQuerySig;
+    return matchedSig !== querySig;
+  });
 
   useEffect(() => {
     if (viewMode === 'albums' && kindFilter === 'video') {
@@ -118,9 +175,7 @@ export function ArchiveView({
     }
   }, [viewMode, kindFilter]);
 
-  useEffect(() => {
-    setPage(1);
-  }, [
+  const filterKey = JSON.stringify([
     viewMode,
     search,
     selectedGroups,
@@ -130,9 +185,26 @@ export function ArchiveView({
     modelSort,
     albumSort,
   ]);
+  const prevFilterKeyRef = useRef(filterKey);
+  useEffect(() => {
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      setPage(1);
+    }
+  }, [filterKey]);
 
   useEffect(() => {
     if (!resolvedSeriesId) return;
+    const cached = pageCache?.get<ArchiveSnapshot>(cacheKey);
+    const cachedSig =
+      viewMode === 'albums' ? cached?.albumsQuerySig : cached?.modelsQuerySig;
+    if (cached && cachedSig === querySig) {
+      if (cached.seriesDetail) setSeriesDetail(cached.seriesDetail);
+      if (viewMode === 'albums') setAlbumsPage(cached.albumsPage);
+      else setModelsPage(cached.modelsPage);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     const activeSort = parseSortValue(
@@ -175,6 +247,23 @@ export function ArchiveView({
             ]);
             setSeriesDetail(res.series);
             setAlbumsPage(res);
+            const prev = pageCache?.get<ArchiveSnapshot>(cacheKey);
+            pageCache?.set<ArchiveSnapshot>(cacheKey, {
+              search,
+              selectedGroups,
+              kindFilter,
+              curationFilter,
+              letter,
+              modelSort,
+              albumSort,
+              page,
+              seriesDetail: res.series,
+              modelsPage: prev?.modelsPage ?? emptyPage<Model>(PAGE_SIZE),
+              albumsPage: res,
+              modelsQuerySig: prev?.modelsQuerySig ?? '',
+              albumsQuerySig: querySig,
+              scanRevision,
+            });
           })
         : client.seriesModels(resolvedSeriesId, params).then((res) => {
             if (cancelled) return;
@@ -194,6 +283,24 @@ export function ArchiveView({
             ]);
             setSeriesDetail(res.series);
             setModelsPage(res);
+            const prev = pageCache?.get<ArchiveSnapshot>(cacheKey);
+            pageCache?.set<ArchiveSnapshot>(cacheKey, {
+              search,
+              selectedGroups,
+              kindFilter,
+              curationFilter,
+              letter,
+              modelSort,
+              albumSort,
+              page,
+              seriesDetail: res.series,
+              modelsPage: res,
+              albumsPage:
+                prev?.albumsPage ?? emptyPage<AlbumSummary>(PAGE_SIZE),
+              modelsQuerySig: querySig,
+              albumsQuerySig: prev?.albumsQuerySig ?? '',
+              scanRevision,
+            });
           });
 
     void req
@@ -209,17 +316,21 @@ export function ArchiveView({
     };
   }, [
     client,
+    cacheKey,
     resolvedSeriesId,
     viewMode,
     search,
     selectedGroups,
+    kindFilter,
     effectiveKind,
     curationFilter,
     letter,
     modelSort,
     albumSort,
     page,
+    querySig,
     scanRevision,
+    pageCache,
     curationController,
     onError,
   ]);
@@ -276,9 +387,11 @@ export function ArchiveView({
 
   return (
     <div className="page-stack view-enter">
-      <PageHeader
+      <FolioPageHeader
         title={active?.name || 'Archive'}
         description={summary}
+        onBack={onBack}
+        backLabel={backLabel}
         actions={
           active ? (
             <CurationActions
