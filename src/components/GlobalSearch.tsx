@@ -24,6 +24,7 @@ import {
 import { type Client, THUMB_SMALL, thumb, thumbById } from '../api/client';
 import type {
   AlbumSummary,
+  CinemaTitle,
   ImageItem,
   Model,
   SearchResponse,
@@ -39,6 +40,7 @@ export function GlobalSearch({
   client,
   onSelectSeries,
   onSelectModel,
+  onSelectTitle,
   onSelectAlbum,
   onSelectVideo,
   onSelectImage,
@@ -50,6 +52,7 @@ export function GlobalSearch({
   client: Client;
   onSelectSeries: (s: Series) => void;
   onSelectModel: (m: Model) => void;
+  onSelectTitle?: (t: CinemaTitle) => void;
   onSelectAlbum: (a: AlbumSummary) => void;
   onSelectVideo: (v: Video) => void;
   onSelectImage: (img: ImageItem, list: ImageItem[]) => void;
@@ -157,10 +160,41 @@ export function GlobalSearch({
                 <Camera size={15} strokeWidth={1.5} aria-hidden="true" />
                 <span className="search-item-label">{s.name}</span>
                 <CommandItemMeta>
-                  {plural(s.models, 'model')} · {plural(s.albums, 'set')}
+                  {s.domain === 'cinema'
+                    ? plural(s.titles || 0, 'title')
+                    : `${plural(s.models, 'model')} · ${plural(s.albums, 'set')}`}
                 </CommandItemMeta>
                 <CommandItemTrailing>
-                  <Badge variant="outline">Series</Badge>
+                  <Badge variant="outline">
+                    {s.domain === 'cinema' ? 'Cinema' : 'Series'}
+                  </Badge>
+                </CommandItemTrailing>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+
+        {matched && (result.titles?.length || 0) > 0 && onSelectTitle && (
+          <CommandGroup heading={`Cinema · ${result.counts.title || 0}`}>
+            {(result.titles || []).map((t) => (
+              <CommandItem
+                key={`title:${t.id}`}
+                value={`title:${t.id}`}
+                onSelect={() => closeAnd(() => onSelectTitle(t))}
+              >
+                <Film size={15} strokeWidth={1.5} aria-hidden="true" />
+                <span className="search-item-label">{t.title}</span>
+                <CommandItemMeta>
+                  {t.seriesName}
+                  {t.year ? ` · ${t.year}` : ''}
+                  {t.resolution ? ` · ${t.resolution}` : ''}
+                </CommandItemMeta>
+                <CommandItemTrailing>
+                  <Badge variant="outline">
+                    {t.primaryContainer
+                      ? t.primaryContainer.toUpperCase()
+                      : 'Cinema'}
+                  </Badge>
                 </CommandItemTrailing>
               </CommandItem>
             ))}

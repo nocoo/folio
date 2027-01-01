@@ -61,12 +61,129 @@ await fs.mkdir(videos, { recursive: true });
 for (const name of ['HD1300 Clara Lin.mp4', 'HD1301 Clara Lin.wmv'])
   await fs.writeFile(path.join(videos, name), 'local fixture');
 
+// Synthetic multi-root Cinema fixture (Contract A: movie/education/children, Contract B: tv)
+const moviesRoot = path.join(fixture, 'movies');
+const CINEMA_MOVIE_COUNT = 108;
+for (let i = 0; i < CINEMA_MOVIE_COUNT; i++) {
+  const folder =
+    i === 0
+      ? '004 蝙蝠侠：黑暗骑士 The Dark Knight (2008) 4K HDR'
+      : i === 1
+        ? '指环王1 60FPS (2001)'
+        : i === 2
+          ? '沙丘2 Dune Part Two (2024) 4K DoVi'
+          : `电影样本${String(i).padStart(3, '0')} Sample Film ${String(i).padStart(3, '0')} (${1990 + (i % 35)}) ${i % 2 === 0 ? '4K' : '1080p'}`;
+  const dir = path.join(moviesRoot, 'movie', folder);
+  await fs.mkdir(dir, { recursive: true });
+  if (i === 1) {
+    await fs.writeFile(path.join(dir, 'LOTR.Part1.1080p.mkv'), 'mock-part1');
+    await fs.writeFile(path.join(dir, 'LOTR.Part2.1080p.mkv'), 'mock-part2');
+    await fs.writeFile(path.join(dir, 'LOTR.Part1.zh.ass'), 'sub');
+  } else {
+    const ext = i % 3 === 0 ? 'mp4' : 'mkv';
+    await fs.writeFile(
+      path.join(
+        dir,
+        `Video.${i}.${i % 2 === 0 ? '2160p.HDR' : '1080p'}.${ext}`,
+      ),
+      'mock-movie',
+    );
+    if (i % 2 === 0) {
+      await fs.writeFile(path.join(dir, `Video.${i}.chs.eng.srt`), 'sub');
+    }
+  }
+}
+for (const season of ['S01', 'S02']) {
+  const sDir = path.join(moviesRoot, 'tv', 'Friends 老友记 (1994)', season);
+  await fs.mkdir(sDir, { recursive: true });
+  await fs.writeFile(
+    path.join(sDir, `Friends.${season}E01.1080p.mkv`),
+    'mock-ep',
+  );
+  await fs.writeFile(
+    path.join(sDir, `Friends.${season}E01.chs.eng.srt`),
+    'sub',
+  );
+}
+await fs.mkdir(path.join(moviesRoot, 'education', '何以中国 (2023) 4K'), {
+  recursive: true,
+});
+await fs.writeFile(
+  path.join(moviesRoot, 'education', '何以中国 (2023) 4K', 'E01.2160p.mp4'),
+  'mock-edu',
+);
+await fs.mkdir(
+  path.join(moviesRoot, 'children', '龙猫 My Neighbor Totoro (1988)'),
+  {
+    recursive: true,
+  },
+);
+await fs.writeFile(
+  path.join(
+    moviesRoot,
+    'children',
+    '龙猫 My Neighbor Totoro (1988)',
+    'Totoro.1988.1080p.mkv',
+  ),
+  'mock-children',
+);
+
 const server = await createApp({
   mediaRoot: media,
   dataDir: data,
   dist: path.join(root, 'dist'),
 });
 server.folio.repo.setSeriesEnabled('portfolio', true);
+server.folio.repo.upsertRoot({
+  id: 'movies',
+  name: 'Cinema Volume',
+  path: moviesRoot,
+});
+for (const lib of [
+  {
+    id: 'movies',
+    name: 'Movies',
+    uiPreset: 'movie',
+    dir: 'movie',
+    kind: 'cinema_folder',
+    group: 'Movies',
+  },
+  {
+    id: 'tv',
+    name: 'TV',
+    uiPreset: 'tv',
+    dir: 'tv',
+    kind: 'cinema_tv',
+    group: 'TV',
+  },
+  {
+    id: 'education',
+    name: 'Education',
+    uiPreset: 'education',
+    dir: 'education',
+    kind: 'cinema_folder',
+    group: 'Education',
+  },
+  {
+    id: 'children',
+    name: 'Children',
+    uiPreset: 'children',
+    dir: 'children',
+    kind: 'cinema_folder',
+    group: 'Children',
+  },
+]) {
+  server.folio.repo.upsertSeries({
+    id: lib.id,
+    name: lib.name,
+    domain: 'cinema',
+    uiPreset: lib.uiPreset,
+    rootId: 'movies',
+    adapter: 'cinema',
+    enabled: true,
+    sources: [{ dir: lib.dir, kind: lib.kind, group: lib.group }],
+  });
+}
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 await server.folio.refresh();
 const url = `http://127.0.0.1:${server.address().port}`;
@@ -897,6 +1014,78 @@ try {
       await page
         .getByRole('dialog', { name: 'Image viewer' })
         .waitFor({ state: 'hidden' });
+    }
+
+    if (width >= 768) {
+      await page
+        .getByRole('button', { name: /Movies/ })
+        .first()
+        .click();
+    } else {
+      await page.getByRole('button', { name: 'Open navigation' }).click();
+      await page
+        .getByRole('dialog')
+        .getByRole('button', { name: /Movies/ })
+        .click();
+    }
+    await page.getByRole('heading', { name: 'Movies', level: 1 }).waitFor();
+    await page.locator('[data-cinema-card="true"]').first().waitFor();
+    // Phase 1 invariant: CinemaCard renders typographic cards with zero poster <img> tags
+    const cinemaImgs = await page
+      .locator('[data-cinema-card="true"] img')
+      .count();
+    assert.equal(
+      cinemaImgs,
+      0,
+      `${width} CinemaCard must not render poster <img> tags in Phase 1`,
+    );
+    await verifyAlignedGrid(
+      '[data-cinema-card="true"]',
+      `cinema-movies@${width}`,
+    );
+    await checkLayout(page, 'cinema-movies', width);
+
+    if (width === 1440) {
+      // Verify Cinema sidebar group exists alongside Models & Series
+      const hasCinemaGroup = await page.evaluate(() =>
+        [
+          ...document.querySelectorAll(
+            'aside [data-slot="sidebar-group-label"]',
+          ),
+        ].some((el) =>
+          /^Cinema(?:\s|\d|$)/i.test(el.textContent?.trim() || ''),
+        ),
+      );
+      assert.equal(hasCinemaGroup, true, 'Expected Cinema sidebar group');
+
+      // Filter by Pinyin letter B -> 蝙蝠侠：黑暗骑士
+      await page
+        .getByRole('group', { name: 'Filter by letter' })
+        .getByRole('button', { name: 'B', exact: true })
+        .click();
+      await page.waitForFunction(() => {
+        const titles = [...document.querySelectorAll('.cinema-card-title')].map(
+          (h) => h.textContent?.trim(),
+        );
+        return titles.length === 1 && titles[0] === '蝙蝠侠：黑暗骑士';
+      });
+      await page
+        .getByRole('group', { name: 'Filter by letter' })
+        .getByRole('button', { name: 'All', exact: true })
+        .click();
+
+      // Open TV library -> open Friends -> verify Season 1 & Season 2 tabs
+      await page.getByRole('button', { name: /TV/ }).first().click();
+      await page.getByRole('heading', { name: 'TV', level: 1 }).waitFor();
+      await page
+        .locator('[data-cinema-card="true"]')
+        .filter({ hasText: '老友记' })
+        .locator('.cinema-card-trigger')
+        .click();
+      await page.getByRole('heading', { name: '老友记', level: 1 }).waitFor();
+      await page.getByRole('tab', { name: /Season 1/ }).waitFor();
+      await page.getByRole('tab', { name: /Season 2/ }).waitFor();
+      await checkLayout(page, 'cinema-tv-detail', width);
     }
 
     if (width >= 768) {

@@ -1,6 +1,19 @@
+import { useState } from 'react';
 import { Badge, Button, Input, LayerCard, Switch } from '@nocoo/basalt';
-import { Lock, RefreshCw } from '@nocoo/basalt/icons';
-import type { SeriesPayload, Settings } from '../api/types';
+import {
+  FolderPlus,
+  HardDrive,
+  Lock,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from '@nocoo/basalt/icons';
+import type {
+  MediaRoot,
+  SeriesPayload,
+  SeriesUiPreset,
+  Settings,
+} from '../api/types';
 import { Choice, FolioPageHeader } from '../components/ui';
 
 const scannedLabel = (data: SeriesPayload) => {
@@ -22,6 +35,11 @@ export function SettingsView({
   save,
   scan,
   lock,
+  onAddRoot,
+  onDeleteRoot,
+  onAddCinemaLibrary,
+  onToggleSeries,
+  onDeleteSeries,
 }: {
   settings: Settings | null;
   data: SeriesPayload;
@@ -31,12 +49,92 @@ export function SettingsView({
   save: (patch: Partial<Settings>) => void;
   scan: () => void;
   lock: () => void;
+  onAddRoot?: (root: {
+    id: string;
+    name: string;
+    path: string;
+  }) => Promise<void>;
+  onDeleteRoot?: (id: string) => Promise<void>;
+  onAddCinemaLibrary?: (config: {
+    id: string;
+    name: string;
+    uiPreset: SeriesUiPreset;
+    rootId: string | null;
+    dir: string;
+    kind: 'cinema_folder' | 'cinema_tv';
+    group: string;
+  }) => Promise<void>;
+  onToggleSeries?: (id: string, enabled: boolean) => Promise<void>;
+  onDeleteSeries?: (id: string) => Promise<void>;
 }) {
-  const sources =
-    settings?.series
-      ?.filter((s) => s.enabled)
-      .flatMap((s) => s.sources.map((source) => ({ id: s.id, ...source }))) ??
-    [];
+  const roots: MediaRoot[] = settings?.roots ?? [];
+  const allSeries = settings?.series ?? [];
+  const visualSeries = allSeries.filter((s) => s.domain !== 'cinema');
+  const cinemaSeries = allSeries.filter((s) => s.domain === 'cinema');
+  const sources = visualSeries
+    .filter((s) => s.enabled)
+    .flatMap((s) => s.sources.map((source) => ({ id: s.id, ...source })));
+
+  const [rootId, setRootId] = useState('');
+  const [rootName, setRootName] = useState('');
+  const [rootPath, setRootPath] = useState('');
+  const [savingRoot, setSavingRoot] = useState(false);
+
+  const [libId, setLibId] = useState('');
+  const [libName, setLibName] = useState('');
+  const [libPreset, setLibPreset] = useState<SeriesUiPreset>('movie');
+  const [libRootId, setLibRootId] = useState<string>('');
+  const [libDir, setLibDir] = useState('');
+  const [libKind, setLibKind] = useState<'cinema_folder' | 'cinema_tv'>(
+    'cinema_folder',
+  );
+  const [savingLib, setSavingLib] = useState(false);
+
+  const handleAddRoot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddRoot || !rootId.trim() || !rootPath.trim()) return;
+    setSavingRoot(true);
+    try {
+      await onAddRoot({
+        id: rootId.trim().toLowerCase(),
+        name: rootName.trim() || rootId.trim(),
+        path: rootPath.trim(),
+      });
+      setRootId('');
+      setRootName('');
+      setRootPath('');
+    } finally {
+      setSavingRoot(false);
+    }
+  };
+
+  const handleAddLibrary = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !onAddCinemaLibrary ||
+      !libId.trim() ||
+      !libName.trim() ||
+      !libDir.trim()
+    )
+      return;
+    setSavingLib(true);
+    try {
+      await onAddCinemaLibrary({
+        id: libId.trim().toLowerCase(),
+        name: libName.trim(),
+        uiPreset: libPreset,
+        rootId: libRootId || null,
+        dir: libDir.trim(),
+        kind: libKind,
+        group: libName.trim(),
+      });
+      setLibId('');
+      setLibName('');
+      setLibDir('');
+    } finally {
+      setSavingLib(false);
+    }
+  };
 
   return (
     <div className="page-stack settings-stack view-enter">
@@ -87,11 +185,11 @@ export function SettingsView({
 
       <LayerCard>
         <LayerCard.Header divided>
-          <LayerCard.Title>Library</LayerCard.Title>
+          <LayerCard.Title>Visual Archive</LayerCard.Title>
         </LayerCard.Header>
         <LayerCard.Body className="settings-body">
           <label className="setting-row">
-            <span>Media root</span>
+            <span>Default media root</span>
             <Input
               key={settings?.mediaRoot || 'root'}
               aria-label="Media root"
@@ -135,6 +233,214 @@ export function SettingsView({
 
       <LayerCard>
         <LayerCard.Header divided>
+          <LayerCard.Title>Cinema Roots &amp; Libraries</LayerCard.Title>
+        </LayerCard.Header>
+        <LayerCard.Body className="settings-body">
+          {roots.length > 0 && (
+            <LayerCard.Well className="source-list">
+              {roots.map((r) => (
+                <div key={r.id} className="source-row">
+                  <span className="source-dir" title={r.path}>
+                    <HardDrive
+                      size={13}
+                      strokeWidth={1.6}
+                      style={{ marginRight: 6, verticalAlign: '-2px' }}
+                      aria-hidden="true"
+                    />
+                    <strong>{r.id}</strong> · {r.path}
+                  </span>
+                  <div className="cinema-settings-row-actions">
+                    <Badge variant="outline">{r.name}</Badge>
+                    {onDeleteRoot && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Remove root ${r.id}`}
+                        onClick={() => void onDeleteRoot(r.id)}
+                      >
+                        <Trash2
+                          size={14}
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </LayerCard.Well>
+          )}
+
+          {onAddRoot && (
+            <form className="cinema-settings-form" onSubmit={handleAddRoot}>
+              <span className="cinema-settings-heading">Add media root</span>
+              <div className="cinema-settings-grid">
+                <Input
+                  aria-label="Root ID"
+                  placeholder="Root ID (e.g. movies)"
+                  value={rootId}
+                  onChange={(e) => setRootId(e.target.value)}
+                />
+                <Input
+                  aria-label="Root label"
+                  placeholder="Label (e.g. Cinema Volume)"
+                  value={rootName}
+                  onChange={(e) => setRootName(e.target.value)}
+                />
+                <Input
+                  aria-label="Root directory path"
+                  placeholder="/path/to/movies"
+                  className="mono-input"
+                  value={rootPath}
+                  onChange={(e) => setRootPath(e.target.value)}
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  loading={savingRoot}
+                  icon={<Plus size={14} strokeWidth={1.6} aria-hidden="true" />}
+                  disabled={!rootId.trim() || !rootPath.trim()}
+                >
+                  Add root
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {cinemaSeries.length > 0 && (
+            <LayerCard.Well className="source-list">
+              {cinemaSeries.map((s) => (
+                <div key={s.id} className="source-row">
+                  <span className="source-dir">
+                    <strong>{s.name}</strong>
+                    {' · '}
+                    {s.sources
+                      .map((src) => `${src.dir} (${src.kind})`)
+                      .join(', ')}
+                  </span>
+                  <div className="cinema-settings-row-actions">
+                    <Badge variant="outline">
+                      {s.rootId || 'default'} · {s.titles || 0} titles
+                    </Badge>
+                    {onToggleSeries && (
+                      <Switch
+                        aria-label={`Enable ${s.name}`}
+                        checked={s.enabled}
+                        onCheckedChange={(checked) =>
+                          void onToggleSeries(s.id, checked)
+                        }
+                      />
+                    )}
+                    {onDeleteSeries && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Remove library ${s.name}`}
+                        onClick={() => void onDeleteSeries(s.id)}
+                      >
+                        <Trash2
+                          size={14}
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </LayerCard.Well>
+          )}
+
+          {onAddCinemaLibrary && (
+            <form className="cinema-settings-form" onSubmit={handleAddLibrary}>
+              <span className="cinema-settings-heading">
+                Add Cinema directory (Contract A / Contract B)
+              </span>
+              <div className="cinema-settings-grid">
+                <Input
+                  aria-label="Library ID"
+                  placeholder="ID (e.g. anime)"
+                  value={libId}
+                  onChange={(e) => setLibId(e.target.value)}
+                />
+                <Input
+                  aria-label="Library name"
+                  placeholder="Name (e.g. Anime)"
+                  value={libName}
+                  onChange={(e) => setLibName(e.target.value)}
+                />
+                <Input
+                  aria-label="Relative directory"
+                  placeholder="Subdir (e.g. anime or .)"
+                  className="mono-input"
+                  value={libDir}
+                  onChange={(e) => setLibDir(e.target.value)}
+                />
+                <Choice
+                  label="Directory structure contract"
+                  value={libKind}
+                  change={(v) => setLibKind(v as 'cinema_folder' | 'cinema_tv')}
+                  options={[
+                    {
+                      value: 'cinema_folder',
+                      label: 'Contract A · 1-level folder',
+                    },
+                    {
+                      value: 'cinema_tv',
+                      label: 'Contract B · 3-level TV',
+                    },
+                  ]}
+                />
+                <Choice
+                  label="Category preset"
+                  value={libPreset}
+                  change={(v) => setLibPreset(v as SeriesUiPreset)}
+                  options={[
+                    { value: 'movie', label: 'Movies' },
+                    { value: 'tv', label: 'TV' },
+                    { value: 'education', label: 'Education' },
+                    { value: 'children', label: 'Children' },
+                  ]}
+                />
+                <Choice
+                  label="Media root"
+                  value={libRootId || '__default__'}
+                  change={(v) => setLibRootId(v === '__default__' ? '' : v)}
+                  options={[
+                    { value: '__default__', label: 'Default media root' },
+                    ...roots.map((r) => ({
+                      value: r.id,
+                      label: `${r.id} (${r.name})`,
+                    })),
+                  ]}
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="secondary"
+                  loading={savingLib}
+                  icon={
+                    <FolderPlus
+                      size={14}
+                      strokeWidth={1.6}
+                      aria-hidden="true"
+                    />
+                  }
+                  disabled={!libId.trim() || !libName.trim() || !libDir.trim()}
+                >
+                  Add library
+                </Button>
+              </div>
+            </form>
+          )}
+        </LayerCard.Body>
+      </LayerCard>
+
+      <LayerCard>
+        <LayerCard.Header divided>
           <LayerCard.Title>Viewing</LayerCard.Title>
         </LayerCard.Header>
         <LayerCard.Body className="settings-body">
@@ -160,7 +466,7 @@ export function SettingsView({
               change={(value) => save({ gridColumns: Number(value) })}
               options={[2, 3, 4, 5, 6].map((n) => ({
                 value: String(n),
-                label: String(n),
+                label: `${n} cols`,
               }))}
             />
           </div>

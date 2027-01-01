@@ -912,3 +912,170 @@ test('HTTP media stays bound to committed archive before scan, rejects tampered 
     await fs.rm(r3Dir, { recursive: true, force: true });
   }
 });
+
+test('Cinema roots, series CRUD, faceted titles API, detail, streaming, curations, and search work end-to-end', async () => {
+  const f = await start({ settings: { pinEnabled: false } });
+  const moviesVol = path.join(f.root, 'movies-vol');
+  try {
+    const mDir = path.join(
+      moviesVol,
+      'movie',
+      '004 蝙蝠侠：黑暗骑士 The Dark Knight (2008) 4K HDR',
+    );
+    await fs.mkdir(mDir, { recursive: true });
+    await fs.writeFile(
+      path.join(mDir, 'The.Dark.Knight.2008.2160p.HDR.mp4'),
+      Buffer.from('0123456789abcdef'),
+    );
+    await fs.writeFile(
+      path.join(mDir, 'The.Dark.Knight.2008.chs.eng.srt'),
+      '1\n00:00:01,000 --> 00:00:02,000\nSub\n',
+    );
+
+    const tvS1 = path.join(moviesVol, 'tv', 'Friends 老友记 (1994)', 'S01');
+    await fs.mkdir(tvS1, { recursive: true });
+    await fs.writeFile(
+      path.join(tvS1, 'Friends.S01E01.1080p.mkv'),
+      Buffer.from('mkv-episode-bytes'),
+    );
+
+    // 1. Add media root via POST /api/roots
+    const addRootRes = await fetch(`${f.url}/api/roots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'movies',
+        name: 'Cinema Volume',
+        path: moviesVol,
+      }),
+    });
+    expect(addRootRes.status).toBe(200);
+    const rootsList = await (await fetch(`${f.url}/api/roots`)).json();
+    expect(rootsList.roots.map((r) => r.id)).toContain('movies');
+
+    // 2. Add Movies (Contract A) and TV (Contract B) libraries via POST /api/series
+    const addMovies = await fetch(`${f.url}/api/series`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'movies',
+        name: 'Movies',
+        domain: 'cinema',
+        uiPreset: 'movie',
+        rootId: 'movies',
+        adapter: 'cinema',
+        enabled: true,
+        sources: [{ dir: 'movie', kind: 'cinema_folder', group: 'Movies' }],
+      }),
+    });
+    expect(addMovies.status).toBe(200);
+
+    const addTv = await fetch(`${f.url}/api/series`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'tv',
+        name: 'TV',
+        domain: 'cinema',
+        uiPreset: 'tv',
+        rootId: 'movies',
+        adapter: 'cinema',
+        enabled: true,
+        sources: [{ dir: 'tv', kind: 'cinema_tv', group: 'TV' }],
+      }),
+    });
+    expect(addTv.status).toBe(200);
+
+    // Cannot delete root while referenced
+    expect(
+      (await fetch(`${f.url}/api/roots/movies`, { method: 'DELETE' })).status,
+    ).toBe(409);
+
+    // 3. Scan via POST /api/scan
+    const scanRes = await fetch(`${f.url}/api/scan`, { method: 'POST' });
+    expect(scanRes.status).toBe(200);
+    const scanBody = await scanRes.json();
+    expect(scanBody.series.find((s) => s.id === 'movies').titles).toBe(1);
+    expect(scanBody.series.find((s) => s.id === 'tv').titles).toBe(1);
+
+    // 4. Query /api/series/movies/titles with facets & filters
+    const moviesRes = await (
+      await fetch(
+        `${f.url}/api/series/movies/titles?resolution=4K&subtitles=bilingual&minYear=2000&maxYear=2010`,
+      )
+    ).json();
+    expect(moviesRes.total).toBe(1);
+    expect(moviesRes.facets.resolutions['4K']).toBe(1);
+    const dk = moviesRes.items[0];
+    expect(dk.title).toBe('蝙蝠侠：黑暗骑士');
+
+    // Global /api/titles lists across all cinema libraries
+    const allTitles = await (await fetch(`${f.url}/api/titles`)).json();
+    expect(allTitles.total).toBe(2);
+
+    // 5. Title detail & Range streaming via /api/cinema/items/:id/stream
+    const detail = await (await fetch(`${f.url}/api/titles/${dk.id}`)).json();
+    expect(detail.items).toHaveLength(1);
+    expect(detail.items[0].subtitles).toHaveLength(1);
+    const itemId = detail.items[0].id;
+
+    const rangeRes = await fetch(`${f.url}/api/cinema/items/${itemId}/stream`, {
+      headers: { Range: 'bytes=0-3' },
+    });
+    expect(rangeRes.status).toBe(206);
+    expect(await rangeRes.text()).toBe('0123');
+
+    const dlRes = await fetch(
+      `${f.url}/api/cinema/items/${itemId}/stream?download=1`,
+    );
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.headers.get('content-disposition')).toContain('attachment');
+
+    // 6. Curations on title & media_item (including underscore entityType!) + Search
+    expect(
+      (
+        await fetch(`${f.url}/api/curations/like/title/${dk.id}`, {
+          method: 'PUT',
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${f.url}/api/curations/mark/media_item/${itemId}`, {
+          method: 'PUT',
+        })
+      ).status,
+    ).toBe(200);
+    const likedTitles = await (
+      await fetch(`${f.url}/api/curations/like/title`)
+    ).json();
+    expect(likedTitles.items[0].id).toBe(dk.id);
+
+    const searchHit = await (
+      await fetch(`${f.url}/api/search?q=Dark+Knight`)
+    ).json();
+    expect(searchHit.counts.title).toBe(1);
+
+    // 7. PATCH & DELETE series, then DELETE root
+    expect(
+      (
+        await fetch(`${f.url}/api/series/tv`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: false }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await fetch(`${f.url}/api/series/tv`, { method: 'DELETE' })).status,
+    ).toBe(200);
+    expect(
+      (await fetch(`${f.url}/api/series/movies`, { method: 'DELETE' })).status,
+    ).toBe(200);
+    expect(
+      (await fetch(`${f.url}/api/roots/movies`, { method: 'DELETE' })).status,
+    ).toBe(200);
+  } finally {
+    await f.close();
+  }
+});

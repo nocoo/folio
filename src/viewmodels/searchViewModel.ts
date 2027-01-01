@@ -12,12 +12,13 @@ export function emptySearchResponse(query = ''): SearchResponse {
     albums: [],
     videos: [],
     images: [],
+    titles: [],
   };
 }
 
 export function firstNonEmptySearchTab(counts: CurationCounts): EntityType {
   for (const tab of CURATION_TABS) {
-    if (counts[tab.value] > 0) return tab.value;
+    if ((counts[tab.value] ?? 0) > 0) return tab.value;
   }
   return 'model';
 }

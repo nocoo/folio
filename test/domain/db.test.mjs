@@ -357,6 +357,8 @@ test('all 5 entity curations, global search across all layers and doctor diagnos
       album: 1,
       video: 1,
       image: 1,
+      title: 0,
+      media_item: 0,
       total: 5,
     });
     expect(summary.marks.image).toBe(1);
@@ -1146,6 +1148,408 @@ test('alphabet letter filter and name sorting support Chinese Pinyin interleaved
       ['白鹿'],
     );
     expect(f.repo.listModels({ letter: 'L' }).items).toEqual([]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('multi-root Cinema Contract A/B scanning, faceted filtering, sorting, curations, search, and v6->v7 migration', async () => {
+  const f = await createMultiSeriesFixture();
+  const moviesRoot = path.join(f.temp, 'movies');
+  const extraRoot = path.join(f.temp, 'extra-cinema');
+  try {
+    // 1. Seed Contract A (movie, education, children) & Contract B (tv) + extra custom root
+    const dkDir = path.join(
+      moviesRoot,
+      'movie',
+      '004 蝙蝠侠：黑暗骑士 The Dark Knight (2008) 4K HDR',
+    );
+    await fs.mkdir(path.join(dkDir, 'Subs'), { recursive: true });
+    await fs.writeFile(
+      path.join(dkDir, 'The.Dark.Knight.2008.2160p.HDR.x265.Atmos.mp4'),
+      Buffer.alloc(4096, 1),
+    );
+    await fs.writeFile(
+      path.join(dkDir, 'Subs', 'The.Dark.Knight.2008.chs.eng.srt'),
+      '1\n00:00:01,000 --> 00:00:02,000\nHi\n',
+    );
+    await fs.writeFile(path.join(dkDir, 'poster.jpg'), Buffer.alloc(128, 2));
+    await fs.writeFile(
+      path.join(dkDir, 'movie.nfo'),
+      '<movie><title>蝙蝠侠：黑暗骑士</title><originaltitle>The Dark Knight</originaltitle><year>2008</year><plot>Gotham plot</plot><genre>Action</genre><uniqueid type="tmdb">155</uniqueid></movie>',
+    );
+
+    const lotrDir = path.join(moviesRoot, 'movie', '指环王1 60FPS (2001)');
+    await fs.mkdir(lotrDir, { recursive: true });
+    await fs.writeFile(
+      path.join(lotrDir, 'LOTR.Part1.1080p.mkv'),
+      Buffer.alloc(2048, 3),
+    );
+    await fs.writeFile(
+      path.join(lotrDir, 'LOTR.Part2.1080p.mkv'),
+      Buffer.alloc(2048, 4),
+    );
+    await fs.writeFile(path.join(lotrDir, 'LOTR.Part1.zh.ass'), 'ass-sub');
+
+    const duneDir = path.join(
+      moviesRoot,
+      'movie',
+      '沙丘2 Dune Part Two (2024) 4K DoVi',
+    );
+    await fs.mkdir(duneDir, { recursive: true });
+    await fs.writeFile(
+      path.join(duneDir, 'Dune.2.2024.2160p.DoVi.HEVC.mkv'),
+      Buffer.alloc(8192, 5),
+    );
+
+    // Empty / subtitle-only folder and orphan .srt at movie/ root must be skipped cleanly
+    await fs.mkdir(path.join(moviesRoot, 'movie', 'EmptyFolder'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(moviesRoot, 'movie', 'EmptyFolder', 'only.srt'),
+      'sub',
+    );
+    await fs.writeFile(path.join(moviesRoot, 'movie', 'orphan.srt'), 'orphan');
+
+    // Contract B: tv/
+    const friendsS1 = path.join(
+      moviesRoot,
+      'tv',
+      'Friends 老友记 (1994)',
+      'S01',
+    );
+    const friendsS2 = path.join(
+      moviesRoot,
+      'tv',
+      'Friends 老友记 (1994)',
+      'S02',
+    );
+    const friendsSp = path.join(
+      moviesRoot,
+      'tv',
+      'Friends 老友记 (1994)',
+      'Specials',
+    );
+    await Promise.all([
+      fs.mkdir(friendsS1, { recursive: true }),
+      fs.mkdir(friendsS2, { recursive: true }),
+      fs.mkdir(friendsSp, { recursive: true }),
+    ]);
+    await fs.writeFile(
+      path.join(friendsS1, 'Friends.S01E01.1080p.mkv'),
+      Buffer.alloc(3000, 6),
+    );
+    await fs.writeFile(
+      path.join(friendsS1, 'Friends.S01E01.chs.eng.srt'),
+      'sub',
+    );
+    await fs.writeFile(
+      path.join(friendsS1, 'Friends.S01E02.1080p.mkv'),
+      Buffer.alloc(3000, 7),
+    );
+    await fs.writeFile(
+      path.join(friendsS2, 'Friends.S02E01.1080p.mkv'),
+      Buffer.alloc(3000, 8),
+    );
+    await fs.writeFile(
+      path.join(friendsSp, 'Friends.S00E01.Reunion.1080p.mp4'),
+      Buffer.alloc(1000, 9),
+    );
+
+    // Extra custom root using dir: '.' (directly pointing at a Contract A folder)
+    await fs.mkdir(path.join(extraRoot, '木鱼水心 史记精讲'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(extraRoot, '木鱼水心 史记精讲', '01.项羽本纪.1080p.mp4'),
+      Buffer.alloc(1024, 10),
+    );
+    await fs.writeFile(
+      path.join(extraRoot, '木鱼水心 史记精讲', '02.高祖本纪.1080p.mp4'),
+      Buffer.alloc(1024, 11),
+    );
+
+    // 2. Register roots and Cinema series
+    const rootRec = f.repo.upsertRoot({
+      id: 'movies',
+      name: 'Cinema Volume',
+      path: moviesRoot,
+    });
+    expect(rootRec.id).toBe('movies');
+    expect(f.repo.listRoots()).toHaveLength(1);
+    f.repo.upsertRoot({
+      id: 'extra',
+      name: 'Extra Docs',
+      path: extraRoot,
+    });
+
+    f.repo.upsertSeries({
+      id: 'movies',
+      name: 'Movies',
+      domain: 'cinema',
+      uiPreset: 'movie',
+      rootId: 'movies',
+      adapter: 'cinema',
+      enabled: true,
+      sources: [{ dir: 'movie', kind: 'cinema_folder', group: 'Movies' }],
+    });
+    f.repo.upsertSeries({
+      id: 'tv',
+      name: 'TV',
+      domain: 'cinema',
+      uiPreset: 'tv',
+      rootId: 'movies',
+      adapter: 'cinema',
+      enabled: true,
+      sources: [{ dir: 'tv', kind: 'cinema_tv', group: 'TV' }],
+    });
+    f.repo.upsertSeries({
+      id: 'docs',
+      name: 'Docs',
+      domain: 'cinema',
+      uiPreset: 'education',
+      rootId: 'extra',
+      adapter: 'cinema',
+      enabled: true,
+      sources: [{ dir: '.', kind: 'cinema_folder', group: 'Docs' }],
+    });
+
+    // Cannot delete a root while referenced by a series
+    expect(() => f.repo.deleteRoot('movies')).toThrow('referenced by');
+
+    // 3. Scan everything across default + external roots
+    await scan({ repo: f.repo, mediaRoot: f.media });
+
+    // Visual archive stays intact & unpolluted
+    expect(f.repo.listModels().total).toBeGreaterThan(0);
+    expect(f.repo.listCinemaTitles({ seriesId: 'movies' }).total).toBe(3);
+    expect(f.repo.listCinemaTitles({ seriesId: 'tv' }).total).toBe(1);
+    expect(f.repo.listCinemaTitles({ seriesId: 'docs' }).total).toBe(1);
+
+    // 4. Verify faceted filters & sorts on Movies
+    const allMovies = f.repo.listCinemaTitles({ seriesId: 'movies' });
+    const movieFacets = f.repo.getCinemaFacets('movies');
+    expect(movieFacets.resolutions['4K']).toBe(2);
+    expect(movieFacets.resolutions['1080p']).toBe(1);
+    expect(movieFacets.kinds.movie).toBe(2);
+    expect(movieFacets.kinds.collection).toBe(1);
+    expect(movieFacets.yearRange).toEqual({ min: 2001, max: 2024 });
+
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', resolution: ['4K'] }).total,
+    ).toBe(2);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', container: ['mp4'] }).total,
+    ).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', kind: ['collection'] })
+        .total,
+    ).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', group: ['Movies'] }).total,
+    ).toBe(3);
+    expect(
+      f.repo.listCinemaTitles({
+        seriesId: 'movies',
+        minYear: 2010,
+        maxYear: 2025,
+      }).total,
+    ).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', minItems: 2, maxItems: 5 })
+        .total,
+    ).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', subtitles: 'bilingual' })
+        .total,
+    ).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', subtitles: 'with' }).total,
+    ).toBe(2);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', subtitles: 'without' })
+        .total,
+    ).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', hdr: 'any' }).total,
+    ).toBe(2);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', hdr: 'DoVi' }).total,
+    ).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', hdr: 'sdr' }).total,
+    ).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', playable: 'direct' }).total,
+    ).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', playable: 'external' })
+        .total,
+    ).toBe(2);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', letter: 'B' }).items[0]
+        .title,
+    ).toBe('蝙蝠侠：黑暗骑士');
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', q: 'Dark Knight' }).total,
+    ).toBe(1);
+
+    // Sorts
+    const byYearDesc = f.repo.listCinemaTitles({
+      seriesId: 'movies',
+      sort: 'year',
+      order: 'desc',
+    });
+    expect(byYearDesc.items[0].year).toBe(2024);
+    const bySizeDesc = f.repo.listCinemaTitles({
+      seriesId: 'movies',
+      sort: 'size',
+      order: 'desc',
+    });
+    expect(bySizeDesc.items[0].title).toBe('沙丘2');
+    const byItemsDesc = f.repo.listCinemaTitles({
+      seriesId: 'movies',
+      sort: 'items',
+      order: 'desc',
+    });
+    expect(byItemsDesc.items[0].kind).toBe('collection');
+    const byAdded = f.repo.listCinemaTitles({
+      seriesId: 'movies',
+      sort: 'added',
+      order: 'desc',
+    });
+    expect(byAdded.total).toBe(3);
+
+    // 5. Inspect TV detail (seasons ordered S01, S02, Specials) + items + subtitles + NFO on movie
+    const tvTitle = f.repo.listCinemaTitles({
+      seriesId: 'tv',
+      sort: 'seasons',
+      order: 'desc',
+    }).items[0];
+    const tvDetail = f.repo.getCinemaTitle(tvTitle.id);
+    expect(tvDetail.seasons.map((s) => s.seasonNumber)).toEqual([1, 2, 0]);
+    expect(tvDetail.items).toHaveLength(4);
+    expect(tvDetail.items[0].subtitles).toHaveLength(1);
+    expect(f.repo.getCinemaItem(tvDetail.items[0].id).filename).toBe(
+      'Friends.S01E01.1080p.mkv',
+    );
+
+    const dkTitle = allMovies.items.find((t) => t.year === 2008);
+    const dkDetail = f.repo.getCinemaTitle(dkTitle.id);
+    expect(dkDetail.title.overview).toBe('Gotham plot');
+    expect(dkDetail.title.genres).toEqual(['Action']);
+    expect(dkDetail.title.tmdbId).toBe(155);
+    expect(
+      Number(
+        f.repo.db
+          .prepare(
+            'SELECT COUNT(*) AS c FROM media_artworks WHERE entity_id = ?',
+          )
+          .get(dkTitle.id).c,
+      ),
+    ).toBe(1);
+
+    // 6. Curations (title & media_item) + global search
+    f.repo.setCuration('like', 'title', dkTitle.id);
+    f.repo.setCuration('mark', 'media_item', dkDetail.items[0].id);
+    expect(f.repo.getCurationSummary().likes.title).toBe(1);
+    expect(f.repo.getCurationSummary().marks.media_item).toBe(1);
+    expect(
+      f.repo.listCinemaTitles({ seriesId: 'movies', liked: true }).total,
+    ).toBe(1);
+    expect(f.repo.listCurations('like', 'title').items[0].id).toBe(dkTitle.id);
+    expect(f.repo.listCurations('mark', 'media_item').items[0].id).toBe(
+      dkDetail.items[0].id,
+    );
+    expect(f.repo.search('蝙蝠侠').counts.title).toBe(1);
+    expect(
+      f.repo.search('蝙蝠侠', { types: ['title'], mode: 'page' }).titles,
+    ).toHaveLength(1);
+
+    // 7. metadata_locked = 1 preserves manual edits across rescan; pruning works; clearArchiveIndex preserves independent roots
+    f.repo.db
+      .prepare(
+        'UPDATE media_titles SET title = ?, metadata_locked = 1 WHERE id = ?',
+      )
+      .run('Manual Dark Knight', dkTitle.id);
+    await fs.rm(duneDir, { recursive: true, force: true });
+    await scan({ repo: f.repo, mediaRoot: f.media, seriesId: 'movies' });
+    expect(f.repo.getCinemaTitle(dkTitle.id).title.title).toBe(
+      'Manual Dark Knight',
+    );
+    expect(f.repo.listCinemaTitles({ seriesId: 'movies' }).total).toBe(2);
+
+    // clearArchiveIndex only clears default visual root, preserving root_id IS NOT NULL Cinema series!
+    f.repo.clearArchiveIndex();
+    expect(f.repo.listCinemaTitles({ seriesId: 'movies' }).total).toBe(2);
+    expect(f.repo.listCinemaTitles({ seriesId: 'tv' }).total).toBe(1);
+
+    // Delete docs series then delete now-unused extra root
+    f.repo.deleteSeries('docs');
+    expect(f.repo.deleteRoot('extra')).toEqual({ deleted: 'extra' });
+    expect(() => f.repo.deleteRoot('nonexistent')).toThrow('not found');
+
+    // 8. Verify live v6 -> v7 SQLite migration upgrades CHECK constraints cleanly
+    const v6Path = path.join(f.temp, 'legacy-v6.db');
+    const { DatabaseSync } = await import('node:sqlite');
+    const rawDb = new DatabaseSync(v6Path);
+    rawDb.exec(`
+      CREATE TABLE archive_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO archive_meta (key, value) VALUES ('schema_version', '6');
+      CREATE TABLE series (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, adapter TEXT NOT NULL DEFAULT 'generic',
+        enabled INTEGER NOT NULL DEFAULT 1, photo_pattern TEXT, video_pattern TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO series (id, name, adapter, enabled, created_at, updated_at)
+      VALUES ('studio', 'Studio', 'studio', 1, 1, 1);
+      CREATE TABLE series_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        dir TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video')),
+        group_name TEXT NOT NULL,
+        found INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(series_id, dir)
+      );
+      INSERT INTO series_sources (series_id, dir, kind, group_name, found, sort_order)
+      VALUES ('studio', 'Studio-Editorial', 'photo', 'Editorial', 1, 0);
+      CREATE TABLE curations (
+        entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image')),
+        entity_id TEXT NOT NULL,
+        action TEXT NOT NULL CHECK (action IN ('like', 'mark')),
+        note TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (entity_type, entity_id, action)
+      );
+      INSERT INTO curations (entity_type, entity_id, action, note, created_at)
+      VALUES ('series', 'studio', 'like', '', 1);
+    `);
+    rawDb.close();
+
+    const migrated = openRepository(v6Path);
+    try {
+      expect(
+        migrated.db.prepare('PRAGMA user_version').get().user_version,
+      ).toBe(7);
+      expect(migrated.getSeries('studio').domain).toBe('visual');
+      // Upgraded CHECK constraint accepts cinema_folder and title curation!
+      migrated.upsertSeries({
+        id: 'm1',
+        name: 'M1',
+        domain: 'cinema',
+        uiPreset: 'movie',
+        adapter: 'cinema',
+        sources: [{ dir: 'movie', kind: 'cinema_folder', group: 'Movies' }],
+      });
+      expect(migrated.getSeries('m1').sources[0].kind).toBe('cinema_folder');
+      expect(migrated.getCurationSummary().likes.series).toBe(1);
+    } finally {
+      migrated.close();
+    }
   } finally {
     await f.cleanup();
   }

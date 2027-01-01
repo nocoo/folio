@@ -5,6 +5,7 @@ import {
   THUMB_MEDIUM,
   THUMB_SMALL,
   buildQuery,
+  cinemaStreamUrl,
   createClient,
   full,
   fullById,
@@ -19,13 +20,17 @@ import type {
 import {
   ALBUM_SORTS,
   ALBUM_SORT_FIELDS,
+  CINEMA_SORT_FIELDS,
+  CINEMA_TV_SORT_FIELDS,
   CURATION_TABS,
   GLOBAL_MODEL_SORT_FIELDS,
+  ITEM_COUNT_PRESETS,
   MAX_PAGE_SIZE,
   PAGE_SIZE,
   SERIES_MODEL_SORT_FIELDS,
   SET_COUNT_PRESETS,
   VIDEO_SORTS,
+  YEAR_PRESETS,
   adjacentIndices,
   albumCaption,
   albumColumns,
@@ -34,6 +39,10 @@ import {
   alignPageSize,
   archiveViewModel,
   authViewModel,
+  buildContainerOptions,
+  buildKindOptions,
+  buildResolutionOptions,
+  cinemaSortFields,
   clearVisibleValues,
   computeFabDodgeOffset,
   computeMasonryAspect,
@@ -53,16 +62,22 @@ import {
   firstNonEmptyCurationTab,
   firstNonEmptySearchTab,
   formatBytes,
+  formatEpisodeCode,
   formatMultiTriggerLabel,
   formatRoute,
   formatSetCountLabel,
   formatSortFieldLabel,
+  formatSubtitleSummary,
+  formatTitleKindLabel,
+  formatYearRangeLabel,
   hasSetCountFilter,
+  hasYearRangeFilter,
   imagesToLightboxPhotos,
   isEditableTarget,
   isFolioHistoryState,
   isGlobalSearchShortcut,
   isSameSetCountRange,
+  isSameYearRange,
   issueRange,
   lightboxState,
   lightboxViewModel,
@@ -121,10 +136,27 @@ test('client builds query strings, calls typed SQLite routes and surfaces ApiErr
   await client.settings();
   await client.saveSettings({ gridColumns: 5 });
   await client.series(true);
+  await client.saveSeries({
+    id: 'movies',
+    name: 'Movies',
+    domain: 'cinema',
+    uiPreset: 'movie',
+    rootId: 'movies',
+    adapter: 'cinema',
+    sources: [{ dir: 'movie', kind: 'cinema_folder', group: 'Movies' }],
+  });
+  await client.updateSeries('movies', { enabled: false });
+  await client.deleteSeries('movies');
+  await client.roots();
+  await client.saveRoot({ id: 'movies', name: 'Movies Vol', path: '/vol/m' });
+  await client.deleteRoot('movies');
   await client.scan('studio');
   await client.scan();
   await client.seriesModels('studio', { page: 2, sort: 'name' });
   await client.seriesAlbums('studio', { page: 1, sort: 'latest' });
+  await client.seriesTitles('movies', { resolution: ['4K'], page: 1 });
+  await client.titles({ q: 'Dune' });
+  await client.title('t1');
   await client.models({ crossSeries: true, pageSize: 50 });
   await client.model('m1', { series: 'studio' });
   await client.albums({ series: 'studio' });
@@ -172,6 +204,10 @@ test('client builds query strings, calls typed SQLite routes and surfaces ApiErr
   );
   expect(fullById('img-1')).toBe('/api/media/image/img-1');
   expect(fullById('img-1', 999)).toBe('/api/media/image/img-1?v=999');
+  expect(cinemaStreamUrl('item-1')).toBe('/api/cinema/items/item-1/stream');
+  expect(cinemaStreamUrl('item-1', true)).toBe(
+    '/api/cinema/items/item-1/stream?download=1',
+  );
 
   const badClient = createClient(() => ok({ error: 'Denied' }, 401));
   await expect(badClient.auth()).rejects.toThrow(ApiError);
@@ -238,11 +274,24 @@ test('router parses and formats clean History API paths without hash', () => {
     q: 'Clara',
   });
   expect(parseRoute('/settings')).toEqual({ page: 'settings' });
+  expect(parseRoute('/cinema/movies')).toEqual({
+    page: 'cinema',
+    id: 'movies',
+  });
+  expect(parseRoute('/cinema/titles/t123')).toEqual({
+    page: 'title',
+    id: 't123',
+  });
   expect(parseRoute('/unknown/path')).toEqual({
     page: 'series',
     id: '',
     view: 'models',
   });
+
+  expect(formatRoute({ page: 'cinema', id: 'movies' })).toBe('/cinema/movies');
+  expect(formatRoute({ page: 'title', id: 't123' })).toBe(
+    '/cinema/titles/t123',
+  );
 
   expect(formatRoute({ page: 'series', id: '', view: 'models' })).toBe('/');
   expect(formatRoute({ page: 'series', id: 'studio', view: 'models' })).toBe(
@@ -420,6 +469,7 @@ test('server-backed 5-layer curation viewmodel handles optimistic toggle and err
   expect(CURATION_TABS.map((t) => t.value)).toEqual([
     'series',
     'model',
+    'title',
     'album',
     'video',
     'image',
@@ -1335,7 +1385,113 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
     route: { page: 'models' },
     label: 'Back to Models',
   });
+  expect(
+    resolveFallbackBackRoute(
+      { page: 'title', id: 't1' },
+      { title: { series: 'movies', seriesName: 'Movies' } },
+    ),
+  ).toEqual({
+    route: { page: 'cinema', id: 'movies' },
+    label: 'Back to Movies',
+  });
   expect(resolveFallbackBackRoute({ page: 'models' })).toBeNull();
+});
+
+test('cinema viewmodel helpers cover year presets, sorts, episode codes, facets, and subtitles', () => {
+  expect(YEAR_PRESETS.length).toBeGreaterThanOrEqual(5);
+  expect(ITEM_COUNT_PRESETS.length).toBeGreaterThanOrEqual(4);
+  expect(cinemaSortFields('movie')).toBe(CINEMA_SORT_FIELDS);
+  expect(cinemaSortFields('tv')).toBe(CINEMA_TV_SORT_FIELDS);
+  expect(cinemaSortFields()).toBe(CINEMA_SORT_FIELDS);
+
+  expect(hasYearRangeFilter({})).toBe(false);
+  expect(hasYearRangeFilter({ min: 2020 })).toBe(true);
+  expect(hasYearRangeFilter({ max: 1999 })).toBe(true);
+  expect(isSameYearRange({ min: 2020 }, { min: 2020 })).toBe(true);
+  expect(isSameYearRange({ min: 2020 }, { min: 2020, max: 2025 })).toBe(false);
+
+  expect(formatYearRangeLabel({})).toBe('All years');
+  expect(formatYearRangeLabel({ min: 2020 })).toBe('2020s');
+  expect(formatYearRangeLabel({ min: 2010, max: 2019 })).toBe('2010s');
+  expect(formatYearRangeLabel({ max: 1989 })).toBe('Classic (≤1989)');
+  expect(formatYearRangeLabel({ min: 2005, max: 2005 })).toBe('2005');
+  expect(formatYearRangeLabel({ min: 2001, max: 2015 })).toBe('2001–2015');
+  expect(formatYearRangeLabel({ min: 2015 })).toBe('2015+');
+  expect(formatYearRangeLabel({ max: 1975 })).toBe('≤1975');
+
+  expect(formatTitleKindLabel('show')).toBe('Series');
+  expect(formatTitleKindLabel('collection')).toBe('Collection');
+  expect(formatTitleKindLabel('movie')).toBe('Film');
+
+  expect(formatEpisodeCode(1, 5)).toBe('S01E05');
+  expect(formatEpisodeCode(null, 3)).toBe('E03');
+  expect(formatEpisodeCode(null, null, 2)).toBe('#02');
+  expect(formatEpisodeCode(null, null)).toBe('#01');
+
+  expect(buildResolutionOptions(null)).toEqual([]);
+  expect(buildContainerOptions(null)).toEqual([]);
+  expect(buildKindOptions(null)).toEqual([]);
+
+  const facets = {
+    resolutions: { '1080p': 10, '4K': 5, unknown: 2, '720p': 0 },
+    containers: { mkv: 12, mp4: 5, avi: 0 },
+    kinds: { movie: 14, collection: 3, show: 0 },
+    groups: { Movies: 17 },
+    hdr: { DoVi: 2, HDR: 3, sdr: 12 },
+    subtitles: { with: 10, bilingual: 6, without: 7 },
+    playable: { direct: 5, external: 12 },
+    yearRange: { min: 1994, max: 2024 },
+  };
+  expect(buildResolutionOptions(facets).map((o) => o.value)).toEqual([
+    '4K',
+    '1080p',
+    'unknown',
+  ]);
+  expect(buildResolutionOptions(facets)[2].label).toBe('Unspecified');
+  expect(buildContainerOptions(facets).map((o) => o.label)).toEqual([
+    'MKV',
+    'MP4',
+  ]);
+  expect(buildKindOptions(facets).map((o) => o.label)).toEqual([
+    'Film',
+    'Collection',
+  ]);
+
+  expect(
+    formatSubtitleSummary({
+      hasSubtitles: false,
+      subtitleCount: 0,
+      hasBilingualSub: false,
+    }),
+  ).toBeNull();
+  expect(
+    formatSubtitleSummary({
+      hasSubtitles: true,
+      subtitleCount: 1,
+      hasBilingualSub: true,
+    }),
+  ).toBe('Bilingual');
+  expect(
+    formatSubtitleSummary({
+      hasSubtitles: true,
+      subtitleCount: 3,
+      hasBilingualSub: true,
+    }),
+  ).toBe('Bilingual · 3');
+  expect(
+    formatSubtitleSummary({
+      hasSubtitles: true,
+      subtitleCount: 1,
+      hasBilingualSub: false,
+    }),
+  ).toBe('Sub');
+  expect(
+    formatSubtitleSummary({
+      hasSubtitles: true,
+      subtitleCount: 2,
+      hasBilingualSub: false,
+    }),
+  ).toBe('2 subs');
 });
 
 test('formatBytes formats zero, invalid, byte, binary unit and rollover sizes cleanly', () => {

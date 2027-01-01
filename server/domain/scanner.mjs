@@ -1,6 +1,29 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { albumIdFor, hashId, imageIdFor, videoIdFor } from './db.mjs';
+import {
+  albumIdFor,
+  artworkIdFor,
+  hashId,
+  imageIdFor,
+  mediaItemIdFor,
+  seasonIdFor,
+  subtitleIdFor,
+  titleIdFor,
+  videoIdFor,
+} from './db.mjs';
+import {
+  classifyLocalArtwork,
+  matchSubtitleToItem,
+  parseCinemaName,
+  parseEpisodeFile,
+  parseLocalNfo,
+  parseSeasonFolder,
+  parseSubtitleMeta,
+  pickBestHdr,
+  pickBestResolution,
+  validCinemaVideo,
+  validSubtitle,
+} from './cinema.mjs';
 import { initialLetter, pinyinSortKey } from './pinyin.mjs';
 import {
   chooseCover,
@@ -234,6 +257,9 @@ async function containedFileStatDetailed(baseReal, absFile) {
 }
 
 async function resolveSourceDetailed(baseReal, source) {
+  if (source.dir === '.' || source.dir === './') {
+    return { status: 'found', name: '', path: baseReal };
+  }
   let entries;
   try {
     entries = await fs.readdir(baseReal, { withFileTypes: true });
@@ -599,6 +625,625 @@ function sourceOwnerDir(row) {
   ).toLocaleLowerCase('en-US');
 }
 
+async function readOptionalNfo(baseReal, absPath) {
+  try {
+    const stat = await containedFileStatDetailed(baseReal, absPath);
+    if (!stat.ok || stat.sizeBytes > 256 * 1024) return null;
+    const text = await fs.readFile(stat.realPath, 'utf8');
+    return parseLocalNfo(text);
+  } catch {
+    return null;
+  }
+}
+
+async function readSubtitleSubdir(baseReal, parentAbs, relPrefix) {
+  const subs = [];
+  let entries;
+  try {
+    entries = await fs.readdir(parentAbs, { withFileTypes: true });
+  } catch {
+    return subs;
+  }
+  for (const entry of entries) {
+    if (ignore(entry.name) || !validSubtitle(entry.name)) continue;
+    const stat = await containedFileStatDetailed(
+      baseReal,
+      path.join(parentAbs, entry.name),
+    );
+    if (!stat.ok) continue;
+    subs.push({
+      filename: entry.name,
+      relPath: `${relPrefix}/${entry.name}`,
+      sizeBytes: stat.sizeBytes,
+      mtimeMs: stat.mtimeMs,
+      ...parseSubtitleMeta(entry.name),
+    });
+  }
+  return subs;
+}
+
+function summarizeCinemaItems(items, folderParsed) {
+  const containerCounts = new Map();
+  const containers = [];
+  const resolutions = [folderParsed.resolution];
+  const hdrs = [folderParsed.hdrTag];
+  let videoCodecTag = folderParsed.videoCodecTag;
+  let audioTag = folderParsed.audioTag;
+  let sizeBytes = 0;
+  let latestMtimeMs = 0;
+  let subtitleCount = 0;
+  let hasBilingualSub = false;
+  const subLangSet = new Set();
+  let directCount = 0;
+
+  for (const item of items) {
+    sizeBytes += item.sizeBytes;
+    if (item.mtimeMs > latestMtimeMs) latestMtimeMs = item.mtimeMs;
+    if (item.container) {
+      const c = item.container.toLowerCase();
+      containerCounts.set(c, (containerCounts.get(c) || 0) + 1);
+      if (!containers.includes(c)) containers.push(c);
+    }
+    if (item.resolution) resolutions.push(item.resolution);
+    if (item.hdrTag) hdrs.push(item.hdrTag);
+    if (!videoCodecTag && item.videoCodec) videoCodecTag = item.videoCodec;
+    if (!audioTag && item.audioCodec) audioTag = item.audioCodec;
+    if (item.webPlayable) directCount++;
+    subtitleCount += item.subtitles.length;
+    for (const sub of item.subtitles) {
+      if (sub.isBilingual) hasBilingualSub = true;
+      if (sub.lang) subLangSet.add(sub.lang);
+    }
+  }
+
+  let primaryContainer = '';
+  let maxCount = 0;
+  for (const [c, cnt] of containerCounts) {
+    if (cnt > maxCount) {
+      maxCount = cnt;
+      primaryContainer = c;
+    }
+  }
+
+  return {
+    resolution: pickBestResolution(resolutions),
+    hdrTag: pickBestHdr(hdrs),
+    primaryContainer,
+    containers,
+    videoCodecTag: videoCodecTag || null,
+    audioTag: audioTag || null,
+    hasSubtitles: subtitleCount > 0,
+    subtitleCount,
+    subtitleLangs: [...subLangSet].sort(),
+    hasBilingualSub,
+    webPlayable: items.length > 0 && directCount === items.length,
+    sizeBytes,
+    latestMtimeMs,
+  };
+}
+
+function joinRel(prefix, part) {
+  return prefix ? `${prefix}/${part}` : part;
+}
+
+async function scanCinemaSeriesDisk({ adapter, baseReal }) {
+  const sourceStatus = [];
+  const readableSources = [];
+  const titles = [];
+  const readErrors = [];
+  const failedTitleDirs = new Set();
+
+  for (const source of adapter.sources) {
+    if (source.kind !== 'cinema_folder' && source.kind !== 'cinema_tv') {
+      continue;
+    }
+    const located = await resolveSourceDetailed(baseReal, source);
+    if (located.status !== 'found') {
+      if (located.status === 'io') {
+        readErrors.push({
+          seriesId: adapter.id,
+          sourceDir: source.dir,
+          relPath: source.dir,
+          code: located.error?.code || 'IO_ERROR',
+          message: located.error?.message || 'Unable to read source directory',
+        });
+      }
+      sourceStatus.push({ dir: source.dir, found: false });
+      continue;
+    }
+    sourceStatus.push({ dir: source.dir, found: true });
+
+    let topEntries;
+    try {
+      topEntries = await fs.readdir(located.path, { withFileTypes: true });
+    } catch (error) {
+      readErrors.push({
+        seriesId: adapter.id,
+        sourceDir: source.dir,
+        relPath: located.name || source.dir,
+        code: error?.code || 'IO_ERROR',
+        message: error?.message || 'Unable to list source directory',
+      });
+      continue;
+    }
+
+    readableSources.push({
+      dir: source.dir,
+      locatedName: located.name,
+      kind: source.kind,
+    });
+
+    const folderEntries = topEntries
+      .filter((e) => !ignore(e.name) && (e.isDirectory() || e.isSymbolicLink()))
+      .sort((a, b) => naturalSort(a.name, b.name));
+
+    for (const folder of folderEntries) {
+      const folderRel = joinRel(located.name, folder.name);
+      const folderCheck = await containedDirDetailed(
+        baseReal,
+        path.join(located.path, folder.name),
+      );
+      if (!folderCheck.ok) {
+        if (folderCheck.reason === 'io') {
+          failedTitleDirs.add(folderRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: folderRel,
+            code: folderCheck.error?.code || 'IO_ERROR',
+            message: folderCheck.error?.message || 'Unable to inspect folder',
+          });
+        }
+        continue;
+      }
+
+      if (source.kind === 'cinema_folder') {
+        let entries;
+        try {
+          entries = await fs.readdir(folderCheck.path, { withFileTypes: true });
+        } catch (error) {
+          failedTitleDirs.add(folderRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: folderRel,
+            code: error?.code || 'IO_ERROR',
+            message: error?.message || 'Unable to read cinema folder',
+          });
+          continue;
+        }
+
+        const rawItems = [];
+        const rawSubtitles = [];
+        const artworks = [];
+        const nfoCandidates = [];
+
+        for (const entry of entries) {
+          if (ignore(entry.name)) continue;
+          const abs = path.join(folderCheck.path, entry.name);
+          if (
+            (entry.isDirectory() || entry.isSymbolicLink()) &&
+            /^(?:subs?|subtitles?|字幕)$/iu.test(entry.name)
+          ) {
+            const subDir = await containedDirDetailed(baseReal, abs);
+            if (subDir.ok) {
+              const nested = await readSubtitleSubdir(
+                baseReal,
+                subDir.path,
+                `${folderRel}/${entry.name}`,
+              );
+              rawSubtitles.push(...nested);
+            }
+            continue;
+          }
+          if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+
+          if (validCinemaVideo(entry.name)) {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (!stat.ok) continue;
+            const parsedEp = parseEpisodeFile(entry.name);
+            rawItems.push({
+              ...parsedEp,
+              relPath: `${folderRel}/${entry.name}`,
+              sizeBytes: stat.sizeBytes,
+              mtimeMs: stat.mtimeMs,
+              subtitles: [],
+            });
+          } else if (validSubtitle(entry.name)) {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (!stat.ok) continue;
+            rawSubtitles.push({
+              filename: entry.name,
+              relPath: `${folderRel}/${entry.name}`,
+              sizeBytes: stat.sizeBytes,
+              mtimeMs: stat.mtimeMs,
+              ...parseSubtitleMeta(entry.name),
+            });
+          } else if (/\.nfo$/i.test(entry.name)) {
+            nfoCandidates.push(abs);
+          } else {
+            const role = classifyLocalArtwork(entry.name);
+            if (role) {
+              const stat = await containedFileStatDetailed(baseReal, abs);
+              if (stat.ok) {
+                artworks.push({
+                  role,
+                  relPath: `${folderRel}/${entry.name}`,
+                  mtimeMs: stat.mtimeMs,
+                });
+              }
+            }
+          }
+        }
+
+        if (rawItems.length === 0) continue;
+
+        rawItems.sort(
+          (a, b) =>
+            (a.episodeNumber ?? Number.MAX_SAFE_INTEGER) -
+              (b.episodeNumber ?? Number.MAX_SAFE_INTEGER) ||
+            (a.airDate || '').localeCompare(b.airDate || '') ||
+            naturalSort(a.filename, b.filename),
+        );
+
+        for (const sub of rawSubtitles) {
+          const owner = matchSubtitleToItem(sub.filename, rawItems);
+          if (owner) owner.subtitles.push(sub);
+        }
+
+        let nfo = null;
+        if (nfoCandidates.length > 0) {
+          const preferred =
+            nfoCandidates.find((p) => /(?:^|[/\\])movie\.nfo$/i.test(p)) ||
+            nfoCandidates[0];
+          nfo = await readOptionalNfo(baseReal, preferred);
+        }
+
+        const parsed = parseCinemaName(folder.name);
+        const titleText = nfo?.title || parsed.title;
+        const originalTitle = nfo?.originalTitle || parsed.originalTitle;
+        const year = nfo?.year ?? parsed.year;
+        const summary = summarizeCinemaItems(rawItems, parsed);
+        const titleId = titleIdFor(adapter.id, folderRel);
+
+        const items = rawItems.map((it, idx) => {
+          const itemId = mediaItemIdFor(adapter.id, it.relPath);
+          return {
+            id: itemId,
+            seriesId: adapter.id,
+            titleId,
+            seasonId: null,
+            episodeNumber: it.episodeNumber,
+            partIndex: idx + 1,
+            filename: it.filename,
+            title: rawItems.length === 1 ? titleText : it.title,
+            sortKey: pinyinSortKey(
+              rawItems.length === 1 ? titleText : it.title,
+            ),
+            airDate: it.airDate,
+            relPath: it.relPath,
+            container: it.container,
+            resolution: it.resolution || summary.resolution,
+            hdrTag: it.hdrTag || summary.hdrTag,
+            videoCodec: it.videoCodecTag,
+            audioCodec: it.audioTag,
+            webPlayable: it.webPlayable,
+            sizeBytes: it.sizeBytes,
+            mtimeMs: it.mtimeMs,
+            subtitles: it.subtitles.map((sub) => ({
+              id: subtitleIdFor(itemId, sub.relPath),
+              itemId,
+              titleId,
+              ...sub,
+            })),
+          };
+        });
+
+        titles.push({
+          id: titleId,
+          seriesId: adapter.id,
+          kind: items.length === 1 ? 'movie' : 'collection',
+          group: source.group,
+          sourceDir: source.dir,
+          relDir: folderRel,
+          rawName: folder.name,
+          title: titleText,
+          originalTitle,
+          initialLetter: initialLetter(titleText),
+          sortKey: pinyinSortKey(titleText),
+          year,
+          ...summary,
+          seasonCount: 0,
+          itemCount: items.length,
+          overview: nfo?.overview || '',
+          rating: nfo?.rating ?? null,
+          genres: nfo?.genres || [],
+          collectionName: nfo?.collectionName || null,
+          tmdbId: nfo?.tmdbId ?? null,
+          imdbId: nfo?.imdbId || null,
+          metadataSource: nfo ? 'nfo' : 'folder',
+          seasons: [],
+          items,
+          artworks,
+        });
+      } else if (source.kind === 'cinema_tv') {
+        let showEntries;
+        try {
+          showEntries = await fs.readdir(folderCheck.path, {
+            withFileTypes: true,
+          });
+        } catch (error) {
+          failedTitleDirs.add(folderRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: folderRel,
+            code: error?.code || 'IO_ERROR',
+            message: error?.message || 'Unable to read TV show folder',
+          });
+          continue;
+        }
+
+        const titleId = titleIdFor(adapter.id, folderRel);
+        const showArtworks = [];
+        let showNfo = null;
+        const seasonDirs = [];
+
+        for (const entry of showEntries) {
+          if (ignore(entry.name)) continue;
+          const abs = path.join(folderCheck.path, entry.name);
+          if (entry.isDirectory() || entry.isSymbolicLink()) {
+            const seasonParsed = parseSeasonFolder(entry.name);
+            if (seasonParsed) {
+              seasonDirs.push({ ...seasonParsed, abs });
+            }
+          } else if (entry.isFile()) {
+            if (/^tvshow\.nfo$/i.test(entry.name)) {
+              showNfo = await readOptionalNfo(baseReal, abs);
+            } else {
+              const role = classifyLocalArtwork(entry.name);
+              if (role) {
+                const stat = await containedFileStatDetailed(baseReal, abs);
+                if (stat.ok) {
+                  showArtworks.push({
+                    role,
+                    relPath: `${folderRel}/${entry.name}`,
+                    mtimeMs: stat.mtimeMs,
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        seasonDirs.sort(
+          (a, b) =>
+            Number(a.seasonNumber === 0) - Number(b.seasonNumber === 0) ||
+            a.seasonNumber - b.seasonNumber,
+        );
+
+        const seasons = [];
+        const allItems = [];
+
+        for (const sDir of seasonDirs) {
+          const seasonRel = `${folderRel}/${sDir.name}`;
+          const seasonCheck = await containedDirDetailed(baseReal, sDir.abs);
+          if (!seasonCheck.ok) continue;
+
+          let sEntries;
+          try {
+            sEntries = await fs.readdir(seasonCheck.path, {
+              withFileTypes: true,
+            });
+          } catch (error) {
+            failedTitleDirs.add(folderRel);
+            readErrors.push({
+              seriesId: adapter.id,
+              sourceDir: source.dir,
+              relPath: seasonRel,
+              code: error?.code || 'IO_ERROR',
+              message: error?.message || 'Unable to read season directory',
+            });
+            continue;
+          }
+
+          const rawItems = [];
+          const rawSubs = [];
+          for (const entry of sEntries) {
+            if (ignore(entry.name)) continue;
+            const abs = path.join(seasonCheck.path, entry.name);
+            if (
+              (entry.isDirectory() || entry.isSymbolicLink()) &&
+              /^(?:subs?|subtitles?|字幕)$/iu.test(entry.name)
+            ) {
+              const subDir = await containedDirDetailed(baseReal, abs);
+              if (subDir.ok) {
+                rawSubs.push(
+                  ...(await readSubtitleSubdir(
+                    baseReal,
+                    subDir.path,
+                    `${seasonRel}/${entry.name}`,
+                  )),
+                );
+              }
+              continue;
+            }
+            if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+            if (validCinemaVideo(entry.name)) {
+              const stat = await containedFileStatDetailed(baseReal, abs);
+              if (!stat.ok) continue;
+              const parsedEp = parseEpisodeFile(entry.name);
+              rawItems.push({
+                ...parsedEp,
+                relPath: `${seasonRel}/${entry.name}`,
+                sizeBytes: stat.sizeBytes,
+                mtimeMs: stat.mtimeMs,
+                subtitles: [],
+              });
+            } else if (validSubtitle(entry.name)) {
+              const stat = await containedFileStatDetailed(baseReal, abs);
+              if (!stat.ok) continue;
+              rawSubs.push({
+                filename: entry.name,
+                relPath: `${seasonRel}/${entry.name}`,
+                sizeBytes: stat.sizeBytes,
+                mtimeMs: stat.mtimeMs,
+                ...parseSubtitleMeta(entry.name),
+              });
+            }
+          }
+
+          if (rawItems.length === 0) continue;
+
+          rawItems.sort(
+            (a, b) =>
+              (a.episodeNumber ?? Number.MAX_SAFE_INTEGER) -
+                (b.episodeNumber ?? Number.MAX_SAFE_INTEGER) ||
+              (a.airDate || '').localeCompare(b.airDate || '') ||
+              naturalSort(a.filename, b.filename),
+          );
+
+          for (const sub of rawSubs) {
+            const owner = matchSubtitleToItem(sub.filename, rawItems);
+            if (owner) owner.subtitles.push(sub);
+          }
+
+          const seasonId = seasonIdFor(titleId, sDir.seasonNumber);
+          let seasonSize = 0;
+          for (let idx = 0; idx < rawItems.length; idx++) {
+            const it = rawItems[idx];
+            seasonSize += it.sizeBytes;
+            const itemId = mediaItemIdFor(adapter.id, it.relPath);
+            allItems.push({
+              id: itemId,
+              seriesId: adapter.id,
+              titleId,
+              seasonId,
+              episodeNumber: it.episodeNumber ?? idx + 1,
+              partIndex: idx + 1,
+              filename: it.filename,
+              title: it.title,
+              sortKey: pinyinSortKey(it.title),
+              airDate: it.airDate,
+              relPath: it.relPath,
+              container: it.container,
+              resolution: it.resolution,
+              hdrTag: it.hdrTag,
+              videoCodec: it.videoCodecTag,
+              audioCodec: it.audioTag,
+              webPlayable: it.webPlayable,
+              sizeBytes: it.sizeBytes,
+              mtimeMs: it.mtimeMs,
+              subtitles: it.subtitles.map((sub) => ({
+                id: subtitleIdFor(itemId, sub.relPath),
+                itemId,
+                titleId,
+                ...sub,
+              })),
+            });
+          }
+
+          seasons.push({
+            id: seasonId,
+            titleId,
+            seasonNumber: sDir.seasonNumber,
+            name: sDir.name,
+            title: sDir.title,
+            relDir: seasonRel,
+            itemCount: rawItems.length,
+            sizeBytes: seasonSize,
+          });
+        }
+
+        if (allItems.length === 0) continue;
+
+        const parsed = parseCinemaName(folder.name);
+        const titleText = showNfo?.title || parsed.title;
+        const originalTitle = showNfo?.originalTitle || parsed.originalTitle;
+        const year = showNfo?.year ?? parsed.year;
+        const summary = summarizeCinemaItems(allItems, parsed);
+
+        titles.push({
+          id: titleId,
+          seriesId: adapter.id,
+          kind: 'show',
+          group: source.group,
+          sourceDir: source.dir,
+          relDir: folderRel,
+          rawName: folder.name,
+          title: titleText,
+          originalTitle,
+          initialLetter: initialLetter(titleText),
+          sortKey: pinyinSortKey(titleText),
+          year,
+          ...summary,
+          seasonCount: seasons.length,
+          itemCount: allItems.length,
+          overview: showNfo?.overview || '',
+          rating: showNfo?.rating ?? null,
+          genres: showNfo?.genres || [],
+          collectionName: showNfo?.collectionName || null,
+          tmdbId: showNfo?.tmdbId ?? null,
+          imdbId: showNfo?.imdbId || null,
+          metadataSource: showNfo ? 'nfo' : 'folder',
+          seasons,
+          items: allItems,
+          artworks: showArtworks,
+        });
+      }
+    }
+  }
+
+  return {
+    isCinema: true,
+    sourceStatus,
+    readableSources,
+    titles,
+    albums: [],
+    videos: [],
+    unparsed: [],
+    readErrors,
+    failedAlbumPaths: new Set(),
+    failedVideoPaths: new Set(),
+    failedTitleDirs,
+  };
+}
+
+async function verifyExternalMediaRoot(rootConfig) {
+  let baseReal;
+  try {
+    baseReal = await fs.realpath(rootConfig.path);
+    const stat = await fs.stat(baseReal);
+    if (!stat.isDirectory()) {
+      throw Object.assign(
+        new Error(
+          `Media root "${rootConfig.id}" is not a directory: ${rootConfig.path}`,
+        ),
+        { status: 503 },
+      );
+    }
+    await fs.readdir(baseReal);
+  } catch (error) {
+    if (error.status) throw error;
+    throw Object.assign(
+      new Error(
+        `Media root "${rootConfig.id}" is unavailable: ${rootConfig.path}`,
+      ),
+      { status: 503, cause: error },
+    );
+  }
+  const currentArchiveId = await readArchiveId(baseReal);
+  if (rootConfig.archiveId && currentArchiveId !== rootConfig.archiveId) {
+    throw Object.assign(
+      new Error(
+        `Media root "${rootConfig.id}" archive identity mismatch (expected ${rootConfig.archiveId}, found ${currentArchiveId || 'none'})`,
+      ),
+      { status: 409 },
+    );
+  }
+  return { baseReal, archiveId: currentArchiveId };
+}
+
 export async function scan({
   repo,
   mediaRoot,
@@ -606,14 +1251,14 @@ export async function scan({
   readDimensions = null,
 }) {
   // Validate requested series before starting a scan run.
+  const targetSeriesConfig = seriesId ? repo.getSeries(seriesId) : null;
   if (seriesId) {
-    const targetSeries = repo.getSeries(seriesId);
-    if (!targetSeries) {
+    if (!targetSeriesConfig) {
       throw Object.assign(new Error(`Series not found: ${seriesId}`), {
         status: 404,
       });
     }
-    if (!targetSeries.enabled) {
+    if (!targetSeriesConfig.enabled) {
       throw Object.assign(new Error(`Series is disabled: ${seriesId}`), {
         status: 400,
       });
@@ -622,8 +1267,19 @@ export async function scan({
 
   // Capture consistent config, scan generations and archive binding in one read snapshot.
   const plan = repo.getScanPlan(seriesId);
-  const { baseReal, archiveId, switchingArchive, preserveIndexedRoot } =
-    await verifyArchiveRoot({
+  const targets = plan.registry
+    .list()
+    .filter((a) => !seriesId || a.id === seriesId);
+
+  const needsDefaultRoot = targets.some((a) => !a.rootId);
+  let defaultRootCheck = {
+    baseReal: null,
+    archiveId: null,
+    switchingArchive: false,
+    preserveIndexedRoot: true,
+  };
+  if (needsDefaultRoot || targets.length === 0) {
+    defaultRootCheck = await verifyArchiveRoot({
       repo,
       mediaRoot: mediaRoot || plan.persistedMediaRoot,
       persistedMediaRoot: plan.persistedMediaRoot,
@@ -633,22 +1289,112 @@ export async function scan({
       mediaRootConfigured: plan.mediaRootConfigured,
       seriesId,
     });
+  }
+  const { baseReal, archiveId, switchingArchive, preserveIndexedRoot } =
+    defaultRootCheck;
+
+  const verifiedExternalRoots = new Map();
+  const rootArchiveIdsToBind = new Map();
 
   const runId = repo.recordScanStart();
 
   try {
-    const targets = plan.registry
-      .list()
-      .filter((a) => !seriesId || a.id === seriesId);
-
     const diskSnapshots = [];
     for (const adapter of targets) {
-      const scanned = await scanSeriesDisk({
-        adapter,
-        baseReal,
-        repo,
-        readDimensions,
-      });
+      let effectiveBaseReal = baseReal;
+      if (adapter.rootId) {
+        let verified = verifiedExternalRoots.get(adapter.rootId);
+        if (!verified) {
+          const rootCfg = repo.getRoot(adapter.rootId);
+          if (!rootCfg) {
+            const err = Object.assign(
+              new Error(`Media root not found: ${adapter.rootId}`),
+              { status: 503 },
+            );
+            if (seriesId) throw err;
+            diskSnapshots.push({
+              adapter,
+              scanned: {
+                isCinema: adapter.domain === 'cinema',
+                sourceStatus: adapter.sources.map((s) => ({
+                  dir: s.dir,
+                  found: false,
+                })),
+                readableSources: [],
+                titles: [],
+                albums: [],
+                videos: [],
+                unparsed: [],
+                readErrors: [
+                  {
+                    seriesId: adapter.id,
+                    sourceDir: adapter.rootId,
+                    relPath: adapter.rootId,
+                    code: 'ROOT_MISSING',
+                    message: err.message,
+                  },
+                ],
+                failedAlbumPaths: new Set(),
+                failedVideoPaths: new Set(),
+                failedTitleDirs: new Set(),
+              },
+            });
+            continue;
+          }
+          try {
+            verified = await verifyExternalMediaRoot(rootCfg);
+            verifiedExternalRoots.set(adapter.rootId, verified);
+            if (verified.archiveId && !rootCfg.archiveId) {
+              rootArchiveIdsToBind.set(adapter.rootId, verified.archiveId);
+            }
+          } catch (error) {
+            if (seriesId) throw error;
+            diskSnapshots.push({
+              adapter,
+              scanned: {
+                isCinema: adapter.domain === 'cinema',
+                sourceStatus: adapter.sources.map((s) => ({
+                  dir: s.dir,
+                  found: false,
+                })),
+                readableSources: [],
+                titles: [],
+                albums: [],
+                videos: [],
+                unparsed: [],
+                readErrors: [
+                  {
+                    seriesId: adapter.id,
+                    sourceDir: rootCfg.path,
+                    relPath: rootCfg.path,
+                    code: error?.cause?.code || 'ROOT_UNAVAILABLE',
+                    message: error.message,
+                  },
+                ],
+                failedAlbumPaths: new Set(),
+                failedVideoPaths: new Set(),
+                failedTitleDirs: new Set(),
+              },
+            });
+            continue;
+          }
+        }
+        effectiveBaseReal = verified.baseReal;
+      }
+
+      const isCinema =
+        adapter.domain === 'cinema' ||
+        adapter.sources.some(
+          (s) => s.kind === 'cinema_folder' || s.kind === 'cinema_tv',
+        );
+      const scanned = isCinema
+        ? await scanCinemaSeriesDisk({ adapter, baseReal: effectiveBaseReal })
+        : await scanSeriesDisk({
+            adapter,
+            baseReal: effectiveBaseReal,
+            repo,
+            readDimensions,
+          });
       if (repo.closed) return null;
       diskSnapshots.push({ adapter, scanned });
     }
@@ -673,6 +1419,11 @@ export async function scan({
     let addedVideos = 0;
     let removedVideos = 0;
     let totalImages = 0;
+    let addedTitles = 0;
+    let updatedTitles = 0;
+    let removedTitles = 0;
+    let totalMediaItems = 0;
+    let totalSubtitles = 0;
     const unparsed = [];
     const readErrors = [];
 
@@ -831,7 +1582,62 @@ export async function scan({
             .all(adapter.id)
             .map((r) => [r.id, r]),
         );
-        perSeriesState.set(adapter.id, { existingAlbumMap, existingVideos });
+        const existingTitles = new Map(
+          repo.db
+            .prepare(
+              'SELECT id, source_dir, rel_dir, item_count, size_bytes, latest_mtime_ms, subtitle_count, metadata_locked FROM media_titles WHERE series_id = ?',
+            )
+            .all(adapter.id)
+            .map((r) => [r.id, r]),
+        );
+        perSeriesState.set(adapter.id, {
+          existingAlbumMap,
+          existingVideos,
+          existingTitles,
+        });
+
+        if (scanned.isCinema) {
+          const configuredCinemaDirs = new Set(
+            adapter.sources
+              .filter(
+                (s) => s.kind === 'cinema_folder' || s.kind === 'cinema_tv',
+              )
+              .map((s) => s.dir.toLocaleLowerCase('en-US')),
+          );
+          const readableCinemaDirs = new Set(
+            scanned.readableSources.map((s) =>
+              s.dir.toLocaleLowerCase('en-US'),
+            ),
+          );
+          const readableCinemaPrefixes = scanned.readableSources.map((s) =>
+            s.locatedName ? `${s.locatedName}/` : '',
+          );
+          const scannedTitleIds = new Set(scanned.titles.map((t) => t.id));
+          const delTitle = repo.db.prepare(
+            'DELETE FROM media_titles WHERE id = ?',
+          );
+          for (const [id, row] of existingTitles) {
+            if (scannedTitleIds.has(id)) continue;
+            const owner = (
+              row.source_dir ||
+              row.rel_dir.split('/')[0] ||
+              ''
+            ).toLocaleLowerCase('en-US');
+            const detached = !configuredCinemaDirs.has(owner);
+            const inReadable =
+              readableCinemaDirs.has(owner) ||
+              readableCinemaPrefixes.some((p) =>
+                p ? row.rel_dir.startsWith(p) : true,
+              );
+            if (
+              detached ||
+              (inReadable && !scanned.failedTitleDirs?.has(row.rel_dir))
+            ) {
+              removedTitles += Number(delTitle.run(id).changes);
+            }
+          }
+          continue;
+        }
 
         const configuredPhotoDirs = new Set(
           adapter.sources
@@ -902,10 +1708,281 @@ export async function scan({
       );
       const delImg = repo.db.prepare('DELETE FROM images WHERE id = ?');
 
+      const upsertTitle = repo.db.prepare(`
+        INSERT INTO media_titles (
+          id, series_id, kind, group_name, source_dir, rel_dir, raw_name,
+          title, original_title, initial_letter, sort_key, year,
+          resolution, hdr_tag, primary_container, containers_json,
+          video_codec_tag, audio_tag,
+          has_subtitles, subtitle_count, subtitle_langs_json, has_bilingual_sub,
+          web_playable, season_count, item_count, size_bytes, latest_mtime_ms,
+          overview, rating, genres_json, collection_name, tmdb_id, imdb_id,
+          metadata_source, present, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          kind = excluded.kind,
+          group_name = excluded.group_name,
+          source_dir = excluded.source_dir,
+          rel_dir = excluded.rel_dir,
+          raw_name = excluded.raw_name,
+          title = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.title ELSE excluded.title END,
+          original_title = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.original_title ELSE excluded.original_title END,
+          initial_letter = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.initial_letter ELSE excluded.initial_letter END,
+          sort_key = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.sort_key ELSE excluded.sort_key END,
+          year = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.year ELSE excluded.year END,
+          resolution = excluded.resolution,
+          hdr_tag = excluded.hdr_tag,
+          primary_container = excluded.primary_container,
+          containers_json = excluded.containers_json,
+          video_codec_tag = excluded.video_codec_tag,
+          audio_tag = excluded.audio_tag,
+          has_subtitles = excluded.has_subtitles,
+          subtitle_count = excluded.subtitle_count,
+          subtitle_langs_json = excluded.subtitle_langs_json,
+          has_bilingual_sub = excluded.has_bilingual_sub,
+          web_playable = excluded.web_playable,
+          season_count = excluded.season_count,
+          item_count = excluded.item_count,
+          size_bytes = excluded.size_bytes,
+          latest_mtime_ms = excluded.latest_mtime_ms,
+          overview = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.overview ELSE excluded.overview END,
+          rating = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.rating ELSE excluded.rating END,
+          genres_json = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.genres_json ELSE excluded.genres_json END,
+          collection_name = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.collection_name ELSE excluded.collection_name END,
+          tmdb_id = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.tmdb_id ELSE COALESCE(excluded.tmdb_id, media_titles.tmdb_id) END,
+          imdb_id = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.imdb_id ELSE COALESCE(excluded.imdb_id, media_titles.imdb_id) END,
+          metadata_source = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.metadata_source ELSE excluded.metadata_source END,
+          present = 1,
+          updated_at = excluded.updated_at
+      `);
+
+      const upsertSeason = repo.db.prepare(`
+        INSERT INTO media_seasons (id, title_id, season_number, name, title, rel_dir, item_count, size_bytes, present, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          title = excluded.title,
+          rel_dir = excluded.rel_dir,
+          item_count = excluded.item_count,
+          size_bytes = excluded.size_bytes,
+          present = 1,
+          updated_at = excluded.updated_at
+      `);
+
+      const upsertMediaItem = repo.db.prepare(`
+        INSERT INTO media_items (
+          id, series_id, title_id, season_id, episode_number, part_index,
+          filename, title, sort_key, air_date, rel_path, container,
+          resolution, hdr_tag, video_codec, audio_codec,
+          web_playable, subtitle_count, size_bytes, mtime_ms, present, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          season_id = excluded.season_id,
+          episode_number = excluded.episode_number,
+          part_index = excluded.part_index,
+          filename = excluded.filename,
+          title = excluded.title,
+          sort_key = excluded.sort_key,
+          air_date = excluded.air_date,
+          rel_path = excluded.rel_path,
+          container = excluded.container,
+          resolution = excluded.resolution,
+          hdr_tag = excluded.hdr_tag,
+          video_codec = COALESCE(media_items.video_codec, excluded.video_codec),
+          audio_codec = COALESCE(media_items.audio_codec, excluded.audio_codec),
+          web_playable = excluded.web_playable,
+          subtitle_count = excluded.subtitle_count,
+          size_bytes = excluded.size_bytes,
+          mtime_ms = excluded.mtime_ms,
+          present = 1,
+          updated_at = excluded.updated_at
+      `);
+
+      const upsertSubtitle = repo.db.prepare(`
+        INSERT INTO media_subtitles (
+          id, item_id, title_id, filename, rel_path, format, lang, is_bilingual, web_ready, size_bytes, mtime_ms
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          filename = excluded.filename,
+          rel_path = excluded.rel_path,
+          format = excluded.format,
+          lang = excluded.lang,
+          is_bilingual = excluded.is_bilingual,
+          web_ready = excluded.web_ready,
+          size_bytes = excluded.size_bytes,
+          mtime_ms = excluded.mtime_ms
+      `);
+
+      const upsertArtwork = repo.db.prepare(`
+        INSERT INTO media_artworks (id, entity_type, entity_id, role, source, rel_path, mtime_ms)
+        VALUES (?, 'title', ?, ?, 'local', ?, ?)
+        ON CONFLICT(entity_type, entity_id, role, source) DO UPDATE SET
+          rel_path = excluded.rel_path,
+          mtime_ms = excluded.mtime_ms
+      `);
+
+      const delSeason = repo.db.prepare(
+        'DELETE FROM media_seasons WHERE id = ?',
+      );
+      const delMediaItem = repo.db.prepare(
+        'DELETE FROM media_items WHERE id = ?',
+      );
+      const delSub = repo.db.prepare(
+        'DELETE FROM media_subtitles WHERE id = ?',
+      );
+
       for (const { adapter, scanned } of diskSnapshots) {
-        const { existingAlbumMap, existingVideos } = perSeriesState.get(
-          adapter.id,
-        );
+        const { existingAlbumMap, existingVideos, existingTitles } =
+          perSeriesState.get(adapter.id);
+
+        if (scanned.isCinema) {
+          for (const t of scanned.titles) {
+            const prev = existingTitles.get(t.id);
+            if (!prev) addedTitles++;
+            else if (
+              prev.item_count !== t.itemCount ||
+              prev.size_bytes !== t.sizeBytes ||
+              prev.latest_mtime_ms !== t.latestMtimeMs ||
+              prev.subtitle_count !== t.subtitleCount
+            ) {
+              updatedTitles++;
+            }
+
+            upsertTitle.run(
+              t.id,
+              t.seriesId,
+              t.kind,
+              t.group,
+              t.sourceDir,
+              t.relDir,
+              t.rawName,
+              t.title,
+              t.originalTitle,
+              t.initialLetter,
+              t.sortKey,
+              t.year,
+              t.resolution,
+              t.hdrTag,
+              t.primaryContainer,
+              JSON.stringify(t.containers),
+              t.videoCodecTag,
+              t.audioTag,
+              t.hasSubtitles ? 1 : 0,
+              t.subtitleCount,
+              JSON.stringify(t.subtitleLangs),
+              t.hasBilingualSub ? 1 : 0,
+              t.webPlayable ? 1 : 0,
+              t.seasonCount,
+              t.itemCount,
+              t.sizeBytes,
+              t.latestMtimeMs,
+              t.overview,
+              t.rating,
+              JSON.stringify(t.genres),
+              t.collectionName,
+              t.tmdbId,
+              t.imdbId,
+              t.metadataSource,
+              now,
+              now,
+            );
+
+            const seenSeasons = new Set();
+            for (const s of t.seasons) {
+              seenSeasons.add(s.id);
+              upsertSeason.run(
+                s.id,
+                t.id,
+                s.seasonNumber,
+                s.name,
+                s.title,
+                s.relDir,
+                s.itemCount,
+                s.sizeBytes,
+                now,
+                now,
+              );
+            }
+            for (const row of repo.db
+              .prepare('SELECT id FROM media_seasons WHERE title_id = ?')
+              .all(t.id)) {
+              if (!seenSeasons.has(row.id)) delSeason.run(row.id);
+            }
+
+            const seenItems = new Set();
+            const seenSubs = new Set();
+            for (const item of t.items) {
+              seenItems.add(item.id);
+              upsertMediaItem.run(
+                item.id,
+                item.seriesId,
+                item.titleId,
+                item.seasonId,
+                item.episodeNumber,
+                item.partIndex,
+                item.filename,
+                item.title,
+                item.sortKey,
+                item.airDate,
+                item.relPath,
+                item.container,
+                item.resolution,
+                item.hdrTag,
+                item.videoCodec,
+                item.audioCodec,
+                item.webPlayable ? 1 : 0,
+                item.subtitles.length,
+                item.sizeBytes,
+                item.mtimeMs,
+                now,
+                now,
+              );
+              totalMediaItems++;
+              for (const sub of item.subtitles) {
+                seenSubs.add(sub.id);
+                upsertSubtitle.run(
+                  sub.id,
+                  sub.itemId,
+                  sub.titleId,
+                  sub.filename,
+                  sub.relPath,
+                  sub.format,
+                  sub.lang,
+                  sub.isBilingual ? 1 : 0,
+                  sub.webReady ? 1 : 0,
+                  sub.sizeBytes,
+                  sub.mtimeMs,
+                );
+                totalSubtitles++;
+              }
+            }
+            for (const row of repo.db
+              .prepare('SELECT id FROM media_items WHERE title_id = ?')
+              .all(t.id)) {
+              if (!seenItems.has(row.id)) delMediaItem.run(row.id);
+            }
+            for (const row of repo.db
+              .prepare('SELECT id FROM media_subtitles WHERE title_id = ?')
+              .all(t.id)) {
+              if (!seenSubs.has(row.id)) delSub.run(row.id);
+            }
+
+            for (const art of t.artworks) {
+              upsertArtwork.run(
+                artworkIdFor('title', t.id, art.role, 'local'),
+                t.id,
+                art.role,
+                art.relPath,
+                art.mtimeMs,
+              );
+            }
+          }
+          repo.bumpSeriesScanGen(adapter.id);
+          continue;
+        }
 
         for (const album of scanned.albums) {
           const model = repo.ensureModel(album.parsed);
@@ -988,11 +2065,16 @@ export async function scan({
       }
 
       // Bind archive identity after the transaction succeeds.
-      if (!preserveIndexedRoot) {
-        repo.setMeta('indexed_root', baseReal);
+      if (baseReal) {
+        if (!preserveIndexedRoot) {
+          repo.setMeta('indexed_root', baseReal);
+        }
+        if (archiveId) repo.setMeta('indexed_archive_id', archiveId);
+        else if (!preserveIndexedRoot) repo.deleteMeta('indexed_archive_id');
       }
-      if (archiveId) repo.setMeta('indexed_archive_id', archiveId);
-      else if (!preserveIndexedRoot) repo.deleteMeta('indexed_archive_id');
+      for (const [rId, rArchiveId] of rootArchiveIdsToBind) {
+        repo.setRootArchiveId(rId, rArchiveId);
+      }
       repo.bumpIndexRevision();
       repo.bumpCurationRevision();
 
@@ -1034,6 +2116,11 @@ export async function scan({
       addedVideos,
       removedVideos,
       totalImages,
+      addedTitles,
+      updatedTitles,
+      removedTitles,
+      totalMediaItems,
+      totalSubtitles,
       incomplete,
       readErrorCount: readErrors.length,
       readErrors: readErrors.slice(0, 50),

@@ -1,4 +1,4 @@
-export const schemaVersion = 6;
+export const schemaVersion = 7;
 
 export const ENTITY_TYPES = Object.freeze([
   'series',
@@ -6,11 +6,33 @@ export const ENTITY_TYPES = Object.freeze([
   'album',
   'video',
   'image',
+  'title',
+  'media_item',
 ]);
 
 export const CURATION_ACTIONS = Object.freeze(['like', 'mark']);
 
-export const VALID_ADAPTERS = Object.freeze(['studio', 'generic']);
+export const VALID_DOMAINS = Object.freeze(['visual', 'cinema']);
+
+export const VALID_UI_PRESETS = Object.freeze([
+  'visual',
+  'movie',
+  'tv',
+  'education',
+  'children',
+]);
+
+export const VALID_SOURCE_KINDS = Object.freeze([
+  'photo',
+  'free',
+  'video',
+  'cinema_folder',
+  'cinema_tv',
+]);
+
+export const VALID_ADAPTERS = Object.freeze(['studio', 'generic', 'cinema']);
+
+export const VALID_TITLE_KINDS = Object.freeze(['movie', 'collection', 'show']);
 
 const integer = (value) => Number.isInteger(value) && value >= 0;
 const text = (value) => typeof value === 'string';
@@ -32,6 +54,20 @@ function validateRegex(pattern, field) {
   }
 }
 
+export function MediaRootConfig(value) {
+  requireValue(
+    object(value) &&
+      text(value.id) &&
+      /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value.id.trim()) &&
+      text(value.name) &&
+      value.name.trim().length > 0 &&
+      text(value.path) &&
+      value.path.trim().length > 0,
+    'media root',
+  );
+  return value;
+}
+
 export function SeriesConfig(value) {
   requireValue(
     object(value) &&
@@ -42,8 +78,19 @@ export function SeriesConfig(value) {
       list(value.sources),
     'series',
   );
-  const adapter = value.adapter ?? 'generic';
+  const domain = value.domain ?? 'visual';
+  requireValue(VALID_DOMAINS.includes(domain), 'domain');
+  const uiPreset = value.uiPreset ?? (domain === 'cinema' ? 'movie' : 'visual');
+  requireValue(VALID_UI_PRESETS.includes(uiPreset), 'uiPreset');
+  const adapter = value.adapter ?? (domain === 'cinema' ? 'cinema' : 'generic');
   requireValue(VALID_ADAPTERS.includes(adapter), 'adapter');
+  if (
+    value.rootId !== undefined &&
+    value.rootId !== null &&
+    value.rootId !== ''
+  ) {
+    requireValue(text(value.rootId), 'rootId');
+  }
   validateRegex(value.photoPattern, 'photoPattern');
   validateRegex(value.videoPattern, 'videoPattern');
   for (const source of value.sources) {
@@ -51,7 +98,7 @@ export function SeriesConfig(value) {
       object(source) &&
         text(source.dir) &&
         source.dir.trim().length > 0 &&
-        ['photo', 'free', 'video'].includes(source.kind) &&
+        VALID_SOURCE_KINDS.includes(source.kind) &&
         text(source.group) &&
         source.group.trim().length > 0,
       'source',

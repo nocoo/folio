@@ -50,26 +50,35 @@ import {
   ArrowUp,
   Bookmark,
   Camera,
+  Film,
+  GraduationCap,
   Heart,
   RefreshCw,
   Search,
   Settings as SettingsIcon,
+  Sparkles,
+  Tv,
   Users,
 } from '@nocoo/basalt/icons';
 import { AccentProvider } from '@nocoo/basalt/providers/accent';
 import '@nocoo/basalt/fonts.css';
 import '@nocoo/basalt/styles/standalone';
 import './style.css';
-import { ApiError, createClient } from './api/client';
+import { ApiError, cinemaStreamUrl, createClient } from './api/client';
 import type {
   AlbumDetail,
   AlbumSummary,
   AuthUser,
+  CinemaItem,
+  CinemaTitle,
+  CinemaTitleDetailResponse,
   ImageItem,
   LightboxPhoto,
   Model,
   ModelDetailResponse,
+  Series,
   SeriesPayload,
+  SeriesUiPreset,
   Settings,
   Video,
 } from './api/types';
@@ -113,6 +122,8 @@ import { ModelsView } from './views/ModelsView';
 import { CurationView } from './views/CurationView';
 import { ModelView } from './views/ModelView';
 import { AlbumView } from './views/AlbumView';
+import { CinemaView } from './views/CinemaView';
+import { CinemaTitleView } from './views/CinemaTitleView';
 import { LightboxView } from './views/LightboxView';
 import { SearchView } from './views/SearchView';
 import { SettingsView } from './views/SettingsView';
@@ -122,6 +133,16 @@ const auth = authViewModel(client);
 const albums = albumViewModel(client);
 const preferences = settingsViewModel(client);
 const curationController = curationViewModel(client);
+
+function cinemaPresetIcon(preset?: SeriesUiPreset) {
+  if (preset === 'tv')
+    return <Tv size={16} strokeWidth={1.5} aria-hidden="true" />;
+  if (preset === 'education')
+    return <GraduationCap size={16} strokeWidth={1.5} aria-hidden="true" />;
+  if (preset === 'children')
+    return <Sparkles size={16} strokeWidth={1.5} aria-hidden="true" />;
+  return <Film size={16} strokeWidth={1.5} aria-hidden="true" />;
+}
 
 function userInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -233,6 +254,9 @@ type LightboxSession = {
   allowOpenAlbum?: boolean;
 };
 
+type ActiveVideoModal =
+  { kind: 'video'; video: Video } | { kind: 'media_item'; item: CinemaItem };
+
 function App() {
   const isMobile = useIsMobile();
   const [locked, setLocked] = useState<boolean | null>(null);
@@ -262,8 +286,10 @@ function App() {
   const [loadedModel, setLoadedModel] = useState<ModelDetailResponse | null>(
     null,
   );
+  const [loadedTitle, setLoadedTitle] =
+    useState<CinemaTitleDetailResponse | null>(null);
   const [album, setAlbum] = useState<AlbumDetail | null>(null);
-  const [video, setVideo] = useState<Video | null>(null);
+  const [activeVideo, setActiveVideo] = useState<ActiveVideoModal | null>(null);
   const [lightbox, setLightbox] = useState<LightboxSession | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanRevision, setScanRevision] = useState(0);
@@ -453,16 +479,24 @@ function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [router, getIslandScrollTop]);
 
-  // Canonicalize bare root '/' to '/series/<default>' once series load so breadcrumbs align with history entries.
-  const firstEnabledSeriesId = archiveData.series.find((s) => s.enabled)?.id;
+  // Canonicalize bare root '/' to default enabled library once series load so breadcrumbs align with history entries.
+  const firstVisualSeries = archiveData.series.find(
+    (s) => s.enabled && s.domain !== 'cinema',
+  );
+  const firstEnabledSeries =
+    firstVisualSeries || archiveData.series.find((s) => s.enabled);
   useEffect(() => {
-    if (route.page === 'series' && !route.id && firstEnabledSeriesId) {
-      navigate(
-        { page: 'series', id: firstEnabledSeriesId, view: route.view },
-        'replace',
-      );
+    if (route.page === 'series' && !route.id && firstEnabledSeries) {
+      if (firstEnabledSeries.domain === 'cinema') {
+        navigate({ page: 'cinema', id: firstEnabledSeries.id }, 'replace');
+      } else {
+        navigate(
+          { page: 'series', id: firstEnabledSeries.id, view: route.view },
+          'replace',
+        );
+      }
     }
-  }, [route, firstEnabledSeriesId, navigate]);
+  }, [route, firstEnabledSeries, navigate]);
 
   const routeAlbumId = route.page === 'album' ? route.id : '';
   useLayoutEffect(() => {
@@ -489,7 +523,7 @@ function App() {
   useEffect(() => {
     if (locked !== false) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (lightbox || video) return;
+      if (lightbox || activeVideo) return;
       if (isGlobalSearchShortcut(e)) {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
@@ -497,7 +531,7 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [locked, lightbox, video]);
+  }, [locked, lightbox, activeVideo]);
 
   useEffect(() => {
     void auth
@@ -660,7 +694,7 @@ function App() {
       .then(() => {
         setLocked(true);
         setLightbox(null);
-        setVideo(null);
+        setActiveVideo(null);
         setSearchOpen(false);
         pageCache.clear();
         navigate({ page: 'series', id: '', view: 'models' }, 'root');
@@ -679,6 +713,124 @@ function App() {
       })
       .catch(handleError);
   };
+
+  const refreshConfigAndArchive = useCallback(async () => {
+    const [nextSettings] = await Promise.all([
+      preferences.load(),
+      archive.refresh(),
+    ]);
+    setSettings(nextSettings);
+  }, [archive]);
+
+  const addRoot = useCallback(
+    async (root: { id: string; name: string; path: string }) => {
+      try {
+        await client.saveRoot(root);
+        await refreshConfigAndArchive();
+        toast.success('Media root added');
+      } catch (e) {
+        handleError(e);
+      }
+    },
+    [refreshConfigAndArchive, handleError],
+  );
+
+  const deleteRoot = useCallback(
+    async (id: string) => {
+      try {
+        await client.deleteRoot(id);
+        await refreshConfigAndArchive();
+        toast.success('Media root removed');
+      } catch (e) {
+        handleError(e);
+      }
+    },
+    [refreshConfigAndArchive, handleError],
+  );
+
+  const addCinemaLibrary = useCallback(
+    async (config: {
+      id: string;
+      name: string;
+      uiPreset: SeriesUiPreset;
+      rootId: string | null;
+      dir: string;
+      kind: 'cinema_folder' | 'cinema_tv';
+      group: string;
+    }) => {
+      try {
+        await client.saveSeries({
+          id: config.id,
+          name: config.name,
+          domain: 'cinema',
+          uiPreset: config.uiPreset,
+          rootId: config.rootId,
+          adapter: 'cinema',
+          enabled: true,
+          sources: [
+            { dir: config.dir, kind: config.kind, group: config.group },
+          ],
+        });
+        await refreshConfigAndArchive();
+        toast.success('Cinema library added');
+        setScanning(true);
+        try {
+          await client.scan(config.id);
+          await refreshConfigAndArchive();
+        } finally {
+          setScanning(false);
+        }
+      } catch (e) {
+        handleError(e);
+      }
+    },
+    [refreshConfigAndArchive, handleError],
+  );
+
+  const toggleSeries = useCallback(
+    async (id: string, enabled: boolean) => {
+      try {
+        await client.updateSeries(id, { enabled });
+        await refreshConfigAndArchive();
+      } catch (e) {
+        handleError(e);
+      }
+    },
+    [refreshConfigAndArchive, handleError],
+  );
+
+  const deleteSeries = useCallback(
+    async (id: string) => {
+      try {
+        await client.deleteSeries(id);
+        pageCache.clear();
+        await refreshConfigAndArchive();
+        toast.success('Library removed');
+      } catch (e) {
+        handleError(e);
+      }
+    },
+    [pageCache, refreshConfigAndArchive, handleError],
+  );
+
+  const openSeries = useCallback(
+    (s: Series, mode: NavMode = 'push') => {
+      if (s.domain === 'cinema') {
+        navigate({ page: 'cinema', id: s.id }, mode);
+      } else {
+        navigate({ page: 'series', id: s.id, view: 'models' }, mode);
+      }
+    },
+    [navigate],
+  );
+
+  const openTitle = useCallback(
+    (t: CinemaTitle | string) => {
+      const id = typeof t === 'string' ? t : t.id;
+      navigate({ page: 'title', id }, 'push');
+    },
+    [navigate],
+  );
 
   const openModel = useCallback(
     (m: Model, seriesScope?: string) => {
@@ -746,15 +898,22 @@ function App() {
   }
 
   const enabledSeries = archiveData.series.filter((s) => s.enabled);
-  const defaultSeriesId = enabledSeries[0]?.id || 'studio';
+  const visualSeries = enabledSeries.filter((s) => s.domain !== 'cinema');
+  const cinemaSeries = enabledSeries.filter((s) => s.domain === 'cinema');
+  const defaultSeriesId =
+    visualSeries[0]?.id || enabledSeries[0]?.id || 'studio';
   const activeSeriesId =
     route.page === 'series'
       ? route.id || defaultSeriesId
-      : route.page === 'model' && route.series
-        ? route.series
-        : route.page === 'album' && album
-          ? album.series
-          : '';
+      : route.page === 'cinema'
+        ? route.id
+        : route.page === 'title' && loadedTitle?.title.id === route.id
+          ? loadedTitle.title.series
+          : route.page === 'model' && route.series
+            ? route.series
+            : route.page === 'album' && album
+              ? album.series
+              : '';
   const activeSeries = enabledSeries.find((s) => s.id === activeSeriesId);
 
   const trail: { href?: string; label: string }[] = [];
@@ -762,6 +921,18 @@ function App() {
     trail.push({ label: 'Models' });
   } else if (route.page === 'series') {
     trail.push({ label: activeSeries?.name || 'Archive' });
+  } else if (route.page === 'cinema') {
+    trail.push({ label: activeSeries?.name || 'Cinema' });
+  } else if (route.page === 'title') {
+    if (loadedTitle?.title.id === route.id) {
+      trail.push({
+        label: loadedTitle.title.seriesName,
+        href: formatRoute({ page: 'cinema', id: loadedTitle.title.series }),
+      });
+      trail.push({ label: loadedTitle.title.title });
+    } else {
+      trail.push({ label: 'Cinema' });
+    }
   } else if (route.page === 'model') {
     if (route.series && activeSeries) {
       trail.push({
@@ -810,6 +981,14 @@ function App() {
         album:
           album && album.id === (route.page === 'album' ? route.id : '')
             ? album
+            : null,
+        title:
+          loadedTitle &&
+          loadedTitle.title.id === (route.page === 'title' ? route.id : '')
+            ? {
+                series: loadedTitle.title.series,
+                seriesName: loadedTitle.title.seriesName,
+              }
             : null,
         seriesName: activeSeries?.name,
       })
@@ -893,8 +1072,8 @@ function App() {
           />
         </SidebarGroup>
 
-        <SidebarGroup label="Series" count={enabledSeries.length}>
-          {enabledSeries.map((item) => (
+        <SidebarGroup label="Series" count={visualSeries.length}>
+          {visualSeries.map((item) => (
             <SidebarItem
               key={item.id}
               icon={<Camera size={16} strokeWidth={1.5} aria-hidden="true" />}
@@ -915,6 +1094,26 @@ function App() {
             />
           ))}
         </SidebarGroup>
+
+        {cinemaSeries.length > 0 && (
+          <SidebarGroup label="Cinema" count={cinemaSeries.length}>
+            {cinemaSeries.map((item) => (
+              <SidebarItem
+                key={item.id}
+                icon={cinemaPresetIcon(item.uiPreset)}
+                label={item.name}
+                count={item.titles || 0}
+                active={
+                  activeSeriesId === item.id &&
+                  (route.page === 'cinema' || route.page === 'title')
+                }
+                onClick={() =>
+                  navigate({ page: 'cinema', id: item.id }, 'root')
+                }
+              />
+            ))}
+          </SidebarGroup>
+        )}
 
         <SidebarGroup label="Studio">
           <SidebarItem
@@ -1062,6 +1261,36 @@ function App() {
                     onError={handleError}
                     onScrollTop={() => scrollIslandTop('smooth')}
                   />
+                ) : route.page === 'cinema' ? (
+                  <CinemaView
+                    key={route.id}
+                    client={client}
+                    archive={archiveData}
+                    seriesId={route.id}
+                    scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    onOpenTitle={openTitle}
+                    onScan={scan}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'title' ? (
+                  <CinemaTitleView
+                    key={route.id}
+                    client={client}
+                    titleId={route.id}
+                    scanRevision={scanRevision}
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    onPlayItem={(item) => {
+                      setActiveVideo({ kind: 'media_item', item });
+                      setFallback(false);
+                    }}
+                    onLoaded={setLoadedTitle}
+                    onError={handleError}
+                  />
                 ) : route.page === 'models' ? (
                   <ModelsView
                     client={client}
@@ -1096,7 +1325,7 @@ function App() {
                     }
                     onOpenAlbum={openAlbum}
                     onOpenVideo={(v) => {
-                      setVideo(v);
+                      setActiveVideo({ kind: 'video', video: v });
                       setFallback(false);
                     }}
                     onModelLoaded={setLoadedModel}
@@ -1141,16 +1370,12 @@ function App() {
                     pageCache={pageCache}
                     onBack={handleBack}
                     backLabel={backLabel}
-                    onOpenSeries={(s) =>
-                      navigate(
-                        { page: 'series', id: s.id, view: 'models' },
-                        'push',
-                      )
-                    }
+                    onOpenSeries={(s) => openSeries(s, 'push')}
                     onOpenModel={(m) => openModel(m)}
+                    onOpenTitle={openTitle}
                     onOpenAlbum={openAlbum}
                     onOpenVideo={(v) => {
-                      setVideo(v);
+                      setActiveVideo({ kind: 'video', video: v });
                       setFallback(false);
                     }}
                     onOpenImage={openImageList}
@@ -1173,16 +1398,12 @@ function App() {
                         'replace',
                       )
                     }
-                    onOpenSeries={(s) =>
-                      navigate(
-                        { page: 'series', id: s.id, view: 'models' },
-                        'push',
-                      )
-                    }
+                    onOpenSeries={(s) => openSeries(s, 'push')}
                     onOpenModel={(m) => openModel(m)}
+                    onOpenTitle={openTitle}
                     onOpenAlbum={openAlbum}
                     onOpenVideo={(v) => {
-                      setVideo(v);
+                      setActiveVideo({ kind: 'video', video: v });
                       setFallback(false);
                     }}
                     onOpenImage={openImageList}
@@ -1199,6 +1420,11 @@ function App() {
                     save={save}
                     scan={scan}
                     lock={lock}
+                    onAddRoot={addRoot}
+                    onDeleteRoot={deleteRoot}
+                    onAddCinemaLibrary={addCinemaLibrary}
+                    onToggleSeries={toggleSeries}
+                    onDeleteSeries={deleteSeries}
                   />
                 ) : (
                   <Loading />
@@ -1214,13 +1440,12 @@ function App() {
         open={searchOpen}
         onOpenChange={setSearchOpen}
         client={client}
-        onSelectSeries={(s) =>
-          navigate({ page: 'series', id: s.id, view: 'models' })
-        }
+        onSelectSeries={(s) => openSeries(s, 'push')}
         onSelectModel={(m) => openModel(m)}
+        onSelectTitle={openTitle}
         onSelectAlbum={openAlbum}
         onSelectVideo={(v) => {
-          setVideo(v);
+          setActiveVideo({ kind: 'video', video: v });
           setFallback(false);
         }}
         onSelectImage={openImageList}
@@ -1229,33 +1454,62 @@ function App() {
       />
 
       <Dialog
-        open={!!video}
+        open={!!activeVideo}
         onOpenChange={(open) => {
-          if (!open) setVideo(null);
+          if (!open) setActiveVideo(null);
         }}
       >
         <DialogContent size="xl" onOpenAutoFocus={(e) => e.preventDefault()}>
           <div className="video-dialog-header">
-            <DialogTitle>{video?.title || 'Film'}</DialogTitle>
-            {video && (
-              <CurationActions
-                kind="video"
-                id={video.id}
-                title={video.title}
-                liked={video.liked}
-                marked={video.marked}
-                variant="outline"
-              />
-            )}
+            <DialogTitle>
+              {activeVideo
+                ? activeVideo.kind === 'video'
+                  ? activeVideo.video.title
+                  : activeVideo.item.title
+                : 'Film'}
+            </DialogTitle>
+            {activeVideo &&
+              (activeVideo.kind === 'video' ? (
+                <CurationActions
+                  kind="video"
+                  id={activeVideo.video.id}
+                  title={activeVideo.video.title}
+                  liked={activeVideo.video.liked}
+                  marked={activeVideo.video.marked}
+                  variant="outline"
+                />
+              ) : (
+                <CurationActions
+                  kind="media_item"
+                  id={activeVideo.item.id}
+                  title={activeVideo.item.title}
+                  liked={activeVideo.item.liked}
+                  marked={activeVideo.item.marked}
+                  variant="outline"
+                />
+              ))}
           </div>
-          {video && (
-            <VideoPlayer
-              video={video}
-              transcode={archiveData.capabilities?.videoTranscode}
-              fallback={fallback}
-              onError={() => setFallback(true)}
-            />
-          )}
+          {activeVideo &&
+            (activeVideo.kind === 'video' ? (
+              <VideoPlayer
+                video={activeVideo.video}
+                transcode={archiveData.capabilities?.videoTranscode}
+                fallback={fallback}
+                onError={() => setFallback(true)}
+              />
+            ) : (
+              <VideoPlayer
+                video={{
+                  id: activeVideo.item.id,
+                  name: activeVideo.item.filename,
+                }}
+                streamUrl={cinemaStreamUrl(activeVideo.item.id)}
+                downloadUrl={cinemaStreamUrl(activeVideo.item.id, true)}
+                transcode={archiveData.capabilities?.videoTranscode}
+                fallback={fallback}
+                onError={() => setFallback(true)}
+              />
+            ))}
         </DialogContent>
       </Dialog>
 

@@ -30,7 +30,8 @@ series (L1: slug id, e.g. "studio")
       └── videos (L3b: id = hash(series + "/" + rel_path))
 ```
 
-- **Curations (`like` / `mark`)** apply uniformly to all 5 entity types: `series`, `model`, `album`, `video`, `image`.
+- **Curations (`like` / `mark`)** apply uniformly to all entity types: `series`, `model`, `album`, `video`, `image`, `title`, and `media_item`.
+- **Cinema Libraries (`domain = "cinema"`)** attach to any registered physical `media_roots` volume and index either **Contract A** (`cinema_folder`: 1-level `<dir>/<FolderName>/<1..N videos + subtitles>`) or **Contract B** (`cinema_tv`: 3-level `<dir>/<ShowName>/<S01..Sxx|Specials>/<episodes + subtitles>`).
 - **Aliases (`model_aliases`)** map normalized alternate names to a target `model.id`. Future scans resolve aliases automatically so merged models never split again.
 
 ## Core Bot Workflows
@@ -55,6 +56,27 @@ node bin/folio.mjs series add portfolio --name "Portfolio Series" --adapter gene
 node bin/folio.mjs series source add portfolio --dir Portfolio-A --kind photo --group "Series A" \
   --data-dir "$DATA_DIR" --json
 node bin/folio.mjs scan --series portfolio --data-dir "$DATA_DIR" --json
+```
+
+### 2b. Onboard Multi-Root Cinema Libraries (Contract A / Contract B)
+
+Register a read-only media root volume, then attach any number of Contract A (`cinema_folder`) or Contract B (`cinema_tv`) directories:
+
+```sh
+node bin/folio.mjs root add movies --name "Cinema Volume" --path "$CINEMA_ROOT" --data-dir "$DATA_DIR" --json
+
+# Contract A (1-level folder -> movie / collection): Movies, Education, Children, etc.
+node bin/folio.mjs series add movies --name "Movies" --domain cinema --preset movie --root movies --adapter cinema --data-dir "$DATA_DIR" --json
+node bin/folio.mjs series source add movies --dir movie --kind cinema_folder --group "Movies" --data-dir "$DATA_DIR" --json
+
+# Contract B (3-level <Show>/<Season>/<Episodes>): TV, Anime, etc.
+node bin/folio.mjs series add tv --name "TV" --domain cinema --preset tv --root movies --adapter cinema --data-dir "$DATA_DIR" --json
+node bin/folio.mjs series source add tv --dir tv --kind cinema_tv --group "TV" --data-dir "$DATA_DIR" --json
+
+# Scan and query cinema titles with facets
+node bin/folio.mjs scan --series movies --data-dir "$DATA_DIR" --json
+node bin/folio.mjs titles list --series movies --resolution 4K --subtitles bilingual --data-dir "$DATA_DIR" --json
+node bin/folio.mjs titles show <titleId> --data-dir "$DATA_DIR" --json
 ```
 
 ### 3. Cross-Series Model Deduplication & Naming

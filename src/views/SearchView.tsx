@@ -13,6 +13,7 @@ import { Search, X } from '@nocoo/basalt/icons';
 import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
 import type {
   AlbumSummary,
+  CinemaTitle,
   EntityType,
   ImageItem,
   Model,
@@ -40,6 +41,7 @@ import {
   PageBar,
   issue,
 } from '../components/ui';
+import { CinemaCard } from '../components/cinema-ui';
 import { useCurationController } from '../components/curation-context';
 
 type SearchSnapshot = {
@@ -61,6 +63,7 @@ export function SearchView({
   onUpdateRoute,
   onOpenSeries,
   onOpenModel,
+  onOpenTitle,
   onOpenAlbum,
   onOpenVideo,
   onOpenImage,
@@ -77,6 +80,7 @@ export function SearchView({
   onUpdateRoute: (q: string, type?: EntityType) => void;
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
+  onOpenTitle?: (t: CinemaTitle) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
   onOpenVideo: (v: Video) => void;
   onOpenImage: (img: ImageItem, list: ImageItem[]) => void;
@@ -179,10 +183,16 @@ export function SearchView({
               liked: i.liked,
               marked: i.marked,
             })),
+            ...(res.titles || []).map((t) => ({
+              type: 'title' as const,
+              id: t.id,
+              liked: t.liked,
+              marked: t.marked,
+            })),
           ]);
           setResult(res);
           const nextTab =
-            !initialType && res.counts[tab] === 0 && res.counts.total > 0
+            !initialType && (res.counts[tab] ?? 0) === 0 && res.counts.total > 0
               ? firstNonEmptySearchTab(res.counts)
               : tab;
           if (nextTab !== tab) setTab(nextTab);
@@ -301,7 +311,7 @@ export function SearchView({
             <TabsList>
               {CURATION_TABS.map((t) => (
                 <TabsTrigger key={t.value} value={t.value}>
-                  {t.label} <Badge>{result.counts[t.value]}</Badge>
+                  {t.label} <Badge>{result.counts[t.value] ?? 0}</Badge>
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -389,6 +399,32 @@ export function SearchView({
                     <Search size={32} strokeWidth={1.5} aria-hidden="true" />
                   }
                   title="No matching models"
+                />
+              ))}
+          </TabsContent>
+
+          <TabsContent value="title">
+            {tab === 'title' &&
+              (loading ? (
+                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+              ) : (result.titles?.length || 0) > 0 ? (
+                <div className="model-grid cinema-grid" style={grid.gridStyle}>
+                  {(result.titles || []).map((t) => (
+                    <CinemaCard
+                      key={t.id}
+                      item={t}
+                      showSeries
+                      onOpen={() => onOpenTitle?.(t)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <Empty
+                  className="empty"
+                  icon={
+                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
+                  }
+                  title="No matching cinema titles"
                 />
               ))}
           </TabsContent>

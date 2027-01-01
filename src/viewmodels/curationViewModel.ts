@@ -10,13 +10,23 @@ import type {
 export const CURATION_TABS: readonly { value: EntityType; label: string }[] = [
   { value: 'series', label: 'Series' },
   { value: 'model', label: 'Models' },
+  { value: 'title', label: 'Cinema' },
   { value: 'album', label: 'Albums' },
   { value: 'video', label: 'Films' },
   { value: 'image', label: 'Photos' },
 ];
 
 export function emptyCurationCounts(): CurationCounts {
-  return { series: 0, model: 0, album: 0, video: 0, image: 0, total: 0 };
+  return {
+    series: 0,
+    model: 0,
+    album: 0,
+    video: 0,
+    image: 0,
+    title: 0,
+    media_item: 0,
+    total: 0,
+  };
 }
 
 export function emptyCurationSummary(): CurationSummary {
@@ -37,7 +47,7 @@ export function curationKey(
 
 export function firstNonEmptyCurationTab(counts: CurationCounts): EntityType {
   for (const tab of CURATION_TABS) {
-    if (counts[tab.value] > 0) return tab.value;
+    if ((counts[tab.value] ?? 0) > 0) return tab.value;
   }
   return 'model';
 }

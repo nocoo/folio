@@ -4,6 +4,8 @@ export type SeriesViewMode = 'models' | 'albums';
 
 export type Route =
   | { page: 'series'; id: string; view: SeriesViewMode }
+  | { page: 'cinema'; id: string }
+  | { page: 'title'; id: string }
   | { page: 'models' }
   | { page: 'model'; id: string; series?: string }
   | { page: 'album'; id: string; photo?: number }
@@ -18,6 +20,8 @@ const VALID_TYPES = new Set<EntityType>([
   'album',
   'video',
   'image',
+  'title',
+  'media_item',
 ]);
 
 function safeDecode(segment: string): string {
@@ -48,6 +52,14 @@ export function parseRoute(input: string): Route {
     const view: SeriesViewMode =
       params.get('view') === 'albums' ? 'albums' : 'models';
     return { page: 'series', id: parts[1], view };
+  }
+  if (parts[0] === 'cinema') {
+    if (parts[1] === 'titles' && parts[2]) {
+      return { page: 'title', id: parts[2] };
+    }
+    if (parts[1]) {
+      return { page: 'cinema', id: parts[1] };
+    }
   }
   if (parts[0] === 'models') {
     if (parts[1]) {
@@ -90,6 +102,10 @@ export function formatRoute(route: Route): string {
       const base = `/series/${encodeURIComponent(route.id)}`;
       return route.view === 'albums' ? `${base}?view=albums` : base;
     }
+    case 'cinema':
+      return `/cinema/${encodeURIComponent(route.id)}`;
+    case 'title':
+      return `/cinema/titles/${encodeURIComponent(route.id)}`;
     case 'models':
       return '/models';
     case 'model': {

@@ -2,8 +2,9 @@ import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { StudioSeriesAdapter } from './studio.mjs';
 import { GenericSeriesAdapter } from './generic.mjs';
+import { CinemaSeriesAdapter } from './cinema.mjs';
 
-export { StudioSeriesAdapter, GenericSeriesAdapter };
+export { StudioSeriesAdapter, GenericSeriesAdapter, CinemaSeriesAdapter };
 export {
   SeriesAdapter,
   collator,
@@ -29,6 +30,7 @@ export class SeriesRegistry {
     this.adapters = {
       studio: StudioSeriesAdapter,
       generic: GenericSeriesAdapter,
+      cinema: CinemaSeriesAdapter,
       ...adapters,
     };
     this.series = new Map();

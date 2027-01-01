@@ -3,17 +3,22 @@ import type {
   AlbumPreviewsResponse,
   AlbumSummary,
   Auth,
+  CinemaTitle,
+  CinemaTitleDetailResponse,
   CurationAction,
   CurationMutationResponse,
   CurationSummary,
   EntityType,
+  MediaRoot,
   Model,
   ModelDetailResponse,
   PageResult,
   SearchResponse,
+  Series,
   SeriesAlbumsResponse,
   SeriesModelsResponse,
   SeriesPayload,
+  SeriesTitlesResponse,
   Settings,
 } from './types';
 
@@ -105,6 +110,40 @@ export function createClient(
 
     series: (all = false) =>
       request<SeriesPayload>(`/api/series${buildQuery({ all })}`),
+    saveSeries: (config: {
+      id: string;
+      name: string;
+      domain?: 'visual' | 'cinema';
+      uiPreset?: 'visual' | 'movie' | 'tv' | 'education' | 'children';
+      rootId?: string | null;
+      adapter?: string;
+      enabled?: boolean;
+      sources: { dir: string; kind: string; group: string }[];
+    }) =>
+      send<{ series: Series; allSeries: Series[] }>(
+        'POST',
+        '/api/series',
+        config,
+      ),
+    updateSeries: (id: string, patch: Record<string, unknown>) =>
+      send<{ series: Series; allSeries: Series[] }>(
+        'PATCH',
+        `/api/series/${encodeURIComponent(id)}`,
+        patch,
+      ),
+    deleteSeries: (id: string) =>
+      send<{ deleted: string; allSeries: Series[] }>(
+        'DELETE',
+        `/api/series/${encodeURIComponent(id)}`,
+      ),
+    roots: () => request<{ roots: MediaRoot[] }>('/api/roots'),
+    saveRoot: (root: { id: string; name?: string; path: string }) =>
+      send<{ root: MediaRoot; roots: MediaRoot[] }>('POST', '/api/roots', root),
+    deleteRoot: (id: string) =>
+      send<{ deleted: string; roots: MediaRoot[] }>(
+        'DELETE',
+        `/api/roots/${encodeURIComponent(id)}`,
+      ),
     scan: (seriesId?: string) =>
       send<SeriesPayload>(
         'POST',
@@ -119,6 +158,16 @@ export function createClient(
     seriesAlbums: (seriesId: string, params?: QueryParams) =>
       request<SeriesAlbumsResponse>(
         `/api/series/${encodeURIComponent(seriesId)}/albums${buildQuery(params)}`,
+      ),
+    seriesTitles: (seriesId: string, params?: QueryParams) =>
+      request<SeriesTitlesResponse>(
+        `/api/series/${encodeURIComponent(seriesId)}/titles${buildQuery(params)}`,
+      ),
+    titles: (params?: QueryParams) =>
+      request<PageResult<CinemaTitle>>(`/api/titles${buildQuery(params)}`),
+    title: (id: string) =>
+      request<CinemaTitleDetailResponse>(
+        `/api/titles/${encodeURIComponent(id)}`,
       ),
 
     models: (params?: QueryParams) =>
@@ -195,3 +244,6 @@ export const thumbById = (
 
 export const fullById = (imageId: string, version?: number | null) =>
   `/api/media/image/${encodeURIComponent(imageId)}${version ? `?v=${version}` : ''}`;
+
+export const cinemaStreamUrl = (itemId: string, download = false) =>
+  `/api/cinema/items/${encodeURIComponent(itemId)}/stream${download ? '?download=1' : ''}`;

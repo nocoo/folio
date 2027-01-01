@@ -1,5 +1,20 @@
-export type EntityType = 'series' | 'model' | 'album' | 'video' | 'image';
+export type EntityType =
+  'series' | 'model' | 'album' | 'video' | 'image' | 'title' | 'media_item';
 export type CurationAction = 'like' | 'mark';
+export type SeriesDomain = 'visual' | 'cinema';
+export type SeriesUiPreset =
+  'visual' | 'movie' | 'tv' | 'education' | 'children';
+export type SeriesSourceKind =
+  'photo' | 'free' | 'video' | 'cinema_folder' | 'cinema_tv';
+export type CinemaTitleKind = 'movie' | 'collection' | 'show';
+
+export type MediaRoot = {
+  id: string;
+  name: string;
+  path: string;
+  archiveId?: string | null;
+  enabled: boolean;
+};
 
 export type PageResult<T> = {
   items: T[];
@@ -17,6 +32,8 @@ export type CurationCounts = {
   album: number;
   video: number;
   image: number;
+  title?: number;
+  media_item?: number;
   total: number;
 };
 
@@ -28,7 +45,7 @@ export type CurationSummary = {
 
 export type SeriesSource = {
   dir: string;
-  kind: 'photo' | 'free' | 'video';
+  kind: SeriesSourceKind;
   group: string;
   found?: boolean;
 };
@@ -36,6 +53,10 @@ export type SeriesSource = {
 export type Series = {
   id: string;
   name: string;
+  domain?: SeriesDomain;
+  uiPreset?: SeriesUiPreset;
+  rootId?: string | null;
+  rootPath?: string;
   adapter?: string;
   enabled: boolean;
   photoPattern?: string;
@@ -46,6 +67,10 @@ export type Series = {
   albums: number;
   images: number;
   videos: number;
+  titles?: number;
+  seasons?: number;
+  mediaItems?: number;
+  subtitles?: number;
   sizeBytes?: number;
   cover: string | null;
   coverIndex: number;
@@ -53,6 +78,129 @@ export type Series = {
   marked: boolean;
   curatedAt?: number;
   note?: string | null;
+};
+
+export type CinemaSubtitle = {
+  id: string;
+  itemId: string;
+  filename: string;
+  relPath: string;
+  format: string;
+  lang: string;
+  isBilingual: boolean;
+  webReady: boolean;
+  sizeBytes: number;
+};
+
+export type CinemaItem = {
+  id: string;
+  series: string;
+  seriesName: string;
+  titleId: string;
+  titleName: string;
+  seasonId: string | null;
+  seasonNumber: number | null;
+  episodeNumber: number | null;
+  partIndex: number;
+  filename: string;
+  title: string;
+  airDate: string | null;
+  relPath: string;
+  container: string;
+  resolution: string | null;
+  hdrTag: string | null;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+  webPlayable: boolean;
+  subtitleCount: number;
+  subtitles: CinemaSubtitle[];
+  sizeBytes: number;
+  mtimeMs: number;
+  liked: boolean;
+  marked: boolean;
+  curatedAt?: number;
+  note?: string | null;
+};
+
+export type CinemaSeason = {
+  id: string;
+  titleId: string;
+  seasonNumber: number;
+  name: string;
+  title: string;
+  relDir: string;
+  itemCount: number;
+  sizeBytes: number;
+};
+
+export type CinemaTitle = {
+  id: string;
+  series: string;
+  seriesName: string;
+  uiPreset: SeriesUiPreset;
+  kind: CinemaTitleKind;
+  group: string;
+  relDir: string;
+  rawName: string;
+  title: string;
+  originalTitle: string;
+  initialLetter: string;
+  year: number | null;
+  resolution: string | null;
+  hdrTag: string | null;
+  primaryContainer: string;
+  containers: string[];
+  videoCodecTag: string | null;
+  audioTag: string | null;
+  hasSubtitles: boolean;
+  subtitleCount: number;
+  subtitleLangs: string[];
+  hasBilingualSub: boolean;
+  webPlayable: boolean;
+  seasonCount: number;
+  itemCount: number;
+  sizeBytes: number;
+  latestMtimeMs: number;
+  overview: string;
+  rating: number | null;
+  genres: string[];
+  collectionName: string | null;
+  tmdbId: number | null;
+  imdbId: string | null;
+  metadataSource: string;
+  liked: boolean;
+  marked: boolean;
+  curatedAt?: number;
+  note?: string | null;
+};
+
+export type CinemaFacets = {
+  total: number;
+  resolutions: Record<string, number>;
+  containers: Record<string, number>;
+  kinds: Record<string, number>;
+  hdrTags: Record<string, number>;
+  groups: Record<string, number>;
+  yearRange: { min: number; max: number } | null;
+  withSubtitles: number;
+  bilingualSubtitles: number;
+  directPlayable: number;
+  hdrCount: number;
+};
+
+export type SeriesTitlesResponse = PageResult<CinemaTitle> & {
+  series: Series;
+  facets?: CinemaFacets;
+};
+
+export type CinemaTitleDetailResponse = {
+  title: CinemaTitle;
+  series: Series;
+  seasons: CinemaSeason[];
+  items: CinemaItem[];
 };
 
 export type ModelSeriesStat = {
@@ -208,6 +356,10 @@ export type ArchiveStats = {
   albums: number;
   videos: number;
   images: number;
+  titles?: number;
+  seasons?: number;
+  mediaItems?: number;
+  subtitles?: number;
   sizeBytes?: number;
   curations: CurationSummary;
   lastScan: ScanRun | null;
@@ -216,6 +368,7 @@ export type ArchiveStats = {
 
 export type SeriesPayload = {
   series: Series[];
+  roots?: MediaRoot[];
   stats: ArchiveStats;
   scanning: boolean;
   ready: boolean;
@@ -258,6 +411,7 @@ export type SearchResponse = {
   albums: AlbumSummary[];
   videos: Video[];
   images: ImageItem[];
+  titles?: CinemaTitle[];
   pagination?: {
     total: number;
     page: number;
@@ -274,6 +428,7 @@ export type Settings = {
   mediaRoot: string;
   slideInterval: number;
   gridColumns: number;
+  roots?: MediaRoot[];
   series?: Series[];
   stats?: ArchiveStats;
   capabilities?: { videoTranscode: boolean };

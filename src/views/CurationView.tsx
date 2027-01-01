@@ -5,6 +5,7 @@ import { Bookmark, Heart } from '@nocoo/basalt/icons';
 import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
 import type {
   AlbumSummary,
+  CinemaTitle,
   CurationAction,
   EntityType,
   ImageItem,
@@ -38,6 +39,7 @@ import {
   PageBar,
   issue,
 } from '../components/ui';
+import { CinemaCard } from '../components/cinema-ui';
 
 type CurationSnapshot = {
   tab: EntityType;
@@ -64,6 +66,7 @@ export function CurationView({
   backLabel,
   onOpenSeries,
   onOpenModel,
+  onOpenTitle,
   onOpenAlbum,
   onOpenVideo,
   onOpenImage,
@@ -78,6 +81,7 @@ export function CurationView({
   backLabel?: string;
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
+  onOpenTitle?: (t: CinemaTitle) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
   onOpenVideo: (v: Video) => void;
   onOpenImage: (img: ImageItem, list: ImageItem[]) => void;
@@ -225,6 +229,7 @@ export function CurationView({
 
   const seriesItems = (tab === 'series' ? result.items : []) as Series[];
   const modelItems = (tab === 'model' ? result.items : []) as Model[];
+  const titleItems = (tab === 'title' ? result.items : []) as CinemaTitle[];
   const albumItems = (tab === 'album' ? result.items : []) as AlbumSummary[];
   const videoItems = (tab === 'video' ? result.items : []) as Video[];
   const imageItems = (tab === 'image' ? result.items : []) as ImageItem[];
@@ -240,6 +245,7 @@ export function CurationView({
             {[
               plural(counts.series, 'series'),
               plural(counts.model, 'model'),
+              ...(counts.title ? [plural(counts.title, 'title')] : []),
               plural(counts.album, 'set'),
               plural(counts.video, 'film'),
               plural(counts.image, 'photo'),
@@ -258,7 +264,7 @@ export function CurationView({
           <TabsList>
             {CURATION_TABS.map((t) => (
               <TabsTrigger key={t.value} value={t.value}>
-                {t.label} <Badge>{counts[t.value]}</Badge>
+                {t.label} <Badge>{counts[t.value] ?? 0}</Badge>
               </TabsTrigger>
             ))}
           </TabsList>
@@ -341,6 +347,26 @@ export function CurationView({
               </div>
             ) : (
               empty('models')
+            ))}
+        </TabsContent>
+
+        <TabsContent value="title">
+          {tab === 'title' &&
+            (isTabLoading && !titleItems.length ? (
+              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+            ) : titleItems.length ? (
+              <div className="model-grid cinema-grid" style={grid.gridStyle}>
+                {titleItems.map((item) => (
+                  <CinemaCard
+                    key={item.id}
+                    item={item}
+                    showSeries
+                    onOpen={() => onOpenTitle?.(item)}
+                  />
+                ))}
+              </div>
+            ) : (
+              empty('cinema titles')
             ))}
         </TabsContent>
 

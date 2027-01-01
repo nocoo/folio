@@ -29,12 +29,25 @@ const VALUE_FLAGS = new Set([
   'limit',
   'page',
   'name',
+  'domain',
+  'preset',
+  'root',
+  'path',
   'adapter',
   'photo-pattern',
   'video-pattern',
   'dir',
   'kind',
   'group',
+  'resolution',
+  'container',
+  'hdr',
+  'subtitles',
+  'playable',
+  'min-year',
+  'max-year',
+  'min-items',
+  'max-items',
   'q',
   'letter',
   'sort',
@@ -64,6 +77,11 @@ const COMMAND_ARITY = {
   'series:rm': [3, 3],
   'series:source:add': [4, 4],
   'series:source:rm': [4, 4],
+  'root:list': [2, 2],
+  'root:add': [3, 3],
+  'root:rm': [3, 3],
+  'titles:list': [2, 2],
+  'titles:show': [3, 3],
   'models:list': [2, 2],
   'models:show': [3, 3],
   'models:rename': [4, 4],
@@ -95,12 +113,41 @@ const COMMAND_FLAGS = {
   'series:show': [],
   'series:add': [
     'name',
+    'domain',
+    'preset',
+    'root',
     'adapter',
     'enabled',
     'disabled',
     'photo-pattern',
     'video-pattern',
   ],
+  'root:list': [],
+  'root:add': ['name', 'path'],
+  'root:rm': [],
+  'titles:list': [
+    'series',
+    'q',
+    'kind',
+    'group',
+    'resolution',
+    'container',
+    'hdr',
+    'subtitles',
+    'playable',
+    'min-year',
+    'max-year',
+    'min-items',
+    'max-items',
+    'letter',
+    'liked',
+    'marked',
+    'sort',
+    'order',
+    'page',
+    'limit',
+  ],
+  'titles:show': [],
   'series:enable': [],
   'series:disable': [],
   'series:rm': [],
@@ -327,6 +374,8 @@ Commands:
   doctor                 Inspect missing sources, orphan curations and uncached dimensions
   search <query>         Search across series, models, albums, videos and images
   series ...             list | show | add | enable | disable | rm | source add|rm
+  root ...               list | add | rm
+  titles ...             list | show
   models ...             list | show | rename | merge | alias list|add|rm
   albums ...             list | show
   videos ...             list
@@ -476,6 +525,75 @@ export async function runCli(
       return 0;
     }
 
+    if (cmd === 'root') {
+      if (sub === 'list') {
+        emit(repo.listRoots());
+        return 0;
+      }
+      if (sub === 'add') {
+        const id = requireArg(positionals[2], '<rootId>');
+        const rootPath = requireArg(flags.path, '--path <dir>');
+        emit(
+          repo.upsertRoot({
+            id,
+            name: flags.name ? String(flags.name) : id,
+            path: path.resolve(String(rootPath)),
+          }),
+        );
+        return 0;
+      }
+      if (sub === 'rm') {
+        const id = requireArg(positionals[2], '<rootId>');
+        emit(repo.deleteRoot(id));
+        return 0;
+      }
+    }
+
+    if (cmd === 'titles') {
+      if (sub === 'list') {
+        const optInt = (v) =>
+          v !== undefined && v !== '' && Number.isFinite(Number(v))
+            ? Math.trunc(Number(v))
+            : null;
+        emit(
+          repo.listCinemaTitles({
+            seriesId: flags.series ? String(flags.series) : null,
+            q: flags.q ? String(flags.q) : '',
+            kind: flags.kind ? String(flags.kind) : null,
+            group: flags.group ? String(flags.group) : null,
+            resolution: flags.resolution ? String(flags.resolution) : null,
+            container: flags.container ? String(flags.container) : null,
+            hdr: flags.hdr ? String(flags.hdr) : null,
+            subtitles: flags.subtitles ? String(flags.subtitles) : null,
+            playable: flags.playable ? String(flags.playable) : null,
+            minYear: optInt(flags['min-year']),
+            maxYear: optInt(flags['max-year']),
+            minItems: optInt(flags['min-items']),
+            maxItems: optInt(flags['max-items']),
+            letter: flags.letter ? String(flags.letter) : null,
+            liked: !!flags.liked,
+            marked: !!flags.marked,
+            sort: flags.sort ? String(flags.sort) : 'title',
+            order: flags.order ? String(flags.order) : null,
+            page: Number(flags.page || 1),
+            pageSize: Number(flags.limit || DEFAULT_PAGE_SIZE),
+            includeFacets: true,
+          }),
+        );
+        return 0;
+      }
+      if (sub === 'show') {
+        const id = requireArg(positionals[2], '<titleId>');
+        const detail = repo.getCinemaTitle(id);
+        if (!detail)
+          throw Object.assign(new Error(`Title not found: ${id}`), {
+            status: 404,
+          });
+        emit(detail);
+        return 0;
+      }
+    }
+
     if (cmd === 'series') {
       if (sub === 'list') {
         emit(repo.listSeries({ includeDisabled: !!flags.all }));
@@ -495,6 +613,9 @@ export async function runCli(
         const id = requireArg(positionals[2], '<seriesId>');
         const name = requireArg(flags.name, '--name <name>');
         const patch = { id, name: String(name) };
+        if (flags.domain !== undefined) patch.domain = String(flags.domain);
+        if (flags.preset !== undefined) patch.uiPreset = String(flags.preset);
+        if (flags.root !== undefined) patch.rootId = String(flags.root);
         if (flags.adapter !== undefined) patch.adapter = String(flags.adapter);
         if (flags.enabled !== undefined) patch.enabled = Boolean(flags.enabled);
         else if (flags.disabled !== undefined) patch.enabled = !flags.disabled;

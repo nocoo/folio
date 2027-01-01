@@ -15,8 +15,9 @@ const photoCacheDir = path.resolve(
   process.env.FOLIO_PHOTO_CACHE || path.join(root, '.local/photo-cache'),
 );
 const mediaRoot = path.join(fixtureRoot, 'media');
+const moviesRoot = path.join(fixtureRoot, 'movies');
 const dataDir = path.join(fixtureRoot, 'data');
-const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v5');
+const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v7');
 const port = Number(process.env.PORT || 7074);
 const host = process.env.HOST || '127.0.0.1';
 const shouldReset = process.argv.includes('--reset');
@@ -452,8 +453,526 @@ async function seedFixture() {
       );
   }
 
+  // Multi-root Cinema synthetic archive mirroring Contract A (movie/education/children) & Contract B (tv).
+  await seedCinemaFixture(moviesRoot, sampleMp4);
+
   await fs.writeFile(markerFile, `${new Date().toISOString()}\n`);
   return true;
+}
+
+async function seedCinemaFixture(rootDir, sampleMp4) {
+  const movieDir = path.join(rootDir, 'movie');
+  const tvDir = path.join(rootDir, 'tv');
+  const eduDir = path.join(rootDir, 'education');
+  const childrenDir = path.join(rootDir, 'children');
+  await Promise.all([
+    fs.mkdir(movieDir, { recursive: true }),
+    fs.mkdir(tvDir, { recursive: true }),
+    fs.mkdir(eduDir, { recursive: true }),
+    fs.mkdir(childrenDir, { recursive: true }),
+  ]);
+
+  // Orphan subtitle at movie/ root to verify Contract A ignores non-folder files cleanly.
+  await fs.writeFile(
+    path.join(movieDir, 'orphan.srt'),
+    '1\n00:00:01,000 --> 00:00:02,000\nOrphan\n',
+  );
+
+  const featuredMovies = [
+    {
+      dir: '004 蝙蝠侠：黑暗骑士 The Dark Knight (2008) 4K HDR',
+      files: ['The.Dark.Knight.2008.2160p.UHD.BluRay.HDR.x265.DTS-HD.mp4'],
+      subs: ['The.Dark.Knight.2008.chs.eng.srt'],
+      playable: true,
+      nfo: `<?xml version="1.0" encoding="UTF-8"?><movie><title>蝙蝠侠：黑暗骑士</title><originaltitle>The Dark Knight</originaltitle><year>2008</year><genre>Action</genre><genre>Crime</genre><plot>Batman raises the stakes in his war on crime with Lt. Jim Gordon and District Attorney Harvey Dent.</plot></movie>`,
+    },
+    {
+      dir: '星际穿越 Interstellar (2014) 4K IMAX',
+      files: ['Interstellar.2014.2160p.UHD.BluRay.x265.mp4'],
+      subs: ['Interstellar.2014.chs.eng.ass', 'Interstellar.2014.en.srt'],
+      playable: true,
+      nfo: `<?xml version="1.0" encoding="UTF-8"?><movie><title>星际穿越</title><originaltitle>Interstellar</originaltitle><year>2014</year><genre>Sci-Fi</genre><genre>Drama</genre><plot>A team of explorers travel through a wormhole in space in an attempt to ensure humanity's survival.</plot></movie>`,
+    },
+    {
+      dir: 'Django Unchained 被解救的姜戈 (2012) 1080p',
+      files: ['Django.Unchained.2012.1080p.BluRay.x264.mkv'],
+      subs: ['Django.Unchained.2012.zh.srt'],
+    },
+    {
+      dir: '007.Casino.Royale.2006.2160p.4K.DoVi.HDR10+',
+      files: ['007.Casino.Royale.2006.2160p.DoVi.HDR10+.HEVC.TrueHD.Atmos.mkv'],
+      subs: ['007.Casino.Royale.2006.chs.eng.srt'],
+    },
+    {
+      dir: '古墓丽影：源起之战(2018) 4K DV',
+      files: ['Tomb.Raider.2018.2160p.DV.HEVC.mkv'],
+      subs: ['Subs/Tomb.Raider.2018.zh.ass'],
+    },
+    {
+      dir: '千与千寻 Spirited Away (2001) 1080p',
+      files: ['Spirited.Away.2001.1080p.BluRay.mp4'],
+      subs: ['Spirited.Away.2001.chs.eng.ass'],
+      playable: true,
+    },
+    {
+      dir: '1917 (2019) 4K HDR10',
+      files: ['1917.2019.2160p.HDR10.x265.Atmos.mkv'],
+      subs: ['1917.2019.zh.srt'],
+    },
+    {
+      dir: '127小时 127 Hours (2010) 1080p',
+      files: ['127.Hours.2010.1080p.BluRay.mkv'],
+      subs: [],
+    },
+    {
+      dir: '沙丘2 Dune Part Two (2024) 4K DoVi',
+      files: ['Dune.Part.Two.2024.2160p.DoVi.HEVC.TrueHD.Atmos.mkv'],
+      subs: ['Dune.Part.Two.2024.chs.eng.srt'],
+    },
+    {
+      dir: '奥本海默 Oppenheimer (2023) 4K HDR',
+      files: ['Oppenheimer.2023.2160p.UHD.HDR.HEVC.mkv'],
+      subs: ['Oppenheimer.2023.chs.eng.ass'],
+    },
+    {
+      dir: '指环王1 60FPS (2001)',
+      files: [
+        '指环王1.Part1.1080p.60fps.mkv',
+        '指环王1.Part2.1080p.60fps.mkv',
+        '指环王1.Part3.1080p.60fps.mkv',
+      ],
+      subs: [
+        '指环王1.Part1.zh.ass',
+        '指环王1.Part2.zh.ass',
+        '指环王1.Part3.zh.ass',
+      ],
+    },
+    {
+      dir: '教父三部曲 The Godfather Trilogy (1972) 4K HDR',
+      files: [
+        'The.Godfather.1972.2160p.HDR.mkv',
+        'The.Godfather.Part.II.1974.2160p.HDR.mkv',
+        'The.Godfather.Part.III.1990.2160p.HDR.mkv',
+      ],
+      subs: ['The.Godfather.1972.chs.eng.srt'],
+    },
+    {
+      dir: '霸王别姬 Farewell My Concubine (1993) 2K',
+      files: ['Farewell.My.Concubine.1993.1440p.Remastered.mkv'],
+      subs: ['Farewell.My.Concubine.1993.chs.eng.srt'],
+    },
+    {
+      dir: '重庆森林 Chungking Express (1994) 1080p',
+      files: ['Chungking.Express.1994.1080p.mkv'],
+      subs: ['Chungking.Express.1994.en.srt'],
+    },
+    {
+      dir: '无间道 Infernal Affairs (2002) 720p',
+      files: ['Infernal.Affairs.2002.720p.rmvb'],
+      subs: [],
+    },
+    {
+      dir: '黑客帝国 The Matrix (1999) 4K DV',
+      files: ['The.Matrix.1999.2160p.DV.HEVC.mkv'],
+      subs: ['The.Matrix.1999.chs.eng.srt'],
+    },
+    {
+      dir: '盗梦空间 Inception (2010) 4K HDR',
+      files: ['Inception.2010.2160p.HDR.x265.mkv'],
+      subs: ['Inception.2010.zh.srt'],
+    },
+    {
+      dir: '寄生虫 Parasite (2019) 1080p',
+      files: ['Parasite.2019.1080p.BluRay.mkv'],
+      subs: ['Parasite.2019.chs.eng.ass'],
+    },
+    {
+      dir: '海上钢琴师 The Legend of 1900 (1998) 1080p',
+      files: ['The.Legend.of.1900.1998.1080p.mkv'],
+      subs: ['The.Legend.of.1900.1998.zh.srt'],
+    },
+    {
+      dir: '公民凯恩 Citizen Kane (1941) 720p',
+      files: ['Citizen.Kane.1941.720p.avi'],
+      subs: [],
+    },
+  ];
+
+  for (const m of featuredMovies) {
+    const dir = path.join(movieDir, m.dir);
+    await fs.mkdir(dir, { recursive: true });
+    for (const f of m.files) {
+      const target = path.join(dir, f);
+      if (m.playable && f.endsWith('.mp4')) {
+        await fs.copyFile(sampleMp4, target);
+      } else {
+        await fs.writeFile(target, `mock-video-${f}`);
+      }
+    }
+    for (const s of m.subs) {
+      const subTarget = path.join(dir, s);
+      await fs.mkdir(path.dirname(subTarget), { recursive: true });
+      await fs.writeFile(
+        subTarget,
+        '1\n00:00:01,000 --> 00:00:03,000\nSample subtitle\n',
+      );
+    }
+    if (m.nfo) {
+      await fs.writeFile(path.join(dir, 'movie.nfo'), m.nfo);
+    }
+  }
+
+  // Generate 92 additional realistic bilingual movie folders so total > 110 and exercises dynamic pagination.
+  const catalogSeeds = [
+    ['阿甘正传', 'Forrest Gump', 1994, '1080p', 'mkv', 'chs.eng.srt'],
+    [
+      '肖申克的救赎',
+      'The Shawshank Redemption',
+      1994,
+      '4K',
+      'mkv',
+      'chs.eng.ass',
+    ],
+    [
+      '布达佩斯大饭店',
+      'The Grand Budapest Hotel',
+      2014,
+      '1080p',
+      'mp4',
+      'zh.srt',
+    ],
+    ['银翼杀手2049', 'Blade Runner 2049', 2017, '4K.HDR', 'mkv', 'chs.eng.srt'],
+    ['疯狂的麦克斯4', 'Mad Max Fury Road', 2015, '4K.DV', 'mkv', 'zh.ass'],
+    ['头号玩家', 'Ready Player One', 2018, '4K.HDR', 'mkv', 'chs.eng.srt'],
+    ['绿皮书', 'Green Book', 2018, '1080p', 'mp4', 'zh.srt'],
+    ['寻梦环游记', 'Coco', 2017, '4K.HDR', 'mkv', 'chs.eng.srt'],
+    ['花样年华', 'In the Mood for Love', 2000, '4K', 'mkv', 'en.srt'],
+    ['春光乍泄', 'Happy Together', 1997, '1080p', 'mkv', ''],
+    ['大话西游之大圣娶亲', 'A Chinese Odyssey', 1995, '1080p', 'mp4', 'zh.srt'],
+    [
+      '流浪地球2',
+      'The Wandering Earth II',
+      2023,
+      '4K.HDR10',
+      'mkv',
+      'chs.eng.ass',
+    ],
+    ['哪吒之魔童降世', 'Ne Zha', 2019, '4K', 'mp4', 'zh.srt'],
+    ['长安三万里', 'Chang An', 2023, '4K', 'mp4', ''],
+    [
+      '风之谷',
+      'Nausicaa of the Valley of the Wind',
+      1984,
+      '1080p',
+      'mkv',
+      'zh.ass',
+    ],
+    ['幽灵公主', 'Princess Mononoke', 1997, '1080p', 'mkv', 'chs.eng.srt'],
+    ['红猪', 'Porco Rosso', 1992, '720p', 'mkv', 'zh.srt'],
+    ['天空之城', 'Castle in the Sky', 1986, '1080p', 'mkv', 'zh.ass'],
+    ['星际迷航', 'Star Trek', 2009, '1080p', 'mkv', 'en.srt'],
+    ['火星救援', 'The Martian', 2015, '4K.HDR', 'mkv', 'chs.eng.srt'],
+    ['降临', 'Arrival', 2016, '4K.HDR', 'mkv', 'chs.eng.srt'],
+    ['搏击俱乐部', 'Fight Club', 1999, '1080p', 'mkv', 'zh.srt'],
+    ['七宗罪', 'Se7en', 1995, '4K', 'mkv', 'chs.eng.srt'],
+    ['沉默的羔羊', 'The Silence of the Lambs', 1991, '1080p', 'mkv', 'zh.srt'],
+    ['美丽心灵', 'A Beautiful Mind', 2001, '1080p', 'mp4', ''],
+    ['楚门的世界', 'The Truman Show', 1998, '4K', 'mkv', 'chs.eng.srt'],
+    ['辛德勒的名单', 'Schindlers List', 1993, '4K.HDR', 'mkv', 'zh.srt'],
+    [
+      '拯救大兵瑞恩',
+      'Saving Private Ryan',
+      1998,
+      '4K.DV',
+      'mkv',
+      'chs.eng.srt',
+    ],
+    ['罗马假日', 'Roman Holiday', 1953, '1080p', 'mkv', 'zh.srt'],
+    ['十二怒汉', '12 Angry Men', 1957, '1080p', 'mkv', 'en.srt'],
+    ['乱世佳人', 'Gone with the Wind', 1939, '720p', 'avi', ''],
+    [
+      '2001太空漫游',
+      '2001 A Space Odyssey',
+      1968,
+      '4K.HDR',
+      'mkv',
+      'chs.eng.srt',
+    ],
+    ['发条橙', 'A Clockwork Orange', 1971, '4K', 'mkv', 'zh.srt'],
+    ['异形', 'Alien', 1979, '4K.HDR', 'mkv', 'chs.eng.srt'],
+    ['终结者2', 'Terminator 2 Judgment Day', 1991, '4K', 'mkv', 'zh.srt'],
+    ['侏罗纪公园', 'Jurassic Park', 1993, '4K.HDR', 'mkv', 'chs.eng.srt'],
+    ['泰坦尼克号', 'Titanic', 1997, '4K.DV', 'mkv', 'chs.eng.ass'],
+    ['阿凡达', 'Avatar', 2009, '4K.HDR', 'mkv', 'chs.eng.srt'],
+    ['爆裂鼓手', 'Whiplash', 2014, '4K', 'mkv', 'zh.srt'],
+    ['爱乐之城', 'La La Land', 2016, '4K.HDR', 'mkv', 'chs.eng.srt'],
+    ['利刃出鞘', 'Knives Out', 2019, '4K.DV', 'mkv', 'chs.eng.srt'],
+    [
+      '瞬息全宇宙',
+      'Everything Everywhere All at Once',
+      2022,
+      '4K.DV',
+      'mkv',
+      'chs.eng.ass',
+    ],
+    ['坠落的审判', 'Anatomy of a Fall', 2023, '1080p', 'mkv', 'zh.srt'],
+    ['机器人之梦', 'Robot Dreams', 2023, '1080p', 'mp4', ''],
+    ['完美的日子', 'Perfect Days', 2023, '1080p', 'mkv', 'chs.eng.srt'],
+    [
+      '卧虎藏龙',
+      'Crouching Tiger Hidden Dragon',
+      2000,
+      '4K.HDR',
+      'mkv',
+      'chs.eng.srt',
+    ],
+  ];
+
+  for (let i = 0; i < 92; i++) {
+    const seed = catalogSeeds[i % catalogSeeds.length];
+    const suffix =
+      i >= catalogSeeds.length
+        ? ` 典藏版 ${Math.floor(i / catalogSeeds.length) + 1}`
+        : '';
+    const year = Math.min(2026, seed[2] + (i >= catalogSeeds.length ? 2 : 0));
+    const folderName = `${seed[0]}${suffix} ${seed[1]} (${year}) ${seed[3].replace('.', ' ')}`;
+    const dir = path.join(movieDir, folderName);
+    await fs.mkdir(dir, { recursive: true });
+    const base = `${seed[1].replace(/\s+/g, '.')}.${year}.${seed[3]}`;
+    await fs.writeFile(
+      path.join(dir, `${base}.${seed[4]}`),
+      `mock-cinema-${i}-${'x'.repeat(256 + (i % 9) * 128)}`,
+    );
+    if (seed[5]) {
+      await fs.writeFile(
+        path.join(dir, `${base}.${seed[5]}`),
+        '1\n00:00:01,000 --> 00:00:02,000\nSub\n',
+      );
+    }
+  }
+
+  // Contract B: tv/ (3-layer <Show>/<Season>/<Episodes>)
+  const tvShows = [
+    {
+      dir: 'Friends 老友记 (1994)',
+      seasons: {
+        S01: [
+          ['Friends.S01E01.The.Pilot.1080p.mkv', 'Friends.S01E01.chs.eng.srt'],
+          ['Friends.S01E02.1080p.mkv', 'Friends.S01E02.chs.eng.srt'],
+          ['Friends.S01E03.1080p.mkv', 'Friends.S01E03.chs.eng.srt'],
+        ],
+        S02: [
+          ['Friends.S02E01.1080p.mkv', 'Friends.S02E01.zh.ass'],
+          ['Friends.S02E02.1080p.mkv', 'Friends.S02E02.zh.ass'],
+        ],
+        Specials: [['Friends.S00E01.The.Reunion.1080p.mp4', '', true]],
+      },
+    },
+    {
+      dir: 'Altered Carbon 碳变 (2018) 4K DV',
+      seasons: {
+        S01: [
+          [
+            'Altered.Carbon.S01E01.2160p.DV.HEVC.mkv',
+            'Altered.Carbon.S01E01.chs.eng.ass',
+          ],
+          [
+            'Altered.Carbon.S01E02.2160p.DV.HEVC.mkv',
+            'Altered.Carbon.S01E02.chs.eng.ass',
+          ],
+          ['Altered.Carbon.S01E03.2160p.DV.HEVC.mkv', ''],
+        ],
+        S02: [
+          [
+            'Altered.Carbon.S02E01.2160p.DV.HEVC.mkv',
+            'Altered.Carbon.S02E01.zh.srt',
+          ],
+        ],
+      },
+    },
+    {
+      dir: '高岭之花 Takane no Hana (2018)',
+      seasons: {
+        S01: [
+          ['Takane.no.Hana.S01E01.1080p.mkv', 'Takane.no.Hana.S01E01.zh.srt'],
+          ['Takane.no.Hana.S01E02.1080p.mkv', 'Takane.no.Hana.S01E02.zh.srt'],
+          ['Takane.no.Hana.S01E03.1080p.mkv', 'Takane.no.Hana.S01E03.zh.srt'],
+        ],
+      },
+    },
+    {
+      dir: 'Yes Minister 是，大臣 (1980)',
+      seasons: {
+        S01: [
+          ['Yes.Minister.S01E01.720p.mkv', 'Yes.Minister.S01E01.chs.eng.srt'],
+          ['Yes.Minister.S01E02.720p.mkv', 'Yes.Minister.S01E02.chs.eng.srt'],
+        ],
+        S02: [
+          ['Yes.Minister.S02E01.720p.mkv', 'Yes.Minister.S02E01.chs.eng.srt'],
+        ],
+        S03: [
+          ['Yes.Minister.S03E01.720p.mkv', 'Yes.Minister.S03E01.chs.eng.srt'],
+        ],
+      },
+    },
+    {
+      dir: '漫长的季节 The Long Season (2023) 4K',
+      seasons: {
+        S01: [
+          ['漫长的季节.S01E01.2160p.mp4', '', true],
+          ['漫长的季节.S01E02.2160p.mp4', ''],
+          ['漫长的季节.S01E03.2160p.mp4', ''],
+        ],
+      },
+    },
+    {
+      dir: '切尔诺贝利 Chernobyl (2019) 4K HDR',
+      seasons: {
+        S01: [
+          ['Chernobyl.S01E01.2160p.HDR.mkv', 'Chernobyl.S01E01.chs.eng.srt'],
+          ['Chernobyl.S01E02.2160p.HDR.mkv', 'Chernobyl.S01E02.chs.eng.srt'],
+          ['Chernobyl.S01E03.2160p.HDR.mkv', 'Chernobyl.S01E03.chs.eng.srt'],
+          ['Chernobyl.S01E04.2160p.HDR.mkv', 'Chernobyl.S01E04.chs.eng.srt'],
+          ['Chernobyl.S01E05.2160p.HDR.mkv', 'Chernobyl.S01E05.chs.eng.srt'],
+        ],
+      },
+    },
+  ];
+
+  for (const show of tvShows) {
+    for (const [seasonName, episodes] of Object.entries(show.seasons)) {
+      const sDir = path.join(tvDir, show.dir, seasonName);
+      await fs.mkdir(sDir, { recursive: true });
+      for (const [file, sub, playable] of episodes) {
+        if (playable) {
+          await fs.copyFile(sampleMp4, path.join(sDir, file));
+        } else {
+          await fs.writeFile(path.join(sDir, file), `mock-tv-${file}`);
+        }
+        if (sub) {
+          await fs.writeFile(
+            path.join(sDir, sub),
+            '1\n00:00:01,000 --> 00:00:02,000\nSub\n',
+          );
+        }
+      }
+    }
+  }
+
+  // Contract A: education/
+  const eduItems = [
+    {
+      dir: 'BBC 地球脉动 Planet Earth II (2016) 4K HDR',
+      files: [
+        'EP01.Islands.2160p.HDR.mkv',
+        'EP02.Mountains.2160p.HDR.mkv',
+        'EP03.Jungles.2160p.HDR.mkv',
+      ],
+      subs: ['EP01.Islands.chs.eng.ass', 'EP02.Mountains.chs.eng.ass'],
+    },
+    {
+      dir: '何以中国 (2023) 4K',
+      files: [
+        '何以中国.E01.秦汉.2160p.mp4',
+        '何以中国.E02.摇篮.2160p.mp4',
+        '何以中国.E03.星斗.2160p.mp4',
+      ],
+      subs: [],
+      playableFirst: true,
+    },
+    {
+      dir: '木鱼水心 史记精讲',
+      files: [
+        '01.项羽本纪.1080p.mp4',
+        '02.高祖本纪.1080p.mp4',
+        '03.淮阴侯列传.1080p.mp4',
+        '04.刺客列传.1080p.mp4',
+      ],
+      subs: [],
+      playableFirst: true,
+    },
+    {
+      dir: '蓝色星球 Blue Planet II (2017) 4K HDR',
+      files: [
+        'Blue.Planet.II.E01.2160p.HDR.mkv',
+        'Blue.Planet.II.E02.2160p.HDR.mkv',
+      ],
+      subs: ['Blue.Planet.II.E01.chs.eng.srt'],
+    },
+    {
+      dir: '河西走廊 Hexi Corridor (2015) 1080p',
+      files: ['河西走廊.E01.使者.1080p.mp4', '河西走廊.E02.通道.1080p.mp4'],
+      subs: ['河西走廊.E01.zh.srt'],
+    },
+  ];
+  for (const item of eduItems) {
+    const dir = path.join(eduDir, item.dir);
+    await fs.mkdir(dir, { recursive: true });
+    for (let i = 0; i < item.files.length; i++) {
+      const target = path.join(dir, item.files[i]);
+      if (item.playableFirst && i === 0) await fs.copyFile(sampleMp4, target);
+      else await fs.writeFile(target, `mock-edu-${item.files[i]}`);
+    }
+    for (const s of item.subs) {
+      await fs.writeFile(
+        path.join(dir, s),
+        '1\n00:00:01,000 --> 00:00:02,000\nSub\n',
+      );
+    }
+  }
+
+  // Contract A: children/
+  const childrenItems = [
+    {
+      dir: 'Kurzgesagt In a Nutshell 科普合集',
+      files: [
+        '01.The.Egg.1080p.mp4',
+        '02.Black.Holes.1080p.mp4',
+        '03.Immune.System.1080p.mp4',
+      ],
+      subs: ['01.The.Egg.en.srt', '01.The.Egg.zh.srt'],
+      playableFirst: true,
+    },
+    {
+      dir: '格林童话动画合集 (2019)',
+      files: ['01.小红帽.1080p.mp4', '02.灰姑娘.1080p.mp4'],
+      subs: [],
+    },
+    {
+      dir: '熊出没之探险日记 (2020)',
+      files: [
+        'E01.出发.1080p.mp4',
+        'E02.森林奇遇.1080p.mp4',
+        'E03.萤火虫.1080p.mp4',
+      ],
+      subs: [],
+    },
+    {
+      dir: '疯狂动物城 Zootopia (2016) 4K HDR',
+      files: ['Zootopia.2016.2160p.HDR.mkv'],
+      subs: ['Zootopia.2016.chs.eng.srt'],
+    },
+    {
+      dir: '龙猫 My Neighbor Totoro (1988) 1080p',
+      files: ['My.Neighbor.Totoro.1988.1080p.mkv'],
+      subs: ['My.Neighbor.Totoro.1988.zh.ass'],
+    },
+  ];
+  for (const item of childrenItems) {
+    const dir = path.join(childrenDir, item.dir);
+    await fs.mkdir(dir, { recursive: true });
+    for (let i = 0; i < item.files.length; i++) {
+      const target = path.join(dir, item.files[i]);
+      if (item.playableFirst && i === 0) await fs.copyFile(sampleMp4, target);
+      else await fs.writeFile(target, `mock-children-${item.files[i]}`);
+    }
+    for (const s of item.subs) {
+      await fs.writeFile(
+        path.join(dir, s),
+        '1\n00:00:01,000 --> 00:00:02,000\nSub\n',
+      );
+    }
+  }
 }
 
 const seeded = await seedFixture();
@@ -480,7 +999,63 @@ const server = await createApp({
   },
 });
 server.folio.repo.setSeriesEnabled('portfolio', true);
-if (seeded || server.folio.repo.listAlbums().total === 0) {
+if (seeded || !server.folio.repo.getRoot('movies')) {
+  server.folio.repo.upsertRoot({
+    id: 'movies',
+    name: 'Cinema Volume',
+    path: moviesRoot,
+  });
+  for (const lib of [
+    {
+      id: 'movies',
+      name: 'Movies',
+      uiPreset: 'movie',
+      dir: 'movie',
+      kind: 'cinema_folder',
+      group: 'Movies',
+    },
+    {
+      id: 'tv',
+      name: 'TV',
+      uiPreset: 'tv',
+      dir: 'tv',
+      kind: 'cinema_tv',
+      group: 'TV',
+    },
+    {
+      id: 'education',
+      name: 'Education',
+      uiPreset: 'education',
+      dir: 'education',
+      kind: 'cinema_folder',
+      group: 'Education',
+    },
+    {
+      id: 'children',
+      name: 'Children',
+      uiPreset: 'children',
+      dir: 'children',
+      kind: 'cinema_folder',
+      group: 'Children',
+    },
+  ]) {
+    server.folio.repo.upsertSeries({
+      id: lib.id,
+      name: lib.name,
+      domain: 'cinema',
+      uiPreset: lib.uiPreset,
+      rootId: 'movies',
+      adapter: 'cinema',
+      enabled: true,
+      sources: [{ dir: lib.dir, kind: lib.kind, group: lib.group }],
+    });
+  }
+}
+if (
+  seeded ||
+  server.folio.repo.listAlbums().total === 0 ||
+  server.folio.repo.listCinemaTitles().total === 0
+) {
   await server.folio.refresh();
 }
 await new Promise((resolve) => server.listen(port, host, resolve));

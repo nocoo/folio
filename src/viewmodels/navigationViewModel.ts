@@ -296,9 +296,16 @@ export function resolveFallbackBackRoute(
   route: Route,
   context: {
     album?: { model: string; modelName: string; series: string } | null;
+    title?: { series: string; seriesName: string } | null;
     seriesName?: string | null;
   } = {},
 ): { route: Route; label: string } | null {
+  if (route.page === 'title' && context.title) {
+    return {
+      route: { page: 'cinema', id: context.title.series },
+      label: `Back to ${context.title.seriesName || context.title.series}`,
+    };
+  }
   if (route.page === 'album' && context.album) {
     return {
       route: {

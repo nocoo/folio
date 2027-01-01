@@ -504,6 +504,175 @@ test('folio CLI manages series, scanning, cross-series models, merge, curations,
     } finally {
       sideRepo.close();
     }
+
+    // Cinema CLI workflow: root add/list/rm, series add --domain cinema, titles list/show
+    const moviesVol = path.join(temp, 'movies-vol');
+    await fs.mkdir(
+      path.join(moviesVol, 'movie', '星际穿越 Interstellar (2014) 4K HDR'),
+      { recursive: true },
+    );
+    await fs.writeFile(
+      path.join(
+        moviesVol,
+        'movie',
+        '星际穿越 Interstellar (2014) 4K HDR',
+        'Interstellar.2014.2160p.HDR.mp4',
+      ),
+      'mp4',
+    );
+    await fs.writeFile(
+      path.join(
+        moviesVol,
+        'movie',
+        '星际穿越 Interstellar (2014) 4K HDR',
+        'Interstellar.2014.chs.eng.srt',
+      ),
+      'sub',
+    );
+    await fs.mkdir(path.join(moviesVol, 'tv', 'Friends 老友记 (1994)', 'S01'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(
+        moviesVol,
+        'tv',
+        'Friends 老友记 (1994)',
+        'S01',
+        'Friends.S01E01.1080p.mkv',
+      ),
+      'mkv',
+    );
+
+    const cliCommon = ['--data-dir', data, '--json'];
+    expect(
+      (
+        await invoke([
+          'root',
+          'add',
+          'movies',
+          '--name',
+          'Cinema Volume',
+          '--path',
+          moviesVol,
+          ...cliCommon,
+        ])
+      ).code,
+    ).toBe(0);
+    const rootsOut = JSON.parse(
+      (await invoke(['root', 'list', ...cliCommon])).stdout,
+    );
+    expect(rootsOut.map((r) => r.id)).toContain('movies');
+
+    expect(
+      (
+        await invoke([
+          'series',
+          'add',
+          'movies',
+          '--name',
+          'Movies',
+          '--domain',
+          'cinema',
+          '--preset',
+          'movie',
+          '--root',
+          'movies',
+          '--adapter',
+          'cinema',
+          ...cliCommon,
+        ])
+      ).code,
+    ).toBe(0);
+    expect(
+      (
+        await invoke([
+          'series',
+          'source',
+          'add',
+          'movies',
+          '--dir',
+          'movie',
+          '--kind',
+          'cinema_folder',
+          '--group',
+          'Movies',
+          ...cliCommon,
+        ])
+      ).code,
+    ).toBe(0);
+    expect(
+      (
+        await invoke([
+          'series',
+          'add',
+          'tv',
+          '--name',
+          'TV',
+          '--domain',
+          'cinema',
+          '--preset',
+          'tv',
+          '--root',
+          'movies',
+          '--adapter',
+          'cinema',
+          ...cliCommon,
+        ])
+      ).code,
+    ).toBe(0);
+    expect(
+      (
+        await invoke([
+          'series',
+          'source',
+          'add',
+          'tv',
+          '--dir',
+          'tv',
+          '--kind',
+          'cinema_tv',
+          '--group',
+          'TV',
+          ...cliCommon,
+        ])
+      ).code,
+    ).toBe(0);
+
+    expect(
+      (await invoke(['scan', '--series', 'movies', ...cliCommon])).code,
+    ).toBe(0);
+    expect((await invoke(['scan', '--series', 'tv', ...cliCommon])).code).toBe(
+      0,
+    );
+
+    const titlesList = JSON.parse(
+      (
+        await invoke([
+          'titles',
+          'list',
+          '--series',
+          'movies',
+          '--resolution',
+          '4K',
+          '--subtitles',
+          'bilingual',
+          ...cliCommon,
+        ])
+      ).stdout,
+    );
+    expect(titlesList.total).toBe(1);
+    const titleId = titlesList.items[0].id;
+    const titleDetail = JSON.parse(
+      (await invoke(['titles', 'show', titleId, ...cliCommon])).stdout,
+    );
+    expect(titleDetail.title.title).toBe('星际穿越');
+    expect(titleDetail.items).toHaveLength(1);
+
+    expect((await invoke(['series', 'rm', 'movies', ...cliCommon])).code).toBe(
+      0,
+    );
+    expect((await invoke(['series', 'rm', 'tv', ...cliCommon])).code).toBe(0);
+    expect((await invoke(['root', 'rm', 'movies', ...cliCommon])).code).toBe(0);
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }

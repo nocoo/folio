@@ -394,6 +394,7 @@ export async function createApp(options = {}) {
         return json(res, 200, {
           ...repo.getSettings(),
           capabilities: await capabilities(),
+          roots: repo.listRoots(),
           series: repo.listSeries({ includeDisabled: true }),
           stats: repo.stats(),
         });
@@ -411,19 +412,168 @@ export async function createApp(options = {}) {
         return json(res, 200, {
           ...settings,
           capabilities: await capabilities(),
+          roots: repo.listRoots(),
           series: repo.listSeries({ includeDisabled: true }),
           stats: repo.stats(),
         });
       }
 
+      if (route === '/api/roots' && method === 'GET') {
+        return json(res, 200, { roots: repo.listRoots() });
+      }
+
+      if (route === '/api/roots' && method === 'POST') {
+        const input = await body(req);
+        const root = repo.upsertRoot(input);
+        return json(res, 200, { root, roots: repo.listRoots() });
+      }
+
+      const rootRoute = /^\/api\/roots\/([^/]+)$/.exec(route);
+      if (rootRoute && method === 'DELETE') {
+        const id = decodeURIComponent(rootRoute[1]);
+        const removed = repo.deleteRoot(id);
+        return json(res, 200, { ...removed, roots: repo.listRoots() });
+      }
+
       if (route === '/api/series' && method === 'GET') {
         return json(res, 200, {
           series: repo.listSeries({ includeDisabled: flag(query.all) }),
+          roots: repo.listRoots(),
           stats: repo.stats(),
           scanning: !!activeScan,
           ready: repo.isReady(),
           capabilities: await capabilities(),
         });
+      }
+
+      if (route === '/api/series' && method === 'POST') {
+        const input = await body(req);
+        const created = repo.upsertSeries(input);
+        return json(res, 200, {
+          series: created,
+          allSeries: repo.listSeries({ includeDisabled: true }),
+          stats: repo.stats(),
+        });
+      }
+
+      const seriesSingleRoute = /^\/api\/series\/([^/]+)$/.exec(route);
+      if (seriesSingleRoute && method === 'PATCH') {
+        const id = decodeURIComponent(seriesSingleRoute[1]);
+        const input = await body(req);
+        const existing = repo.getSeries(id);
+        if (!existing) return json(res, 404, { error: 'Series not found' });
+        const updated =
+          Object.keys(input).length === 1 && typeof input.enabled === 'boolean'
+            ? repo.setSeriesEnabled(id, input.enabled)
+            : repo.upsertSeries({
+                ...existing,
+                ...input,
+                id,
+                sources: Array.isArray(input.sources)
+                  ? input.sources
+                  : existing.sources,
+              });
+        return json(res, 200, {
+          series: updated,
+          allSeries: repo.listSeries({ includeDisabled: true }),
+          stats: repo.stats(),
+        });
+      }
+
+      if (seriesSingleRoute && method === 'DELETE') {
+        const id = decodeURIComponent(seriesSingleRoute[1]);
+        const removed = repo.deleteSeries(id);
+        return json(res, 200, {
+          ...removed,
+          allSeries: repo.listSeries({ includeDisabled: true }),
+          stats: repo.stats(),
+        });
+      }
+
+      const seriesTitlesRoute = /^\/api\/series\/([^/]+)\/titles$/.exec(route);
+      if (seriesTitlesRoute && method === 'GET') {
+        const seriesId = decodeURIComponent(seriesTitlesRoute[1]);
+        const series = repo.getSeries(seriesId);
+        if (!series) return json(res, 404, { error: 'Series not found' });
+        const result = repo.listCinemaTitles({
+          seriesId,
+          q: query.q || '',
+          kinds: queryList(url.searchParams, 'kind', { splitComma: true }),
+          groups: queryList(url.searchParams, 'group'),
+          resolutions: queryList(url.searchParams, 'resolution', {
+            splitComma: true,
+          }),
+          containers: queryList(url.searchParams, 'container', {
+            splitComma: true,
+          }),
+          hdr: query.hdr || null,
+          subtitles: query.subtitles || null,
+          playable: query.playable || null,
+          minYear: optionalNonNegInt(query.minYear),
+          maxYear: optionalNonNegInt(query.maxYear),
+          minItems: optionalNonNegInt(query.minItems),
+          maxItems: optionalNonNegInt(query.maxItems),
+          letter: query.letter || '',
+          liked: flag(query.liked),
+          marked: flag(query.marked),
+          sort: query.sort || 'title',
+          order: query.order || null,
+          page: Number(query.page || 1),
+          pageSize: Number(query.pageSize || DEFAULT_PAGE_SIZE),
+          includeFacets: true,
+        });
+        return json(res, 200, { series, ...result });
+      }
+
+      if (route === '/api/titles' && method === 'GET') {
+        const result = repo.listCinemaTitles({
+          seriesId: query.series || null,
+          q: query.q || '',
+          kinds: queryList(url.searchParams, 'kind', { splitComma: true }),
+          groups: queryList(url.searchParams, 'group'),
+          resolutions: queryList(url.searchParams, 'resolution', {
+            splitComma: true,
+          }),
+          containers: queryList(url.searchParams, 'container', {
+            splitComma: true,
+          }),
+          hdr: query.hdr || null,
+          subtitles: query.subtitles || null,
+          playable: query.playable || null,
+          minYear: optionalNonNegInt(query.minYear),
+          maxYear: optionalNonNegInt(query.maxYear),
+          minItems: optionalNonNegInt(query.minItems),
+          maxItems: optionalNonNegInt(query.maxItems),
+          letter: query.letter || '',
+          liked: flag(query.liked),
+          marked: flag(query.marked),
+          sort: query.sort || 'title',
+          order: query.order || null,
+          page: Number(query.page || 1),
+          pageSize: Number(query.pageSize || DEFAULT_PAGE_SIZE),
+          includeFacets: true,
+        });
+        return json(res, 200, result);
+      }
+
+      const titleDetailRoute = /^\/api\/titles\/([a-f0-9]+)$/.exec(route);
+      if (titleDetailRoute && method === 'GET') {
+        const detail = repo.getCinemaTitle(titleDetailRoute[1]);
+        if (!detail) return json(res, 404, { error: 'Title not found' });
+        return json(res, 200, detail);
+      }
+
+      const cinemaStreamRoute =
+        /^\/api\/cinema\/items\/([a-f0-9]+)\/stream$/.exec(route);
+      if (cinemaStreamRoute && (method === 'GET' || method === 'HEAD')) {
+        const item = repo.getCinemaItem(cinemaStreamRoute[1]);
+        if (!item) return json(res, 404, { error: 'Media item not found' });
+        const rootPath = repo.resolveSeriesRootPath(
+          item.series,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, item.relPath);
+        return sendFile(req, res, file, query.download === '1');
       }
 
       const seriesModelsRoute = /^\/api\/series\/([^/]+)\/models$/.exec(route);
@@ -676,7 +826,7 @@ export async function createApp(options = {}) {
       }
 
       const curationListRoute =
-        /^\/api\/curations\/(like|mark)\/([a-z]+)$/.exec(route);
+        /^\/api\/curations\/(like|mark)\/([a-z_]+)$/.exec(route);
       if (curationListRoute && method === 'GET') {
         const [, action, entityType] = curationListRoute;
         const result = repo.listCurations(action, entityType, {
@@ -689,7 +839,7 @@ export async function createApp(options = {}) {
       }
 
       const curationItemRoute =
-        /^\/api\/curations\/(like|mark)\/([a-z]+)\/([^/]+)$/.exec(route);
+        /^\/api\/curations\/(like|mark)\/([a-z_]+)\/([^/]+)$/.exec(route);
       if (curationItemRoute) {
         const [, action, entityType, rawId] = curationItemRoute;
         const entityId = decodeURIComponent(rawId);
