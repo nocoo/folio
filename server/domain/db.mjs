@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import {
   CURATION_ACTIONS,
@@ -694,6 +694,20 @@ export class FolioRepository {
       this.db.exec(
         "ALTER TABLE videos ADD COLUMN sort_key TEXT NOT NULL DEFAULT '';",
       );
+    }
+
+    const itemCols = this.db.prepare('PRAGMA table_info(media_items)').all();
+    for (const [col, def] of [
+      ['video_profile', 'TEXT'],
+      ['video_tag', 'TEXT'],
+      ['audio_channels', 'INTEGER'],
+      ['bitrate', 'INTEGER'],
+      ['streams_json', 'TEXT'],
+      ['probed_at', 'INTEGER'],
+    ]) {
+      if (!itemCols.some((c) => c.name === col)) {
+        this.db.exec(`ALTER TABLE media_items ADD COLUMN ${col} ${def};`);
+      }
     }
 
     this.#backfillPinyinKeys();
@@ -3104,7 +3118,15 @@ export class FolioRepository {
     };
   }
 
-  #formatCinemaItemRow(row, subtitles = []) {
+  #formatCinemaItemRow(row, subtitles = [], progress = null) {
+    let streams = null;
+    if (row.streams_json) {
+      try {
+        streams = JSON.parse(row.streams_json);
+      } catch {
+        streams = null;
+      }
+    }
     return {
       id: row.id,
       series: row.series_id,
@@ -3123,13 +3145,20 @@ export class FolioRepository {
       resolution: row.resolution || null,
       hdrTag: row.hdr_tag || null,
       videoCodec: row.video_codec || null,
+      videoProfile: row.video_profile || null,
+      videoTag: row.video_tag || null,
       audioCodec: row.audio_codec || null,
+      audioChannels: row.audio_channels ?? null,
+      bitrate: row.bitrate ?? null,
       width: row.width ?? null,
       height: row.height ?? null,
       durationSec: row.duration_sec ?? null,
+      probedAt: row.probed_at ?? null,
+      streams,
       webPlayable: !!row.web_playable,
       subtitleCount: Number(row.subtitle_count || 0),
       subtitles,
+      progress,
       sizeBytes: Number(row.size_bytes || 0),
       mtimeMs: Number(row.mtime_ms || 0),
       liked: !!row.liked,
@@ -3505,12 +3534,28 @@ export class FolioRepository {
       )
       .all(titleId);
 
+    const progressByItem = new Map();
+    for (const pr of this.db
+      .prepare('SELECT * FROM watch_progress WHERE title_id = ?')
+      .all(titleId)) {
+      progressByItem.set(pr.item_id, {
+        positionSec: Number(pr.position_sec || 0),
+        durationSec: Number(pr.duration_sec || 0),
+        completed: !!pr.completed,
+        updatedAt: Number(pr.updated_at || 0),
+      });
+    }
+
     return {
       title: this.#formatCinemaTitleRow(row),
       series,
       seasons,
       items: itemRows.map((ir) =>
-        this.#formatCinemaItemRow(ir, subsByItem.get(ir.id) || []),
+        this.#formatCinemaItemRow(
+          ir,
+          subsByItem.get(ir.id) || [],
+          progressByItem.get(ir.id) || null,
+        ),
       ),
     };
   }
@@ -3545,7 +3590,148 @@ export class FolioRepository {
         webReady: !!sr.web_ready,
         sizeBytes: Number(sr.size_bytes || 0),
       }));
-    return this.#formatCinemaItemRow(row, subRows);
+    const pr = this.db
+      .prepare('SELECT * FROM watch_progress WHERE item_id = ?')
+      .get(itemId);
+    const progress = pr
+      ? {
+          positionSec: Number(pr.position_sec || 0),
+          durationSec: Number(pr.duration_sec || 0),
+          completed: !!pr.completed,
+          updatedAt: Number(pr.updated_at || 0),
+        }
+      : null;
+    return this.#formatCinemaItemRow(row, subRows, progress);
+  }
+
+  getCinemaSubtitle(subId) {
+    const row = this.db
+      .prepare(
+        `SELECT ms.*, mi.series_id, mi.rel_path AS item_rel_path
+         FROM media_subtitles ms
+         JOIN media_items mi ON mi.id = ms.item_id
+         WHERE ms.id = ? AND mi.present = 1`,
+      )
+      .get(subId);
+    if (!row) return null;
+    return {
+      id: row.id,
+      itemId: row.item_id,
+      titleId: row.title_id,
+      series: row.series_id,
+      filename: row.filename,
+      relPath: row.rel_path,
+      format: row.format,
+      lang: row.lang || '',
+      isBilingual: !!row.is_bilingual,
+      webReady: !!row.web_ready,
+      sizeBytes: Number(row.size_bytes || 0),
+      mtimeMs: Number(row.mtime_ms || 0),
+    };
+  }
+
+  updateCinemaItemProbe(itemId, probe) {
+    const video = probe?.video || null;
+    const primaryAudio = probe?.audioTracks?.[0] || null;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE media_items SET
+           width = COALESCE(?, width),
+           height = COALESCE(?, height),
+           duration_sec = COALESCE(?, duration_sec),
+           video_codec = COALESCE(?, video_codec),
+           video_profile = ?,
+           video_tag = ?,
+           audio_codec = COALESCE(?, audio_codec),
+           audio_channels = ?,
+           bitrate = ?,
+           streams_json = ?,
+           probed_at = ?,
+           updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        video?.width || null,
+        video?.height || null,
+        probe?.durationSec ? Math.round(probe.durationSec) : null,
+        video?.codec || null,
+        video?.profile || null,
+        video?.tag || null,
+        primaryAudio?.codec || null,
+        primaryAudio?.channels || null,
+        probe?.bitrate || null,
+        JSON.stringify(probe),
+        now,
+        now,
+        itemId,
+      );
+  }
+
+  getWatchProgress(itemId) {
+    const pr = this.db
+      .prepare('SELECT * FROM watch_progress WHERE item_id = ?')
+      .get(itemId);
+    if (!pr) return null;
+    return {
+      itemId: pr.item_id,
+      titleId: pr.title_id,
+      positionSec: Number(pr.position_sec || 0),
+      durationSec: Number(pr.duration_sec || 0),
+      completed: !!pr.completed,
+      updatedAt: Number(pr.updated_at || 0),
+    };
+  }
+
+  setWatchProgress(
+    itemId,
+    { positionSec = 0, durationSec = 0, completed = null } = {},
+  ) {
+    const item = this.db
+      .prepare(
+        'SELECT id, title_id, duration_sec FROM media_items WHERE id = ? AND present = 1',
+      )
+      .get(itemId);
+    if (!item) {
+      throw Object.assign(new Error(`Media item not found: ${itemId}`), {
+        status: 404,
+      });
+    }
+    const dur = Math.max(
+      0,
+      Math.round(Number(durationSec) || Number(item.duration_sec) || 0),
+    );
+    const pos = Math.max(0, Math.round(Number(positionSec) || 0));
+    const isCompleted =
+      completed !== null && completed !== undefined
+        ? completed
+          ? 1
+          : 0
+        : dur > 30 && pos >= Math.floor(dur * 0.92)
+          ? 1
+          : 0;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO watch_progress (item_id, title_id, position_sec, duration_sec, completed, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(item_id) DO UPDATE SET
+           position_sec = excluded.position_sec,
+           duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE watch_progress.duration_sec END,
+           completed = excluded.completed,
+           updated_at = excluded.updated_at`,
+      )
+      .run(item.id, item.title_id, pos, dur, isCompleted, now);
+    return this.getWatchProgress(item.id);
+  }
+
+  getPlaybackSecret() {
+    let secret = this.getMeta('playback_hmac_secret');
+    if (!secret) {
+      secret = randomBytes(32).toString('hex');
+      this.setMeta('playback_hmac_secret', secret);
+    }
+    return secret;
   }
 
   setCurationBatch(action, entityType, entityIds, note = null) {

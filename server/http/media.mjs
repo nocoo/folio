@@ -49,6 +49,8 @@ const types = {
   '.m2ts': 'video/mp2t',
   '.mpg': 'video/mpeg',
   '.mpeg': 'video/mpeg',
+  '.m3u8': 'application/vnd.apple.mpegurl',
+  '.m4s': 'video/iso.segment',
   '.srt': 'text/plain; charset=utf-8',
   '.ass': 'text/plain; charset=utf-8',
   '.ssa': 'text/plain; charset=utf-8',

@@ -17,7 +17,7 @@ const photoCacheDir = path.resolve(
 const mediaRoot = path.join(fixtureRoot, 'media');
 const moviesRoot = path.join(fixtureRoot, 'movies');
 const dataDir = path.join(fixtureRoot, 'data');
-const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v7');
+const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v8');
 const port = Number(process.env.PORT || 7074);
 const host = process.env.HOST || '127.0.0.1';
 const shouldReset = process.argv.includes('--reset');
@@ -103,24 +103,30 @@ async function fetchFreePhotos() {
   return results;
 }
 
-async function createSampleMp4(filePath) {
+async function createSampleMp4(filePath, durationSec = 8) {
   try {
     await execFileAsync(process.env.FFMPEG_BIN || 'ffmpeg', [
       '-y',
       '-f',
       'lavfi',
       '-i',
-      'testsrc=duration=2:size=480x270:rate=24',
+      `testsrc2=duration=${durationSec}:size=1280x720:rate=24`,
       '-f',
       'lavfi',
       '-i',
-      'sine=frequency=440:duration=2',
+      `sine=frequency=440:duration=${durationSec}`,
       '-c:v',
       'libx264',
+      '-preset',
+      'ultrafast',
       '-pix_fmt',
       'yuv420p',
+      '-g',
+      '48',
       '-c:a',
       'aac',
+      '-b:a',
+      '128k',
       '-movflags',
       '+faststart',
       filePath,
@@ -129,6 +135,34 @@ async function createSampleMp4(filePath) {
     await fs.writeFile(filePath, 'mock-mp4-fallback');
   }
 }
+
+async function createSampleMkv(srcMp4, dstMkv) {
+  try {
+    await execFileAsync(process.env.FFMPEG_BIN || 'ffmpeg', [
+      '-y',
+      '-i',
+      srcMp4,
+      '-c',
+      'copy',
+      '-f',
+      'matroska',
+      dstMkv,
+    ]);
+  } catch {
+    await fs.writeFile(dstMkv, 'mock-mkv-fallback');
+  }
+}
+
+const SAMPLE_BILINGUAL_SRT = `1
+00:00:00,400 --> 00:00:03,800
+欢迎来到 Folio 液态玻璃影院
+Welcome to Folio Liquid Glass Theater
+
+2
+00:00:04,000 --> 00:00:07,800
+零视频转码直出 · 实时光学磨砂折射
+Zero-copy remux with real-time optical refraction
+`;
 
 async function seedFixture() {
   if (shouldReset) await fs.rm(fixtureRoot, { recursive: true, force: true });
@@ -472,6 +506,9 @@ async function seedCinemaFixture(rootDir, sampleMp4) {
     fs.mkdir(childrenDir, { recursive: true }),
   ]);
 
+  const sampleMkv = path.join(rootDir, '.sample-cinema.mkv');
+  await createSampleMkv(sampleMp4, sampleMkv);
+
   // Orphan subtitle at movie/ root to verify Contract A ignores non-folder files cleanly.
   await fs.writeFile(
     path.join(movieDir, 'orphan.srt'),
@@ -603,8 +640,10 @@ async function seedCinemaFixture(rootDir, sampleMp4) {
     await fs.mkdir(dir, { recursive: true });
     for (const f of m.files) {
       const target = path.join(dir, f);
-      if (m.playable && f.endsWith('.mp4')) {
+      if (f.endsWith('.mp4')) {
         await fs.copyFile(sampleMp4, target);
+      } else if (f.endsWith('.mkv')) {
+        await fs.copyFile(sampleMkv, target);
       } else {
         await fs.writeFile(target, `mock-video-${f}`);
       }
@@ -612,10 +651,7 @@ async function seedCinemaFixture(rootDir, sampleMp4) {
     for (const s of m.subs) {
       const subTarget = path.join(dir, s);
       await fs.mkdir(path.dirname(subTarget), { recursive: true });
-      await fs.writeFile(
-        subTarget,
-        '1\n00:00:01,000 --> 00:00:03,000\nSample subtitle\n',
-      );
+      await fs.writeFile(subTarget, SAMPLE_BILINGUAL_SRT);
     }
     if (m.nfo) {
       await fs.writeFile(path.join(dir, 'movie.nfo'), m.nfo);
@@ -843,21 +879,21 @@ async function seedCinemaFixture(rootDir, sampleMp4) {
     for (const [seasonName, episodes] of Object.entries(show.seasons)) {
       const sDir = path.join(tvDir, show.dir, seasonName);
       await fs.mkdir(sDir, { recursive: true });
-      for (const [file, sub, playable] of episodes) {
-        if (playable) {
+      for (const [file, sub] of episodes) {
+        if (file.endsWith('.mp4')) {
           await fs.copyFile(sampleMp4, path.join(sDir, file));
+        } else if (file.endsWith('.mkv')) {
+          await fs.copyFile(sampleMkv, path.join(sDir, file));
         } else {
           await fs.writeFile(path.join(sDir, file), `mock-tv-${file}`);
         }
         if (sub) {
-          await fs.writeFile(
-            path.join(sDir, sub),
-            '1\n00:00:01,000 --> 00:00:02,000\nSub\n',
-          );
+          await fs.writeFile(path.join(sDir, sub), SAMPLE_BILINGUAL_SRT);
         }
       }
     }
   }
+  await fs.rm(sampleMkv, { force: true }).catch(() => {});
 
   // Contract A: education/
   const eduItems = [

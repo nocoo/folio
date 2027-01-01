@@ -1450,6 +1450,51 @@ test('multi-root Cinema Contract A/B scanning, faceted filtering, sorting, curat
       ),
     ).toBe(1);
 
+    // Watch progress, probe caching, subtitle lookup, and playback secret
+    const dkItem = dkDetail.items[0];
+    f.repo.updateCinemaItemProbe(dkItem.id, {
+      durationSec: 9120,
+      bitrate: 35000000,
+      video: {
+        codec: 'hevc',
+        profile: 'Main 10',
+        tag: 'hvc1',
+        width: 3840,
+        height: 2160,
+      },
+      audioTracks: [{ index: 0, codec: 'aac', channels: 6 }],
+    });
+    const probedItem = f.repo.getCinemaItem(dkItem.id);
+    expect(probedItem.durationSec).toBe(9120);
+    expect(probedItem.videoTag).toBe('hvc1');
+    expect(probedItem.streams.video.codec).toBe('hevc');
+
+    const savedProg = f.repo.setWatchProgress(dkItem.id, {
+      positionSec: 420,
+      durationSec: 9120,
+    });
+    expect(savedProg.positionSec).toBe(420);
+    expect(savedProg.completed).toBe(false);
+    const doneProg = f.repo.setWatchProgress(dkItem.id, {
+      positionSec: 8900,
+      durationSec: 9120,
+    });
+    expect(doneProg.completed).toBe(true);
+    expect(f.repo.getWatchProgress(dkItem.id).completed).toBe(true);
+    expect(f.repo.getCinemaTitle(dkTitle.id).items[0].progress.completed).toBe(
+      true,
+    );
+    expect(() => f.repo.setWatchProgress('missing-item', {})).toThrow(
+      'not found',
+    );
+
+    const subRec = f.repo.getCinemaSubtitle(dkItem.subtitles[0].id);
+    expect(subRec.series).toBe('movies');
+    expect(f.repo.getCinemaSubtitle('missing-sub')).toBeNull();
+    const secret1 = f.repo.getPlaybackSecret();
+    expect(secret1.length).toBeGreaterThanOrEqual(32);
+    expect(f.repo.getPlaybackSecret()).toBe(secret1);
+
     // 6. Curations (title & media_item) + global search
     f.repo.setCuration('like', 'title', dkTitle.id);
     f.repo.setCuration('mark', 'media_item', dkDetail.items[0].id);

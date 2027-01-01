@@ -5,6 +5,7 @@ import type {
   Auth,
   CinemaTitle,
   CinemaTitleDetailResponse,
+  ClientMediaCapabilities,
   CurationAction,
   CurationMutationResponse,
   CurationSummary,
@@ -13,6 +14,7 @@ import type {
   Model,
   ModelDetailResponse,
   PageResult,
+  PlaybackSessionResponse,
   SearchResponse,
   Series,
   SeriesAlbumsResponse,
@@ -20,6 +22,7 @@ import type {
   SeriesPayload,
   SeriesTitlesResponse,
   Settings,
+  WatchProgress,
 } from './types';
 
 export const THUMB_SMALL = 160;
@@ -168,6 +171,39 @@ export function createClient(
     title: (id: string) =>
       request<CinemaTitleDetailResponse>(
         `/api/titles/${encodeURIComponent(id)}`,
+      ),
+    startPlayback: (
+      itemId: string,
+      options: {
+        client?: ClientMediaCapabilities;
+        quality?: string;
+        audioIndex?: number | null;
+        startSec?: number;
+        previousSessionId?: string | null;
+      } = {},
+    ) =>
+      send<PlaybackSessionResponse>(
+        'POST',
+        `/api/cinema/items/${encodeURIComponent(itemId)}/play`,
+        options,
+      ),
+    closePlaybackSession: (sessionId: string) =>
+      send<{ closed: string }>(
+        'DELETE',
+        `/api/playback/sessions/${encodeURIComponent(sessionId)}`,
+      ),
+    saveWatchProgress: (
+      itemId: string,
+      progress: {
+        positionSec: number;
+        durationSec?: number;
+        completed?: boolean;
+      },
+    ) =>
+      send<{ progress: WatchProgress }>(
+        'PATCH',
+        `/api/cinema/items/${encodeURIComponent(itemId)}/progress`,
+        progress,
       ),
 
     models: (params?: QueryParams) =>

@@ -64,7 +64,7 @@ import { AccentProvider } from '@nocoo/basalt/providers/accent';
 import '@nocoo/basalt/fonts.css';
 import '@nocoo/basalt/styles/standalone';
 import './style.css';
-import { ApiError, cinemaStreamUrl, createClient } from './api/client';
+import { ApiError, createClient } from './api/client';
 import type {
   AlbumDetail,
   AlbumSummary,
@@ -115,6 +115,7 @@ import {
   Loading,
   issue,
 } from './components/ui';
+import { CinemaPlayer } from './components/CinemaPlayer';
 import { VideoPlayer } from './components/video-player';
 import { PinView } from './views/PinView';
 import { ArchiveView } from './views/ArchiveView';
@@ -254,8 +255,10 @@ type LightboxSession = {
   allowOpenAlbum?: boolean;
 };
 
-type ActiveVideoModal =
-  { kind: 'video'; video: Video } | { kind: 'media_item'; item: CinemaItem };
+type ActiveCinemaPlayer = {
+  item: CinemaItem;
+  playlist: CinemaItem[];
+};
 
 function App() {
   const isMobile = useIsMobile();
@@ -289,7 +292,10 @@ function App() {
   const [loadedTitle, setLoadedTitle] =
     useState<CinemaTitleDetailResponse | null>(null);
   const [album, setAlbum] = useState<AlbumDetail | null>(null);
-  const [activeVideo, setActiveVideo] = useState<ActiveVideoModal | null>(null);
+  const [video, setVideo] = useState<Video | null>(null);
+  const [cinemaPlayer, setCinemaPlayer] = useState<ActiveCinemaPlayer | null>(
+    null,
+  );
   const [lightbox, setLightbox] = useState<LightboxSession | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanRevision, setScanRevision] = useState(0);
@@ -479,12 +485,14 @@ function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [router, getIslandScrollTop]);
 
-  // Canonicalize bare root '/' to default enabled library once series load so breadcrumbs align with history entries.
+  // Canonicalize bare root '/' to default Cinema library first (falling back to visual series) so Cinema opens by default.
+  const firstCinemaSeries = archiveData.series.find(
+    (s) => s.enabled && s.domain === 'cinema',
+  );
   const firstVisualSeries = archiveData.series.find(
     (s) => s.enabled && s.domain !== 'cinema',
   );
-  const firstEnabledSeries =
-    firstVisualSeries || archiveData.series.find((s) => s.enabled);
+  const firstEnabledSeries = firstCinemaSeries || firstVisualSeries;
   useEffect(() => {
     if (route.page === 'series' && !route.id && firstEnabledSeries) {
       if (firstEnabledSeries.domain === 'cinema') {
@@ -523,7 +531,7 @@ function App() {
   useEffect(() => {
     if (locked !== false) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (lightbox || activeVideo) return;
+      if (lightbox || video || cinemaPlayer) return;
       if (isGlobalSearchShortcut(e)) {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
@@ -531,7 +539,7 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [locked, lightbox, activeVideo]);
+  }, [locked, lightbox, video, cinemaPlayer]);
 
   useEffect(() => {
     void auth
@@ -694,7 +702,8 @@ function App() {
       .then(() => {
         setLocked(true);
         setLightbox(null);
-        setActiveVideo(null);
+        setVideo(null);
+        setCinemaPlayer(null);
         setSearchOpen(false);
         pageCache.clear();
         navigate({ page: 'series', id: '', view: 'models' }, 'root');
@@ -1059,7 +1068,27 @@ function App() {
       </div>
 
       <SidebarNav aria-label="Studio navigation">
-        <SidebarGroup label="Models" collapsible={false}>
+        {cinemaSeries.length > 0 && (
+          <SidebarGroup label="Cinema" count={cinemaSeries.length}>
+            {cinemaSeries.map((item) => (
+              <SidebarItem
+                key={item.id}
+                icon={cinemaPresetIcon(item.uiPreset)}
+                label={item.name}
+                count={item.titles || 0}
+                active={
+                  activeSeriesId === item.id &&
+                  (route.page === 'cinema' || route.page === 'title')
+                }
+                onClick={() =>
+                  navigate({ page: 'cinema', id: item.id }, 'root')
+                }
+              />
+            ))}
+          </SidebarGroup>
+        )}
+
+        <SidebarGroup label="Photos" count={visualSeries.length + 1}>
           <SidebarItem
             icon={<Users size={16} strokeWidth={1.5} aria-hidden="true" />}
             label="All Models"
@@ -1070,9 +1099,6 @@ function App() {
             }
             onClick={() => navigate({ page: 'models' }, 'root')}
           />
-        </SidebarGroup>
-
-        <SidebarGroup label="Series" count={visualSeries.length}>
           {visualSeries.map((item) => (
             <SidebarItem
               key={item.id}
@@ -1094,26 +1120,6 @@ function App() {
             />
           ))}
         </SidebarGroup>
-
-        {cinemaSeries.length > 0 && (
-          <SidebarGroup label="Cinema" count={cinemaSeries.length}>
-            {cinemaSeries.map((item) => (
-              <SidebarItem
-                key={item.id}
-                icon={cinemaPresetIcon(item.uiPreset)}
-                label={item.name}
-                count={item.titles || 0}
-                active={
-                  activeSeriesId === item.id &&
-                  (route.page === 'cinema' || route.page === 'title')
-                }
-                onClick={() =>
-                  navigate({ page: 'cinema', id: item.id }, 'root')
-                }
-              />
-            ))}
-          </SidebarGroup>
-        )}
 
         <SidebarGroup label="Studio">
           <SidebarItem
@@ -1284,9 +1290,8 @@ function App() {
                     scanRevision={scanRevision}
                     onBack={handleBack}
                     backLabel={backLabel}
-                    onPlayItem={(item) => {
-                      setActiveVideo({ kind: 'media_item', item });
-                      setFallback(false);
+                    onPlayItem={(item, playlist) => {
+                      setCinemaPlayer({ item, playlist });
                     }}
                     onLoaded={setLoadedTitle}
                     onError={handleError}
@@ -1325,7 +1330,7 @@ function App() {
                     }
                     onOpenAlbum={openAlbum}
                     onOpenVideo={(v) => {
-                      setActiveVideo({ kind: 'video', video: v });
+                      setVideo(v);
                       setFallback(false);
                     }}
                     onModelLoaded={setLoadedModel}
@@ -1375,7 +1380,7 @@ function App() {
                     onOpenTitle={openTitle}
                     onOpenAlbum={openAlbum}
                     onOpenVideo={(v) => {
-                      setActiveVideo({ kind: 'video', video: v });
+                      setVideo(v);
                       setFallback(false);
                     }}
                     onOpenImage={openImageList}
@@ -1403,7 +1408,7 @@ function App() {
                     onOpenTitle={openTitle}
                     onOpenAlbum={openAlbum}
                     onOpenVideo={(v) => {
-                      setActiveVideo({ kind: 'video', video: v });
+                      setVideo(v);
                       setFallback(false);
                     }}
                     onOpenImage={openImageList}
@@ -1445,7 +1450,7 @@ function App() {
         onSelectTitle={openTitle}
         onSelectAlbum={openAlbum}
         onSelectVideo={(v) => {
-          setActiveVideo({ kind: 'video', video: v });
+          setVideo(v);
           setFallback(false);
         }}
         onSelectImage={openImageList}
@@ -1454,64 +1459,75 @@ function App() {
       />
 
       <Dialog
-        open={!!activeVideo}
+        open={!!video}
         onOpenChange={(open) => {
-          if (!open) setActiveVideo(null);
+          if (!open) setVideo(null);
         }}
       >
         <DialogContent size="xl" onOpenAutoFocus={(e) => e.preventDefault()}>
           <div className="video-dialog-header">
-            <DialogTitle>
-              {activeVideo
-                ? activeVideo.kind === 'video'
-                  ? activeVideo.video.title
-                  : activeVideo.item.title
-                : 'Film'}
-            </DialogTitle>
-            {activeVideo &&
-              (activeVideo.kind === 'video' ? (
-                <CurationActions
-                  kind="video"
-                  id={activeVideo.video.id}
-                  title={activeVideo.video.title}
-                  liked={activeVideo.video.liked}
-                  marked={activeVideo.video.marked}
-                  variant="outline"
-                />
-              ) : (
-                <CurationActions
-                  kind="media_item"
-                  id={activeVideo.item.id}
-                  title={activeVideo.item.title}
-                  liked={activeVideo.item.liked}
-                  marked={activeVideo.item.marked}
-                  variant="outline"
-                />
-              ))}
+            <DialogTitle>{video?.title || 'Film'}</DialogTitle>
+            {video && (
+              <CurationActions
+                kind="video"
+                id={video.id}
+                title={video.title}
+                liked={video.liked}
+                marked={video.marked}
+                variant="outline"
+              />
+            )}
           </div>
-          {activeVideo &&
-            (activeVideo.kind === 'video' ? (
-              <VideoPlayer
-                video={activeVideo.video}
-                transcode={archiveData.capabilities?.videoTranscode}
-                fallback={fallback}
-                onError={() => setFallback(true)}
-              />
-            ) : (
-              <VideoPlayer
-                video={{
-                  id: activeVideo.item.id,
-                  name: activeVideo.item.filename,
-                }}
-                streamUrl={cinemaStreamUrl(activeVideo.item.id)}
-                downloadUrl={cinemaStreamUrl(activeVideo.item.id, true)}
-                transcode={archiveData.capabilities?.videoTranscode}
-                fallback={fallback}
-                onError={() => setFallback(true)}
-              />
-            ))}
+          {video && (
+            <VideoPlayer
+              video={video}
+              transcode={archiveData.capabilities?.videoTranscode}
+              fallback={fallback}
+              onError={() => setFallback(true)}
+            />
+          )}
         </DialogContent>
       </Dialog>
+
+      {cinemaPlayer && (
+        <CinemaPlayer
+          client={client}
+          item={cinemaPlayer.item}
+          playlist={cinemaPlayer.playlist}
+          onSelectItem={(next) =>
+            setCinemaPlayer((prev) =>
+              prev ? { ...prev, item: next } : { item: next, playlist: [next] },
+            )
+          }
+          onProgressChange={(itemId, progress) => {
+            setCinemaPlayer((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    item:
+                      prev.item.id === itemId
+                        ? { ...prev.item, progress }
+                        : prev.item,
+                    playlist: prev.playlist.map((p) =>
+                      p.id === itemId ? { ...p, progress } : p,
+                    ),
+                  }
+                : null,
+            );
+            setLoadedTitle((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    items: prev.items.map((p) =>
+                      p.id === itemId ? { ...p, progress } : p,
+                    ),
+                  }
+                : null,
+            );
+          }}
+          onClose={() => setCinemaPlayer(null)}
+        />
+      )}
 
       {lightbox && (
         <LightboxView

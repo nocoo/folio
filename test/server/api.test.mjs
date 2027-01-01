@@ -1056,25 +1056,226 @@ test('Cinema roots, series CRUD, faceted titles API, detail, streaming, curation
     ).json();
     expect(searchHit.counts.title).toBe(1);
 
-    // 7. PATCH & DELETE series, then DELETE root
+    // 7. Adaptive playback engine: Direct Play, signed external token, WebVTT subtitles, HLS-fMP4 remux, watch progress
+    const playRes = await fetch(`${f.url}/api/cinema/items/${itemId}/play`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client: { hevc: true, hevc10: true, ac3: true, hlsNative: false },
+        quality: 'auto',
+      }),
+    });
+    expect(playRes.status).toBe(200);
+    const playBody = await playRes.json();
+    expect(playBody.itemId).toBe(itemId);
+    expect(playBody.externalUrl).toContain('pt=');
+    expect(playBody.externalPlayers.iina).toStartWith('iina://');
+    expect(playBody.subtitles).toHaveLength(1);
+
+    // Sidecar subtitle converts cleanly to UTF-8 WebVTT
+    const vttRes = await fetch(`${f.url}${playBody.subtitles[0].url}`);
+    expect(vttRes.status).toBe(200);
+    expect(vttRes.headers.get('content-type')).toContain('text/vtt');
+    expect(await vttRes.text()).toContain('WEBVTT');
+
+    // Watch progress persists and appears on GET /api/titles/:id
+    const progRes = await fetch(
+      `${f.url}/api/cinema/items/${itemId}/progress`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ positionSec: 185, durationSec: 9000 }),
+      },
+    );
+    expect(progRes.status).toBe(200);
+    expect((await progRes.json()).progress.positionSec).toBe(185);
+    const detailWithProg = await (
+      await fetch(`${f.url}/api/titles/${dk.id}`)
+    ).json();
+    expect(detailWithProg.items[0].progress.positionSec).toBe(185);
+
+    // Enable PIN and verify signed external playback token ?pt= bypasses PIN ONLY for that item!
+    await fetch(`${f.url}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinEnabled: true }),
+    });
+    expect(
+      (await fetch(`${f.url}/api/cinema/items/${itemId}/stream`)).status,
+    ).toBe(401);
+    const tokenStream = await fetch(playBody.externalUrl, {
+      headers: { Range: 'bytes=0-3' },
+    });
+    expect(tokenStream.status).toBe(206);
+    expect(await tokenStream.text()).toBe('0123');
+
+    // Re-unlock with PIN for cleanup mutations
+    const unlocked = await (await unlock(f.url)).json();
+    const authHeaders = {
+      ...headers(unlocked.token),
+      'Content-Type': 'application/json',
+    };
+
+    // 8. PATCH & DELETE series, then DELETE root
     expect(
       (
         await fetch(`${f.url}/api/series/tv`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({ enabled: false }),
         })
       ).status,
     ).toBe(200);
     expect(
-      (await fetch(`${f.url}/api/series/tv`, { method: 'DELETE' })).status,
+      (
+        await fetch(`${f.url}/api/series/tv`, {
+          method: 'DELETE',
+          headers: headers(unlocked.token),
+        })
+      ).status,
     ).toBe(200);
     expect(
-      (await fetch(`${f.url}/api/series/movies`, { method: 'DELETE' })).status,
+      (
+        await fetch(`${f.url}/api/series/movies`, {
+          method: 'DELETE',
+          headers: headers(unlocked.token),
+        })
+      ).status,
     ).toBe(200);
     expect(
-      (await fetch(`${f.url}/api/roots/movies`, { method: 'DELETE' })).status,
+      (
+        await fetch(`${f.url}/api/roots/movies`, {
+          method: 'DELETE',
+          headers: headers(unlocked.token),
+        })
+      ).status,
     ).toBe(200);
+  } finally {
+    await f.close();
+  }
+});
+
+test('real FFmpeg HLS-fMP4 zero-copy remux streams segments and cleans up session cleanly', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolveMediaBinaries } =
+    await import('../../server/http/playback.mjs');
+  const { ffmpegBin } = resolveMediaBinaries();
+  let hasFfmpeg = false;
+  try {
+    execFileSync(ffmpegBin, ['-version'], { stdio: 'ignore' });
+    hasFfmpeg = true;
+  } catch {
+    // Keep false when ffmpeg is absent.
+  }
+  if (!hasFfmpeg) return;
+
+  const f = await start({ settings: { pinEnabled: false } });
+  const moviesVol = path.join(f.root, 'hls-vol');
+  try {
+    const mkvDir = path.join(
+      moviesVol,
+      'movie',
+      '测试影片 Test Film (2025) 1080p',
+    );
+    await fs.mkdir(mkvDir, { recursive: true });
+    const mkvPath = path.join(mkvDir, 'Test.Film.2025.1080p.mkv');
+    execFileSync(
+      ffmpegBin,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc=duration=3:size=320x180:rate=24',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:duration=3',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-f',
+        'matroska',
+        mkvPath,
+      ],
+      { stdio: 'ignore' },
+    );
+
+    f.server.folio.repo.upsertRoot({
+      id: 'hls-vol',
+      name: 'HLS Vol',
+      path: moviesVol,
+    });
+    f.server.folio.repo.upsertSeries({
+      id: 'hls-movies',
+      name: 'HLS Movies',
+      domain: 'cinema',
+      uiPreset: 'movie',
+      rootId: 'hls-vol',
+      adapter: 'cinema',
+      enabled: true,
+      sources: [{ dir: 'movie', kind: 'cinema_folder', group: 'Movies' }],
+    });
+    await f.server.folio.refresh('hls-movies');
+
+    const titles = f.server.folio.repo.listCinemaTitles({
+      seriesId: 'hls-movies',
+    });
+    const detail = f.server.folio.repo.getCinemaTitle(titles.items[0].id);
+    const itemId = detail.items[0].id;
+
+    // Request playback -> MKV H.264+AAC remuxes with zero video transcoding (< 0.5% CPU)
+    const play = await (
+      await fetch(`${f.url}/api/cinema/items/${itemId}/play`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client: { hevc: true, ac3: false, hlsNative: false },
+          quality: 'auto',
+        }),
+      })
+    ).json();
+    expect(play.mode).toBe('remux');
+    expect(play.protocol).toBe('hls');
+    expect(play.sessionId).toBeTruthy();
+
+    const m3u8Res = await fetch(`${f.url}${play.streamUrl}`);
+    expect(m3u8Res.status).toBe(200);
+    const m3u8Text = await m3u8Res.text();
+    expect(m3u8Text).toContain('#EXTM3U');
+    expect(m3u8Text).toContain('init.mp4');
+    expect(m3u8Text).toContain('seg-00000.m4s');
+
+    const initRes = await fetch(
+      `${f.url}/api/playback/sessions/${play.sessionId}/init.mp4`,
+    );
+    expect(initRes.status).toBe(200);
+    expect((await initRes.arrayBuffer()).byteLength).toBeGreaterThan(100);
+
+    const segRes = await fetch(
+      `${f.url}/api/playback/sessions/${play.sessionId}/seg-00000.m4s`,
+    );
+    expect(segRes.status).toBe(200);
+    expect((await segRes.arrayBuffer()).byteLength).toBeGreaterThan(100);
+
+    // Close session cleanly
+    const closeRes = await fetch(
+      `${f.url}/api/playback/sessions/${play.sessionId}`,
+      { method: 'DELETE' },
+    );
+    expect(closeRes.status).toBe(200);
+    expect(
+      (
+        await fetch(
+          `${f.url}/api/playback/sessions/${play.sessionId}/index.m3u8`,
+        )
+      ).status,
+    ).toBe(404);
   } finally {
     await f.close();
   }

@@ -80,6 +80,96 @@ export type Series = {
   note?: string | null;
 };
 
+export type WatchProgress = {
+  itemId?: string;
+  titleId?: string;
+  positionSec: number;
+  durationSec: number;
+  completed: boolean;
+  updatedAt: number;
+};
+
+export type PlaybackMode =
+  'direct' | 'remux' | 'audio_transcode' | 'transcode' | 'external_only';
+
+export type PlaybackAudioTrack = {
+  index: number;
+  streamIndex: number;
+  codec: string;
+  channels: number;
+  channelLayout: string;
+  sampleRate: number;
+  bitrate: number;
+  lang: string;
+  title: string;
+  isDefault: boolean;
+};
+
+export type PlaybackSubtitleTrack = {
+  id: string;
+  source: 'sidecar' | 'embedded';
+  label: string;
+  lang: string;
+  format: string;
+  isBilingual: boolean;
+  filename: string;
+  url: string;
+};
+
+export type PlaybackVideoInfo = {
+  codec: string;
+  profile: string;
+  tag: string;
+  width: number;
+  height: number;
+  bitDepth: number;
+  fps: number | null;
+  isHdr: boolean;
+  isDolbyVision: boolean;
+};
+
+export type PlaybackSessionResponse = {
+  itemId: string;
+  sessionId: string | null;
+  mode: PlaybackMode;
+  protocol: 'progressive' | 'hls' | 'external';
+  streamUrl: string;
+  downloadUrl: string;
+  externalUrl: string;
+  externalPlayers: {
+    iina: string;
+    infuse: string;
+    vlc: string;
+  };
+  startOffset: number;
+  durationSec: number;
+  bitrate: number;
+  resolution: string | null;
+  nasCpuHint: string;
+  quality: string;
+  reasons: string[];
+  video: PlaybackVideoInfo;
+  audioTracks: PlaybackAudioTrack[];
+  selectedAudioIndex: number | null;
+  subtitles: PlaybackSubtitleTrack[];
+  bitmapSubtitles: { label: string; format: string }[];
+  qualityOptions: { id: string; label: string }[];
+  progress: WatchProgress | null;
+};
+
+export type ClientMediaCapabilities = {
+  hevc: boolean;
+  hevc10: boolean;
+  hdr: boolean;
+  dolbyVision: boolean;
+  vp9: boolean;
+  av1: boolean;
+  ac3: boolean;
+  eac3: boolean;
+  opus: boolean;
+  hlsNative: boolean;
+};
+
 export type CinemaSubtitle = {
   id: string;
   itemId: string;
@@ -117,6 +207,7 @@ export type CinemaItem = {
   webPlayable: boolean;
   subtitleCount: number;
   subtitles: CinemaSubtitle[];
+  progress?: WatchProgress | null;
   sizeBytes: number;
   mtimeMs: number;
   liked: boolean;

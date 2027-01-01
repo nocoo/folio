@@ -4,8 +4,24 @@ import fs from 'node:fs/promises';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PAGE_SIZE, openRepository } from '../domain/db.mjs';
+import {
+  QUALITY_PRESETS,
+  buildExternalPlayerUrls,
+  decidePlaybackPlan,
+  inferResolutionLabel,
+  signPlaybackToken,
+  verifyPlaybackToken,
+} from '../domain/playback.mjs';
+import { subtitleToWebVtt } from '../domain/subtitles.mjs';
 import { safePath, scan, verifyArchiveRoot } from '../domain/scanner.mjs';
 import { createAuthorProfileClient } from './author-profile.mjs';
+import {
+  EmbeddedSubtitleExtractor,
+  HlsSessionManager,
+  probeMediaFile,
+  probePlaybackCapabilities,
+  resolveMediaBinaries,
+} from './playback.mjs';
 import { sendStatic } from './static.mjs';
 import {
   THUMB_PRIORITY,
@@ -174,12 +190,30 @@ export async function createApp(options = {}) {
     ttlMs: options.profileCacheTtlMs,
   });
   const sessionMaxAge = Math.max(1, Math.floor(sessionTtlMs / 1000));
-  const ffmpeg =
-    options.ffmpegBin || process.env.FFMPEG_BIN || '/usr/bin/ffmpeg';
-  const convert =
+  const resolvedBins = resolveMediaBinaries({
+    ffmpegBin: options.ffmpegBin,
+    ffprobeBin: options.ffprobeBin,
+  });
+  const getFfmpeg = () =>
+    options.ffmpegBin || process.env.FFMPEG_BIN || resolvedBins.ffmpegBin;
+  const getFfprobe = () =>
+    options.ffprobeBin || process.env.FFPROBE_BIN || resolvedBins.ffprobeBin;
+  const getConvert = () =>
     options.convertBin || process.env.CONVERT_BIN || '/usr/bin/convert';
-  const capabilities = () => videoCapabilities(ffmpeg);
-  const thumbs = new Thumbnails(dataDir, ffmpeg, convert, {
+  const capabilities = () => videoCapabilities(getFfmpeg());
+  const playbackCapabilities = () =>
+    probePlaybackCapabilities(getFfmpeg(), getFfprobe());
+  const hls = new HlsSessionManager({
+    dataDir,
+    ffmpegBin: getFfmpeg,
+    maxSessions: options.maxHlsSessions ?? 2,
+    idleTimeoutMs: options.hlsIdleTimeoutMs ?? 90_000,
+  });
+  const embeddedSubs = new EmbeddedSubtitleExtractor({
+    dataDir,
+    ffmpegBin: getFfmpeg,
+  });
+  const thumbs = new Thumbnails(dataDir, getFfmpeg, getConvert, {
     turbo: options.turbo,
     pythonBin: options.pythonBin,
     workers: options.thumbWorkers,
@@ -365,7 +399,19 @@ export async function createApp(options = {}) {
         return json(res, 200, { ok: true });
       }
 
-      if (route.startsWith('/api/') && !auth(req))
+      const cinemaStreamEarly =
+        /^\/api\/cinema\/items\/([a-f0-9]+)\/stream$/.exec(route);
+      const hasValidPlaybackToken =
+        cinemaStreamEarly &&
+        (method === 'GET' || method === 'HEAD') &&
+        Boolean(query.pt) &&
+        verifyPlaybackToken(
+          query.pt,
+          cinemaStreamEarly[1],
+          repo.getPlaybackSecret(),
+        );
+
+      if (route.startsWith('/api/') && !auth(req) && !hasValidPlaybackToken)
         return json(res, 401, { error: 'Unlock Folio to continue' });
 
       if (route === '/api/scan' && method === 'POST') {
@@ -574,6 +620,266 @@ export async function createApp(options = {}) {
         );
         const file = await safePath(rootPath, item.relPath);
         return sendFile(req, res, file, query.download === '1');
+      }
+
+      const cinemaPlayRoute = /^\/api\/cinema\/items\/([a-f0-9]+)\/play$/.exec(
+        route,
+      );
+      if (cinemaPlayRoute && method === 'POST') {
+        const item = repo.getCinemaItem(cinemaPlayRoute[1]);
+        if (!item) return json(res, 404, { error: 'Media item not found' });
+        const input = await body(req);
+        const rootPath = repo.resolveSeriesRootPath(
+          item.series,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, item.relPath);
+        const stat = await fs.stat(file);
+
+        // Close previous session explicitly if caller is seeking or changing tracks/quality.
+        if (
+          typeof input.previousSessionId === 'string' &&
+          input.previousSessionId
+        ) {
+          await hls.destroy(input.previousSessionId);
+        }
+
+        const caps = await playbackCapabilities();
+
+        // Lazy cached ffprobe: probe once per (item, mtime) and persist into SQLite.
+        let probe =
+          item.streams &&
+          item.probedAt &&
+          Math.floor(stat.mtimeMs) === Math.floor(item.mtimeMs)
+            ? item.streams
+            : null;
+        if (!probe && caps.ffprobeAvailable) {
+          try {
+            probe = await probeMediaFile(file, getFfprobe());
+            repo.updateCinemaItemProbe(item.id, probe);
+          } catch {
+            probe = null;
+          }
+        }
+
+        const startSec = Math.max(0, Number(input.startSec) || 0);
+        const clientCaps =
+          input.client && typeof input.client === 'object' ? input.client : {};
+        const plan = decidePlaybackPlan({
+          item,
+          probe,
+          clientCaps,
+          capabilities: caps,
+          quality: typeof input.quality === 'string' ? input.quality : 'auto',
+          audioIndex:
+            input.audioIndex !== undefined && input.audioIndex !== null
+              ? Number(input.audioIndex)
+              : null,
+        });
+
+        let sessionId = null;
+        let streamUrl = `/api/cinema/items/${item.id}/stream`;
+        let effectiveStartOffset = 0;
+
+        if (plan.protocol === 'hls') {
+          const session = await hls.createSession({
+            itemId: item.id,
+            file,
+            plan,
+            startSec,
+          });
+          sessionId = session.id;
+          streamUrl = `/api/playback/sessions/${session.id}/index.m3u8`;
+          effectiveStartOffset = session.startSec;
+        }
+
+        const proto =
+          String(req.headers['x-forwarded-proto'] || '')
+            .split(',')[0]
+            .trim() || 'http';
+        const hostHeader = req.headers.host || '127.0.0.1';
+        const token = signPlaybackToken(item.id, repo.getPlaybackSecret());
+        const signedPath = `/api/cinema/items/${item.id}/stream?pt=${encodeURIComponent(token)}`;
+        const externalUrl = `${proto}://${hostHeader}${signedPath}`;
+        const externalPlayers = buildExternalPlayerUrls(externalUrl);
+
+        // Combine sidecar subtitles + embedded text subtitles into unified track list.
+        const subtitles = [
+          ...item.subtitles
+            .filter((s) => s.webReady)
+            .map((s) => ({
+              id: `sidecar:${s.id}`,
+              source: 'sidecar',
+              label: s.isBilingual
+                ? `Bilingual · ${s.format.toUpperCase()}`
+                : s.lang
+                  ? `${s.lang.toUpperCase()} · ${s.format.toUpperCase()}`
+                  : s.filename,
+              lang: s.lang || '',
+              format: s.format,
+              isBilingual: s.isBilingual,
+              filename: s.filename,
+              url: `/api/cinema/subtitles/${encodeURIComponent(s.id)}/vtt?v=${Math.floor(stat.mtimeMs)}`,
+            })),
+          ...(probe?.subtitleTracks || [])
+            .filter((s) => s.webReady)
+            .map((s) => ({
+              id: `embedded:${s.streamIndex}`,
+              source: 'embedded',
+              label:
+                s.title ||
+                `${(s.lang || 'track').toUpperCase()} · ${s.format.toUpperCase()} (Embedded)`,
+              lang: s.lang || '',
+              format: s.format,
+              isBilingual: /双语|简英|繁英|bilingual/i.test(s.title || ''),
+              filename: s.title || `Stream #${s.streamIndex}`,
+              url: `/api/cinema/items/${encodeURIComponent(item.id)}/subtitles/embedded/${s.streamIndex}/vtt?v=${Math.floor(stat.mtimeMs)}`,
+            })),
+        ];
+
+        const bitmapSubtitles = [
+          ...item.subtitles
+            .filter((s) => !s.webReady)
+            .map((s) => ({ label: s.filename, format: s.format })),
+          ...(probe?.subtitleTracks || [])
+            .filter((s) => s.isBitmap)
+            .map((s) => ({
+              label:
+                s.title || `${(s.lang || 'PGS').toUpperCase()} (${s.codec})`,
+              format: s.codec,
+            })),
+        ];
+
+        const durationSec = probe?.durationSec || item.durationSec || 0;
+        const resolution = inferResolutionLabel(
+          probe?.video?.height || item.height,
+          item.resolution,
+        );
+
+        return json(res, 200, {
+          itemId: item.id,
+          sessionId,
+          mode: plan.mode,
+          protocol: plan.protocol,
+          streamUrl,
+          downloadUrl: `/api/cinema/items/${item.id}/stream?download=1`,
+          externalUrl,
+          externalPlayers,
+          startOffset: effectiveStartOffset,
+          durationSec,
+          bitrate: probe?.bitrate || item.bitrate || 0,
+          resolution,
+          nasCpuHint: plan.nasCpuHint,
+          quality: plan.quality,
+          reasons: plan.reasons,
+          video: probe?.video || {
+            codec: item.videoCodec || '',
+            profile: item.videoProfile || '',
+            tag: item.videoTag || '',
+            width: item.width || 0,
+            height: item.height || 0,
+            bitDepth: 8,
+            fps: null,
+            isHdr: Boolean(item.hdrTag),
+            isDolbyVision: item.hdrTag === 'DoVi',
+          },
+          audioTracks: probe?.audioTracks || [],
+          selectedAudioIndex: plan.audioTrackIndex,
+          subtitles,
+          bitmapSubtitles,
+          qualityOptions: QUALITY_PRESETS.filter(
+            (p) => p.id === 'auto' || caps.videoTranscode,
+          ).map((p) => ({ id: p.id, label: p.label })),
+          progress: item.progress || null,
+        });
+      }
+
+      const hlsAssetRoute =
+        /^\/api\/playback\/sessions\/([a-f0-9]+)\/([^/]+)$/.exec(route);
+      if (hlsAssetRoute && (method === 'GET' || method === 'HEAD')) {
+        const [, sid, asset] = hlsAssetRoute;
+        const file = await hls.waitForFile(sid, asset);
+        if (!file) return json(res, 404, { error: 'HLS asset not available' });
+        if (asset === 'index.m3u8') {
+          const text = await fs.readFile(file);
+          return sendBuffer(req, res, text, {
+            contentType: 'application/vnd.apple.mpegurl',
+            extraHeaders: { 'Cache-Control': 'no-store' },
+          });
+        }
+        return sendFile(req, res, file, false, { immutable: true });
+      }
+
+      const hlsSessionRoute =
+        /^\/api\/playback\/sessions\/([a-f0-9]+)(?:\/close)?$/.exec(route);
+      if (
+        hlsSessionRoute &&
+        (method === 'DELETE' || (method === 'POST' && route.endsWith('/close')))
+      ) {
+        await hls.destroy(hlsSessionRoute[1]);
+        return json(res, 200, { closed: hlsSessionRoute[1] });
+      }
+
+      const sidecarSubRoute =
+        /^\/api\/cinema\/subtitles\/([a-f0-9]+)\/vtt$/.exec(route);
+      if (sidecarSubRoute && (method === 'GET' || method === 'HEAD')) {
+        const sub = repo.getCinemaSubtitle(sidecarSubRoute[1]);
+        if (!sub) return json(res, 404, { error: 'Subtitle not found' });
+        const rootPath = repo.resolveSeriesRootPath(
+          sub.series,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, sub.relPath);
+        const stat = await fs.stat(file);
+        const raw = await fs.readFile(file);
+        const { vtt, encoding } = subtitleToWebVtt(raw, sub.format);
+        return sendBuffer(req, res, Buffer.from(vtt, 'utf8'), {
+          contentType: 'text/vtt; charset=utf-8',
+          etag: `"vtt-${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`,
+          mtime: stat.mtime,
+          immutable: Boolean(query.v),
+          extraHeaders: { 'X-Folio-Subtitle-Encoding': encoding },
+        });
+      }
+
+      const embeddedSubRoute =
+        /^\/api\/cinema\/items\/([a-f0-9]+)\/subtitles\/embedded\/(\d+)\/vtt$/.exec(
+          route,
+        );
+      if (embeddedSubRoute && (method === 'GET' || method === 'HEAD')) {
+        const item = repo.getCinemaItem(embeddedSubRoute[1]);
+        if (!item) return json(res, 404, { error: 'Media item not found' });
+        const streamIndex = Number(embeddedSubRoute[2]);
+        const rootPath = repo.resolveSeriesRootPath(
+          item.series,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, item.relPath);
+        const stat = await fs.stat(file);
+        const vtt = await embeddedSubs.extractVtt({
+          itemId: item.id,
+          filePath: file,
+          streamIndex,
+          mtimeMs: stat.mtimeMs,
+        });
+        return sendBuffer(req, res, Buffer.from(vtt, 'utf8'), {
+          contentType: 'text/vtt; charset=utf-8',
+          etag: `"evtt-${item.id}-${streamIndex}-${Math.floor(stat.mtimeMs).toString(16)}"`,
+          mtime: stat.mtime,
+          immutable: Boolean(query.v),
+        });
+      }
+
+      const progressRoute =
+        /^\/api\/cinema\/items\/([a-f0-9]+)\/progress$/.exec(route);
+      if (progressRoute && (method === 'PATCH' || method === 'POST')) {
+        const input = await body(req);
+        const saved = repo.setWatchProgress(progressRoute[1], {
+          positionSec: input.positionSec,
+          durationSec: input.durationSec,
+          completed: input.completed,
+        });
+        return json(res, 200, { progress: saved });
       }
 
       const seriesModelsRoute = /^\/api\/series\/([^/]+)\/models$/.exec(route);
@@ -921,7 +1227,12 @@ export async function createApp(options = {}) {
       if (video) {
         const item = repo.getVideo(video[1]);
         if (!item) return json(res, 404, { error: 'Video not found' });
-        return transcode(req, res, await resolveMediaFile(item.path), ffmpeg);
+        return transcode(
+          req,
+          res,
+          await resolveMediaFile(item.path),
+          getFfmpeg(),
+        );
       }
 
       if (route.startsWith('/api/'))
@@ -954,6 +1265,7 @@ export async function createApp(options = {}) {
   server.once('close', () => {
     closing = true;
     thumbs.close();
+    void hls.close();
     const shutdown = () => {
       try {
         repo.close();

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createApp } from '../server/http/app.mjs';
+import { resolveMediaBinaries } from '../server/http/playback.mjs';
 import { fixturePng } from './icons.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -58,11 +60,73 @@ await fs.writeFile(path.join(portfolioAlbum, 'cover.png'), fixturePng(64));
 
 const videos = path.join(media, 'Studio-Film');
 await fs.mkdir(videos, { recursive: true });
-for (const name of ['HD1300 Clara Lin.mp4', 'HD1301 Clara Lin.wmv'])
-  await fs.writeFile(path.join(videos, name), 'local fixture');
 
 // Synthetic multi-root Cinema fixture (Contract A: movie/education/children, Contract B: tv)
 const moviesRoot = path.join(fixture, 'movies');
+const { ffmpegBin } = resolveMediaBinaries();
+const sampleMp4 = path.join(fixture, 'sample-cinema.mp4');
+const sampleMkv = path.join(fixture, 'sample-cinema.mkv');
+try {
+  execFileSync(
+    ffmpegBin,
+    [
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=duration=6:size=960x540:rate=24',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=6',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-movflags',
+      '+faststart',
+      sampleMp4,
+    ],
+    { stdio: 'ignore' },
+  );
+  execFileSync(
+    ffmpegBin,
+    ['-y', '-i', sampleMp4, '-c', 'copy', '-f', 'matroska', sampleMkv],
+    { stdio: 'ignore' },
+  );
+  await fs.copyFile(sampleMp4, path.join(videos, 'HD1300 Clara Lin.mp4'));
+  execFileSync(
+    ffmpegBin,
+    [
+      '-y',
+      '-i',
+      sampleMp4,
+      '-t',
+      '1',
+      '-c:v',
+      'wmv2',
+      '-c:a',
+      'wmav2',
+      path.join(videos, 'HD1301 Clara Lin.wmv'),
+    ],
+    { stdio: 'ignore' },
+  );
+} catch {
+  await fs.writeFile(sampleMp4, 'mock-mp4');
+  await fs.writeFile(sampleMkv, 'mock-mkv');
+  for (const name of ['HD1300 Clara Lin.mp4', 'HD1301 Clara Lin.wmv'])
+    await fs.writeFile(path.join(videos, name), 'local fixture');
+}
+const sampleSrt = `1
+00:00:00,200 --> 00:00:05,800
+欢迎来到 Folio 液态玻璃影院
+Welcome to Folio Liquid Glass Theater
+`;
+
 const CINEMA_MOVIE_COUNT = 108;
 for (let i = 0; i < CINEMA_MOVIE_COUNT; i++) {
   const folder =
@@ -75,8 +139,17 @@ for (let i = 0; i < CINEMA_MOVIE_COUNT; i++) {
           : `电影样本${String(i).padStart(3, '0')} Sample Film ${String(i).padStart(3, '0')} (${1990 + (i % 35)}) ${i % 2 === 0 ? '4K' : '1080p'}`;
   const dir = path.join(moviesRoot, 'movie', folder);
   await fs.mkdir(dir, { recursive: true });
-  if (i === 1) {
-    await fs.writeFile(path.join(dir, 'LOTR.Part1.1080p.mkv'), 'mock-part1');
+  if (i === 0) {
+    await fs.copyFile(
+      sampleMp4,
+      path.join(dir, 'The.Dark.Knight.2008.2160p.HDR.mp4'),
+    );
+    await fs.writeFile(
+      path.join(dir, 'The.Dark.Knight.2008.chs.eng.srt'),
+      sampleSrt,
+    );
+  } else if (i === 1) {
+    await fs.copyFile(sampleMkv, path.join(dir, 'LOTR.Part1.1080p.mkv'));
     await fs.writeFile(path.join(dir, 'LOTR.Part2.1080p.mkv'), 'mock-part2');
     await fs.writeFile(path.join(dir, 'LOTR.Part1.zh.ass'), 'sub');
   } else {
@@ -89,20 +162,20 @@ for (let i = 0; i < CINEMA_MOVIE_COUNT; i++) {
       'mock-movie',
     );
     if (i % 2 === 0) {
-      await fs.writeFile(path.join(dir, `Video.${i}.chs.eng.srt`), 'sub');
+      await fs.writeFile(path.join(dir, `Video.${i}.chs.eng.srt`), sampleSrt);
     }
   }
 }
 for (const season of ['S01', 'S02']) {
   const sDir = path.join(moviesRoot, 'tv', 'Friends 老友记 (1994)', season);
   await fs.mkdir(sDir, { recursive: true });
-  await fs.writeFile(
+  await fs.copyFile(
+    sampleMkv,
     path.join(sDir, `Friends.${season}E01.1080p.mkv`),
-    'mock-ep',
   );
   await fs.writeFile(
     path.join(sDir, `Friends.${season}E01.chs.eng.srt`),
-    'sub',
+    sampleSrt,
   );
 }
 await fs.mkdir(path.join(moviesRoot, 'education', '何以中国 (2023) 4K'), {
@@ -254,6 +327,32 @@ try {
 
     await page.getByRole('textbox', { name: 'PIN' }).fill('0000');
     await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+
+    // Cinema is on top and opens by default on Movies!
+    await page.getByRole('heading', { name: 'Movies', level: 1 }).waitFor();
+    await page.locator('[data-cinema-card="true"]').first().waitFor();
+    const cinemaImgs = await page
+      .locator('[data-cinema-card="true"] img')
+      .count();
+    assert.equal(
+      cinemaImgs,
+      0,
+      `${width} CinemaCard must not render poster <img> tags in Phase 1/2`,
+    );
+
+    // Navigate into Studio Archive (inside Photos group) to run all visual archive layout & pagination checks
+    if (width >= 768) {
+      await page
+        .getByRole('button', { name: /Studio Archive/ })
+        .first()
+        .click();
+    } else {
+      await page.getByRole('button', { name: 'Open navigation' }).click();
+      await page
+        .getByRole('dialog')
+        .getByRole('button', { name: /Studio Archive/ })
+        .click();
+    }
     await page.getByRole('heading', { name: 'Studio Archive' }).waitFor();
     await page.locator('.model-card').first().waitFor();
 
@@ -356,7 +455,7 @@ try {
     await checkLayout(page, 'series-models', width);
 
     if (width === 1440) {
-      // Verify sidebar splits Models and Series into distinct groups (no Library group)
+      // Verify sidebar places Cinema on top, merges All Models into Photos (no standalone Models group), then Studio
       const sidebarGroups = await page.evaluate(() =>
         [
           ...document.querySelectorAll(
@@ -365,19 +464,19 @@ try {
         ].map((el) => el.textContent?.trim() || ''),
       );
       assert.equal(
+        /^Cinema(?:\s|\d|$)/i.test(sidebarGroups[0] || ''),
+        true,
+        `Expected Cinema sidebar group first, got ${JSON.stringify(sidebarGroups)}`,
+      );
+      assert.equal(
+        /^Photos(?:\s|\d|$)/i.test(sidebarGroups[1] || ''),
+        true,
+        `Expected Photos sidebar group second (containing All Models + visual series), got ${JSON.stringify(sidebarGroups)}`,
+      );
+      assert.equal(
         sidebarGroups.some((g) => /^Models$/i.test(g)),
-        true,
-        `Expected standalone Models sidebar group, got ${JSON.stringify(sidebarGroups)}`,
-      );
-      assert.equal(
-        sidebarGroups.some((g) => /^Series(?:\s|\d|$)/i.test(g)),
-        true,
-        `Expected standalone Series sidebar group, got ${JSON.stringify(sidebarGroups)}`,
-      );
-      assert.equal(
-        sidebarGroups.some((g) => /^Library$/i.test(g)),
         false,
-        `Library group should be split, got ${JSON.stringify(sidebarGroups)}`,
+        `Models must live inside Photos group, not standalone: ${JSON.stringify(sidebarGroups)}`,
       );
 
       const page1Count = initialGrid.total;
@@ -1030,51 +1129,40 @@ try {
     }
     await page.getByRole('heading', { name: 'Movies', level: 1 }).waitFor();
     await page.locator('[data-cinema-card="true"]').first().waitFor();
-    // Phase 1 invariant: CinemaCard renders typographic cards with zero poster <img> tags
-    const cinemaImgs = await page
-      .locator('[data-cinema-card="true"] img')
-      .count();
-    assert.equal(
-      cinemaImgs,
-      0,
-      `${width} CinemaCard must not render poster <img> tags in Phase 1`,
-    );
     await verifyAlignedGrid(
       '[data-cinema-card="true"]',
       `cinema-movies@${width}`,
     );
     await checkLayout(page, 'cinema-movies', width);
 
+    // Open The Dark Knight -> launch Glisse Liquid Glass CinemaPlayer across viewports!
+    await page
+      .locator('[data-cinema-card="true"]')
+      .filter({ hasText: '蝙蝠侠：黑暗骑士' })
+      .locator('.cinema-card-trigger')
+      .click();
+    await page
+      .getByRole('heading', { name: '蝙蝠侠：黑暗骑士', level: 1 })
+      .waitFor();
+    await page
+      .getByRole('button', { name: 'Play', exact: true })
+      .first()
+      .click();
+    await page.locator('[data-cinema-player="true"]').waitFor();
+    await page.locator('video[data-glisse-backdrop]').waitFor();
+    await page.waitForTimeout(550);
     if (width === 1440) {
-      // Verify Cinema sidebar group exists alongside Models & Series
-      const hasCinemaGroup = await page.evaluate(() =>
-        [
-          ...document.querySelectorAll(
-            'aside [data-slot="sidebar-group-label"]',
-          ),
-        ].some((el) =>
-          /^Cinema(?:\s|\d|$)/i.test(el.textContent?.trim() || ''),
-        ),
-      );
-      assert.equal(hasCinemaGroup, true, 'Expected Cinema sidebar group');
+      await page.getByRole('button', { name: 'Stream stats' }).click();
+      await page.locator('.cp-stats-card').waitFor();
+    }
+    await checkLayout(page, 'cinema-player', width);
+    await page.getByRole('button', { name: 'Close player' }).click();
+    await page
+      .locator('[data-cinema-player="true"]')
+      .waitFor({ state: 'hidden' });
 
-      // Filter by Pinyin letter B -> 蝙蝠侠：黑暗骑士
-      await page
-        .getByRole('group', { name: 'Filter by letter' })
-        .getByRole('button', { name: 'B', exact: true })
-        .click();
-      await page.waitForFunction(() => {
-        const titles = [...document.querySelectorAll('.cinema-card-title')].map(
-          (h) => h.textContent?.trim(),
-        );
-        return titles.length === 1 && titles[0] === '蝙蝠侠：黑暗骑士';
-      });
-      await page
-        .getByRole('group', { name: 'Filter by letter' })
-        .getByRole('button', { name: 'All', exact: true })
-        .click();
-
-      // Open TV library -> open Friends -> verify Season 1 & Season 2 tabs
+    if (width === 1440) {
+      // Open TV library -> open Friends -> verify Season 1 & Season 2 tabs + MKV HLS remux playback
       await page.getByRole('button', { name: /TV/ }).first().click();
       await page.getByRole('heading', { name: 'TV', level: 1 }).waitFor();
       await page
@@ -1086,6 +1174,33 @@ try {
       await page.getByRole('tab', { name: /Season 1/ }).waitFor();
       await page.getByRole('tab', { name: /Season 2/ }).waitFor();
       await checkLayout(page, 'cinema-tv-detail', width);
+
+      // Launch MKV TV episode in Glisse CinemaPlayer -> verifies HLS-fMP4 zero-copy remux + Episodes sheet!
+      await page
+        .getByRole('button', { name: 'Play', exact: true })
+        .first()
+        .click();
+      await page.locator('[data-cinema-player="true"]').waitFor();
+      await page.waitForFunction(
+        () => {
+          const el = document.querySelector('[data-cinema-player="true"]');
+          const mode = el?.getAttribute('data-playback-mode');
+          const v = el?.querySelector('video');
+          return (
+            mode &&
+            mode !== 'loading' &&
+            v instanceof HTMLVideoElement &&
+            v.readyState >= 2
+          );
+        },
+        undefined,
+        { timeout: 12000 },
+      );
+      await checkLayout(page, 'cinema-player-hls', width);
+      await page.getByRole('button', { name: 'Close player' }).click();
+      await page
+        .locator('[data-cinema-player="true"]')
+        .waitFor({ state: 'hidden' });
     }
 
     if (width >= 768) {

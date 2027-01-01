@@ -1,0 +1,284 @@
+import type {
+  CinemaItem,
+  ClientMediaCapabilities,
+  PlaybackMode,
+} from '../api/types';
+
+export const PLAYER_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
+export const SUBTITLE_SIZES = ['sm', 'md', 'lg'] as const;
+export type SubtitleSize = (typeof SUBTITLE_SIZES)[number];
+
+export type WebVttCue = {
+  startSec: number;
+  endSec: number;
+  topAligned: boolean;
+  text: string;
+};
+
+export type BilingualCueLines = {
+  primary: string;
+  secondary: string | null;
+};
+
+export function detectClientMediaCapabilities(
+  env: {
+    mediaSource?: { isTypeSupported?: (mime: string) => boolean } | null;
+    video?: { canPlayType?: (mime: string) => string } | null;
+    matchMedia?: ((q: string) => { matches: boolean }) | null;
+  } = {},
+): ClientMediaCapabilities {
+  const ms =
+    env.mediaSource !== undefined
+      ? env.mediaSource
+      : typeof MediaSource !== 'undefined'
+        ? MediaSource
+        : null;
+  const video =
+    env.video !== undefined
+      ? env.video
+      : typeof document !== 'undefined'
+        ? document.createElement('video')
+        : null;
+  const mm =
+    env.matchMedia !== undefined
+      ? env.matchMedia
+      : typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia.bind(window)
+        : null;
+
+  const canPlay = (mime: string) => {
+    const res = video?.canPlayType?.(mime) || '';
+    return res === 'probably' || res === 'maybe';
+  };
+  const mse = (mime: string) => Boolean(ms?.isTypeSupported?.(mime));
+
+  const hevc =
+    mse('video/mp4; codecs="hvc1.1.6.L120.90"') ||
+    canPlay('video/mp4; codecs="hvc1.1.6.L120.90"');
+  const hevc10 =
+    mse('video/mp4; codecs="hvc1.2.4.L150.90"') ||
+    canPlay('video/mp4; codecs="hvc1.2.4.L150.90"');
+  const dolbyVision =
+    canPlay('video/mp4; codecs="dvh1.08.06"') ||
+    mse('video/mp4; codecs="dvh1.08.06"');
+  const hdr = Boolean(mm?.('(dynamic-range: high)')?.matches);
+  const vp9 =
+    mse('video/mp4; codecs="vp09.00.41.08"') ||
+    canPlay('video/webm; codecs="vp9"');
+  const av1 =
+    mse('video/mp4; codecs="av01.0.08M.08"') ||
+    canPlay('video/mp4; codecs="av01.0.08M.08"');
+  const ac3 =
+    canPlay('audio/mp4; codecs="ac-3"') || mse('audio/mp4; codecs="ac-3"');
+  const eac3 =
+    canPlay('audio/mp4; codecs="ec-3"') || mse('audio/mp4; codecs="ec-3"');
+  const opus =
+    canPlay('audio/mp4; codecs="opus"') || mse('audio/webm; codecs="opus"');
+  const hlsNative = canPlay('application/vnd.apple.mpegurl');
+
+  return {
+    hevc,
+    hevc10,
+    hdr,
+    dolbyVision,
+    vp9,
+    av1,
+    ac3,
+    eac3,
+    opus,
+    hlsNative,
+  };
+}
+
+export function formatClock(seconds: number): string {
+  const safe =
+    Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hrs > 0) return `${hrs}:${pad(mins)}:${pad(secs)}`;
+  return `${mins}:${pad(secs)}`;
+}
+
+export function formatRemainingClock(
+  currentSec: number,
+  durationSec: number,
+): string {
+  const rem = Math.max(0, (durationSec || 0) - (currentSec || 0));
+  return `-${formatClock(rem)}`;
+}
+
+export function formatBitrate(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return '';
+  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(1)} Mbps`;
+  return `${Math.round(bps / 1000)} kbps`;
+}
+
+export function formatPlaybackModeBadge(
+  mode: PlaybackMode,
+  resolution?: string | null,
+): string {
+  const base =
+    mode === 'direct'
+      ? 'Direct Play'
+      : mode === 'remux'
+        ? 'Zero-Copy Remux'
+        : mode === 'audio_transcode'
+          ? 'Audio Transcode'
+          : mode === 'transcode'
+            ? 'Transcode'
+            : 'External Player';
+  return resolution ? `${base} · ${resolution}` : base;
+}
+
+export function computeProgressRatio(
+  positionSec: number,
+  durationSec: number,
+): number {
+  if (
+    !Number.isFinite(positionSec) ||
+    !Number.isFinite(durationSec) ||
+    durationSec <= 0
+  ) {
+    return 0;
+  }
+  return Math.max(0, Math.min(1, positionSec / durationSec));
+}
+
+export function resolveResumeCandidate(
+  items: readonly CinemaItem[],
+): CinemaItem | null {
+  if (!items.length) return null;
+  let best: CinemaItem | null = null;
+  let bestUpdated = -1;
+  for (const item of items) {
+    const p = item.progress;
+    if (p && !p.completed && p.positionSec >= 10 && p.updatedAt > bestUpdated) {
+      best = item;
+      bestUpdated = p.updatedAt;
+    }
+  }
+  return best || items[0];
+}
+
+export function clampSubtitleOffset(offsetSec: number): number {
+  if (!Number.isFinite(offsetSec)) return 0;
+  return Math.max(-30, Math.min(30, Math.round(offsetSec * 4) / 4));
+}
+
+function parseVttTimestamp(raw: string): number | null {
+  const clean = raw.trim();
+  const full = /^(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})$/.exec(clean);
+  if (full) {
+    const ms = Number(full[4].padEnd(3, '0').slice(0, 3));
+    return (
+      Number(full[1]) * 3600 +
+      Number(full[2]) * 60 +
+      Number(full[3]) +
+      ms / 1000
+    );
+  }
+  const short = /^(\d{1,2}):(\d{2})[.,](\d{1,3})$/.exec(clean);
+  if (short) {
+    const ms = Number(short[3].padEnd(3, '0').slice(0, 3));
+    return Number(short[1]) * 60 + Number(short[2]) + ms / 1000;
+  }
+  return null;
+}
+
+export function parseWebVtt(vttText: string): WebVttCue[] {
+  const blocks = String(vttText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split(/\n{2,}/);
+  const cues: WebVttCue[] = [];
+  for (const block of blocks) {
+    const lines = block.split('\n').map((l) => l.trimEnd());
+    const timingIdx = lines.findIndex((l) => l.includes('-->'));
+    if (timingIdx === -1) continue;
+    const timing = lines[timingIdx];
+    const [left, right] = timing.split('-->');
+    const startSec = parseVttTimestamp(left || '');
+    const rightParts = (right || '').trim().split(/\s+/);
+    const endSec = parseVttTimestamp(rightParts[0] || '');
+    if (startSec === null || endSec === null || endSec <= startSec) continue;
+    const settings = rightParts.slice(1).join(' ');
+    const topAligned = /\bline:\s*(?:0|[1-2]?\d)%/i.test(settings);
+    const text = lines
+      .slice(timingIdx + 1)
+      .join('\n')
+      .replace(/<\/?[a-z][^>]*>/gi, '')
+      .trim();
+    if (!text) continue;
+    cues.push({ startSec, endSec, topAligned, text });
+  }
+  return cues;
+}
+
+export function findActiveCues(
+  cues: readonly WebVttCue[],
+  currentSec: number,
+  offsetSec = 0,
+): WebVttCue[] {
+  if (!cues.length || !Number.isFinite(currentSec)) return [];
+  const t = currentSec - (Number.isFinite(offsetSec) ? offsetSec : 0);
+  const active: WebVttCue[] = [];
+  for (const cue of cues) {
+    if (t >= cue.startSec && t <= cue.endSec) {
+      active.push(cue);
+    }
+  }
+  return active;
+}
+
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/u;
+const LATIN_CHAR_RE = /[A-Za-z]/;
+
+export function splitBilingualLines(text: string): BilingualCueLines {
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 2) {
+    const firstCjk = CJK_CHAR_RE.test(lines[0]);
+    const secondCjk = CJK_CHAR_RE.test(lines[1]);
+    const firstLatin = LATIN_CHAR_RE.test(lines[0]);
+    const secondLatin = LATIN_CHAR_RE.test(lines[1]);
+    if (firstCjk && !secondCjk && secondLatin) {
+      return { primary: lines[0], secondary: lines[1] };
+    }
+    if (secondCjk && !firstCjk && firstLatin) {
+      return { primary: lines[1], secondary: lines[0] };
+    }
+  }
+  return { primary: lines.join('\n'), secondary: null };
+}
+
+export function resolveSeekStrategy({
+  targetSec,
+  startOffset,
+  bufferedRanges,
+  protocol,
+}: {
+  targetSec: number;
+  startOffset: number;
+  bufferedRanges: readonly [number, number][];
+  protocol: 'progressive' | 'hls' | 'external';
+}):
+  | { type: 'native'; videoTime: number }
+  | { type: 'restart_hls'; startSec: number } {
+  const clamped = Math.max(0, targetSec);
+  if (protocol === 'progressive') {
+    return { type: 'native', videoTime: clamped };
+  }
+  const rel = clamped - startOffset;
+  if (rel >= 0) {
+    for (const [bStart, bEnd] of bufferedRanges) {
+      if (rel >= Math.max(0, bStart - 0.5) && rel <= bEnd + 1.5) {
+        return { type: 'native', videoTime: rel };
+      }
+    }
+  }
+  return { type: 'restart_hls', startSec: clamped };
+}

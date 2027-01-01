@@ -43,10 +43,12 @@ import {
   buildKindOptions,
   buildResolutionOptions,
   cinemaSortFields,
+  clampSubtitleOffset,
   clearVisibleValues,
   computeFabDodgeOffset,
   computeMasonryAspect,
   computeMasonryPositions,
+  computeProgressRatio,
   computeScrollFade,
   createBrowserHistoryAdapter,
   createHistoryRouter,
@@ -54,16 +56,22 @@ import {
   createPageStateCache,
   curationKey,
   curationViewModel,
+  detectClientMediaCapabilities,
   emptyArchive,
   emptyCurationSummary,
   emptyPage,
   emptySearchResponse,
   filterMultiOptions,
+  findActiveCues,
   firstNonEmptyCurationTab,
   firstNonEmptySearchTab,
+  formatBitrate,
   formatBytes,
+  formatClock,
   formatEpisodeCode,
   formatMultiTriggerLabel,
+  formatPlaybackModeBadge,
+  formatRemainingClock,
   formatRoute,
   formatSetCountLabel,
   formatSortFieldLabel,
@@ -83,9 +91,15 @@ import {
   lightboxViewModel,
   normalizeAppPath,
   parseNonNegativeInt,
+  parseWebVtt,
+  PLAYER_SPEEDS,
   resolveFallbackBackRoute,
   resolveInternalHref,
+  resolveResumeCandidate,
+  resolveSeekStrategy,
   selectSortField,
+  splitBilingualLines,
+  SUBTITLE_SIZES,
   toggleSortOrder,
   selectVisibleValues,
   toggleMultiValue,
@@ -157,6 +171,12 @@ test('client builds query strings, calls typed SQLite routes and surfaces ApiErr
   await client.seriesTitles('movies', { resolution: ['4K'], page: 1 });
   await client.titles({ q: 'Dune' });
   await client.title('t1');
+  await client.startPlayback('item1', { quality: 'auto', startSec: 12 });
+  await client.closePlaybackSession('sess1');
+  await client.saveWatchProgress('item1', {
+    positionSec: 45,
+    durationSec: 120,
+  });
   await client.models({ crossSeries: true, pageSize: 50 });
   await client.model('m1', { series: 'studio' });
   await client.albums({ series: 'studio' });
@@ -1573,4 +1593,133 @@ test('set-count range helpers parse, compare and format bounds cleanly', () => {
   expect(formatSetCountLabel({ min: 5 })).toBe('5+ sets');
   expect(formatSetCountLabel({ max: 1 })).toBe('≤ 1 set');
   expect(formatSetCountLabel({ max: 4 })).toBe('≤ 4 sets');
+});
+
+test('player viewmodel detects capabilities, formats clocks/badges, parses WebVTT cues, and plans seeks', () => {
+  expect(PLAYER_SPEEDS).toContain(1);
+  expect(SUBTITLE_SIZES).toEqual(['sm', 'md', 'lg']);
+
+  const caps = detectClientMediaCapabilities({
+    mediaSource: {
+      isTypeSupported: (m) => m.includes('hvc1') || m.includes('opus'),
+    },
+    video: {
+      canPlayType: (m) =>
+        m.includes('ac-3') || m.includes('mpegurl') ? 'probably' : '',
+    },
+    matchMedia: () => ({ matches: true }),
+  });
+  expect(caps.hevc).toBe(true);
+  expect(caps.hevc10).toBe(true);
+  expect(caps.ac3).toBe(true);
+  expect(caps.hdr).toBe(true);
+  expect(caps.hlsNative).toBe(true);
+
+  const emptyCaps = detectClientMediaCapabilities({
+    mediaSource: null,
+    video: null,
+    matchMedia: null,
+  });
+  expect(emptyCaps.hevc).toBe(false);
+
+  expect(formatClock(0)).toBe('0:00');
+  expect(formatClock(75)).toBe('1:15');
+  expect(formatClock(3665)).toBe('1:01:05');
+  expect(formatRemainingClock(100, 3600)).toBe('-58:20');
+  expect(formatBitrate(0)).toBe('');
+  expect(formatBitrate(500_000)).toBe('500 kbps');
+  expect(formatBitrate(42_500_000)).toBe('42.5 Mbps');
+
+  expect(formatPlaybackModeBadge('direct', '4K')).toBe('Direct Play · 4K');
+  expect(formatPlaybackModeBadge('remux', '4K')).toBe('Zero-Copy Remux · 4K');
+  expect(formatPlaybackModeBadge('audio_transcode')).toBe('Audio Transcode');
+  expect(formatPlaybackModeBadge('transcode', '720p')).toBe('Transcode · 720p');
+  expect(formatPlaybackModeBadge('external_only')).toBe('External Player');
+
+  expect(computeProgressRatio(30, 120)).toBe(0.25);
+  expect(computeProgressRatio(50, 0)).toBe(0);
+  expect(clampSubtitleOffset(0.37)).toBe(0.25);
+  expect(clampSubtitleOffset(99)).toBe(30);
+  expect(clampSubtitleOffset(Number.NaN)).toBe(0);
+
+  const vtt = `WEBVTT
+
+00:00:01.000 --> 00:00:04.000 line:8%
+顶部标题
+
+00:05.000 --> 00:09.000
+你好世界
+Hello World
+`;
+  const cues = parseWebVtt(vtt);
+  expect(cues).toHaveLength(2);
+  expect(cues[0].topAligned).toBe(true);
+  expect(findActiveCues(cues, 2.5)).toHaveLength(1);
+  expect(findActiveCues(cues, 6.0, 0.5)).toHaveLength(1);
+  expect(findActiveCues([], 2)).toEqual([]);
+
+  expect(splitBilingualLines('你好世界\nHello World')).toEqual({
+    primary: '你好世界',
+    secondary: 'Hello World',
+  });
+  expect(splitBilingualLines('Hello World\n你好世界')).toEqual({
+    primary: '你好世界',
+    secondary: 'Hello World',
+  });
+  expect(splitBilingualLines('Single line')).toEqual({
+    primary: 'Single line',
+    secondary: null,
+  });
+
+  // Progressive seek is always native
+  expect(
+    resolveSeekStrategy({
+      targetSec: 120,
+      startOffset: 0,
+      bufferedRanges: [],
+      protocol: 'progressive',
+    }),
+  ).toEqual({ type: 'native', videoTime: 120 });
+
+  // HLS seek inside buffer -> instant 0ms native seek; outside -> restart HLS
+  expect(
+    resolveSeekStrategy({
+      targetSec: 112,
+      startOffset: 100,
+      bufferedRanges: [[0, 24]],
+      protocol: 'hls',
+    }),
+  ).toEqual({ type: 'native', videoTime: 12 });
+  expect(
+    resolveSeekStrategy({
+      targetSec: 500,
+      startOffset: 100,
+      bufferedRanges: [[0, 24]],
+      protocol: 'hls',
+    }),
+  ).toEqual({ type: 'restart_hls', startSec: 500 });
+
+  // Resume candidate picks most recently watched unfinished episode
+  const mockItem = (
+    id: string,
+    pos?: number,
+    updatedAt = 0,
+    completed = false,
+  ) =>
+    ({
+      id,
+      progress:
+        pos !== undefined
+          ? { positionSec: pos, durationSec: 1000, completed, updatedAt }
+          : null,
+    }) as unknown as import('../../src/api/types').CinemaItem;
+  expect(resolveResumeCandidate([])).toBeNull();
+  expect(
+    resolveResumeCandidate([
+      mockItem('e1', 990, 200, true),
+      mockItem('e2', 120, 300, false),
+      mockItem('e3', 40, 100, false),
+    ])?.id,
+  ).toBe('e2');
+  expect(resolveResumeCandidate([mockItem('e1')])?.id).toBe('e1');
 });

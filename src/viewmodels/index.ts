@@ -12,3 +12,4 @@ export * from './searchViewModel';
 export * from './filterViewModel';
 export * from './navigationViewModel';
 export * from './cinemaViewModel';
+export * from './playerViewModel';

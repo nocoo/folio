@@ -26,10 +26,13 @@ import {
 import { type Client, cinemaStreamUrl } from '../api/client';
 import type { CinemaItem, CinemaTitleDetailResponse } from '../api/types';
 import {
+  computeProgressRatio,
   formatBytes,
+  formatClock,
   formatEpisodeCode,
   formatTitleKindLabel,
   plural,
+  resolveResumeCandidate,
 } from '../viewmodels';
 import {
   CurationActions,
@@ -54,7 +57,7 @@ export function CinemaTitleView({
   scanRevision: number;
   onBack?: () => void;
   backLabel?: string;
-  onPlayItem: (item: CinemaItem) => void;
+  onPlayItem: (item: CinemaItem, playlist: CinemaItem[]) => void;
   onLoaded?: (detail: CinemaTitleDetailResponse) => void;
   onError: (e: unknown) => void;
 }) {
@@ -127,6 +130,13 @@ export function CinemaTitleView({
   if (!detail) return null;
 
   const { title, seasons, items } = detail;
+  const primaryItem = resolveResumeCandidate(items);
+  const resumeProgress =
+    primaryItem?.progress &&
+    !primaryItem.progress.completed &&
+    primaryItem.progress.positionSec >= 10
+      ? primaryItem.progress
+      : null;
   const stats = [
     {
       label: 'Type',
@@ -182,6 +192,14 @@ export function CinemaTitleView({
             item.episodeNumber,
             item.partIndex,
           );
+          const progressPct = item.progress
+            ? Math.round(
+                computeProgressRatio(
+                  item.progress.positionSec,
+                  item.progress.durationSec,
+                ) * 100,
+              )
+            : 0;
           return (
             <LayerCard key={item.id} className="cinema-item-row">
               <div className="cinema-item-main">
@@ -192,10 +210,25 @@ export function CinemaTitleView({
                     {item.airDate && (
                       <span className="cinema-item-date">{item.airDate}</span>
                     )}
+                    {item.progress?.completed ? (
+                      <Badge variant="soft">Watched</Badge>
+                    ) : progressPct > 0 ? (
+                      <span className="cinema-item-date">
+                        {formatClock(item.progress?.positionSec || 0)}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="cinema-item-file" title={item.filename}>
                     {item.filename}
                   </div>
+                  {progressPct > 0 && !item.progress?.completed && (
+                    <div
+                      className="cinema-progress-track"
+                      aria-label={`Watched ${progressPct}%`}
+                    >
+                      <span style={{ width: `${progressPct}%` }} />
+                    </div>
+                  )}
                   <div className="cinema-item-badges">
                     {item.container && (
                       <Badge variant="outline">
@@ -245,19 +278,17 @@ export function CinemaTitleView({
                   liked={item.liked}
                   marked={item.marked}
                 />
-                {item.webPlayable && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    icon={
-                      <Play size={14} strokeWidth={1.6} aria-hidden="true" />
-                    }
-                    onClick={() => onPlayItem(item)}
-                  >
-                    Play
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  icon={<Play size={14} strokeWidth={1.6} aria-hidden="true" />}
+                  onClick={() => onPlayItem(item, items)}
+                >
+                  {progressPct > 0 && !item.progress?.completed
+                    ? 'Resume'
+                    : 'Play'}
+                </Button>
                 <Button asChild size="sm" variant="outline">
                   <a
                     href={cinemaStreamUrl(item.id, true)}
@@ -295,14 +326,29 @@ export function CinemaTitleView({
         onBack={onBack}
         backLabel={backLabel}
         actions={
-          <CurationActions
-            kind="title"
-            id={title.id}
-            title={title.title}
-            liked={title.liked}
-            marked={title.marked}
-            variant="outline"
-          />
+          <div className="cinema-header-actions">
+            {primaryItem && (
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                icon={<Play size={14} strokeWidth={1.8} aria-hidden="true" />}
+                onClick={() => onPlayItem(primaryItem, items)}
+              >
+                {resumeProgress
+                  ? `Resume ${formatClock(resumeProgress.positionSec)}`
+                  : 'Play'}
+              </Button>
+            )}
+            <CurationActions
+              kind="title"
+              id={title.id}
+              title={title.title}
+              liked={title.liked}
+              marked={title.marked}
+              variant="outline"
+            />
+          </div>
         }
       />
 
