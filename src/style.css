@@ -2536,6 +2536,9 @@ textarea {
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
+  --cp-ctrl-size: 40px;
+  --cp-icon-size: 18px;
+  --lg-control-size: var(--cp-ctrl-size);
   --lg-glass: rgba(14, 15, 20, 0.64);
   --lg-glass-active: rgba(36, 39, 48, 0.8);
   --lg-edge: rgba(255, 255, 255, 0.16);
@@ -2546,6 +2549,39 @@ textarea {
   --lg-glass-dispersion: 0.65;
   --lg-rim-shine: 0.28;
   --lg-corner-shape: squircle;
+}
+
+/* Strict uniform control metrics across Glisse Button, Menu, Toolbar, and Sliders */
+.cinema-player-stage .lg-button[data-icon='only'] {
+  width: var(--cp-ctrl-size);
+  height: var(--cp-ctrl-size);
+  border-radius: calc(var(--cp-ctrl-size) / 2);
+}
+
+.cinema-player-stage .lg-button > svg,
+.cinema-player-stage .lg-toolbar-item > svg {
+  width: var(--cp-icon-size);
+  height: var(--cp-icon-size);
+}
+
+.cinema-player-stage .lg-toolbar-group.lg-glass {
+  height: var(--cp-ctrl-size);
+  border-radius: calc(var(--cp-ctrl-size) / 2);
+  padding: 0 4px;
+  gap: 2px;
+}
+
+.cinema-player-stage .lg-toolbar-item {
+  height: calc(var(--cp-ctrl-size) - 8px);
+  min-width: calc(var(--cp-ctrl-size) - 4px);
+  border-radius: calc((var(--cp-ctrl-size) - 8px) / 2);
+  padding: 0 8px;
+}
+
+.cinema-player-stage .lg-toolbar-item:only-child {
+  height: var(--cp-ctrl-size);
+  min-width: var(--cp-ctrl-size);
+  border-radius: calc(var(--cp-ctrl-size) / 2);
 }
 
 .cinema-player-stage.hud-hidden {
@@ -2614,9 +2650,9 @@ textarea {
   inset-inline: 0;
   z-index: 12;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding: calc(env(safe-area-inset-top) + 18px) 22px 12px;
   transition:
     opacity 0.28s var(--folio-ease),
@@ -2627,7 +2663,7 @@ textarea {
 .cp-top-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -2641,20 +2677,23 @@ textarea {
 }
 
 .cp-title-pill {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 8px 16px;
-  border-radius: 20px;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  height: var(--cp-ctrl-size);
+  padding: 0 14px;
+  border-radius: calc(var(--cp-ctrl-size) / 2);
   min-width: 0;
-  max-width: min(520px, calc(100vw - 260px));
+  max-width: min(640px, calc(100vw - 290px));
 }
 
 .cp-title-line {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
+  flex: 0 1 auto;
 }
 
 .cp-ep-pill {
@@ -2669,9 +2708,9 @@ textarea {
 }
 
 .cp-title-text {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  line-height: 1.25;
+  line-height: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2680,11 +2719,14 @@ textarea {
 }
 
 .cp-meta-line {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  flex: 0 0 auto;
   flex-wrap: nowrap;
   overflow: hidden;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
   font-size: 11px;
   font-family: var(--basalt-font-mono);
   color: rgba(235, 235, 245, 0.82);
@@ -2713,7 +2755,7 @@ textarea {
 /* Telemetry Glass Overlay */
 .cp-stats-card {
   position: absolute;
-  top: calc(env(safe-area-inset-top) + 78px);
+  top: calc(env(safe-area-inset-top) + 68px);
   right: 22px;
   z-index: 14;
   width: min(340px, calc(100vw - 32px));
@@ -2985,11 +3027,17 @@ textarea {
 
 .cp-time-pill {
   flex: 0 0 auto;
-  padding: 5px 11px;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 52px;
+  padding: 0 10px;
+  border-radius: 14px;
   font-family: var(--basalt-font-mono);
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   color: rgba(255, 255, 255, 0.96);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
@@ -3008,6 +3056,10 @@ textarea {
   width: 100%;
 }
 
+.cp-scrubber-wrap .lg-slider-thumb {
+  scale: 0.48;
+}
+
 .cp-buffer-fill {
   position: absolute;
   left: 0;
@@ -3023,7 +3075,7 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
   overflow: visible;
 }
@@ -3040,11 +3092,26 @@ textarea {
 .cp-volume-cluster {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .cp-volume-slider {
-  width: 92px;
+  width: 84px;
+  display: flex;
+  align-items: center;
+}
+
+.cp-volume-slider .lg-slider {
+  height: var(--cp-ctrl-size);
+}
+
+.cp-volume-slider .lg-slider-track {
+  height: 4px;
+  top: 22px;
+}
+
+.cp-volume-slider .lg-slider-thumb {
+  scale: 0.42;
 }
 
 /* Episodes Glass Sheet */
@@ -3139,6 +3206,10 @@ textarea {
 }
 
 @media (max-width: 640px) {
+  .cinema-player-stage {
+    --cp-ctrl-size: 36px;
+    --cp-icon-size: 16px;
+  }
   .cp-top-bar {
     gap: 8px;
     padding: calc(env(safe-area-inset-top) + 10px) 12px 8px;
@@ -3150,16 +3221,17 @@ textarea {
     gap: 6px;
   }
   .cp-title-pill {
-    max-width: calc(100vw - 196px);
-    padding: 6px 11px;
+    max-width: calc(100vw - 216px);
+    padding: 0 11px;
+    gap: 6px;
   }
-  .cp-mode-chip {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .cp-cpu-chip {
+  .cp-meta-line {
     display: none;
+  }
+  .cp-controls-row,
+  .cp-controls-left,
+  .cp-controls-right {
+    gap: 8px;
   }
   .cp-bottom-dock {
     padding: 8px 12px calc(env(safe-area-inset-bottom) + 14px);

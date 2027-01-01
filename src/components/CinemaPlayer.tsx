@@ -1031,7 +1031,6 @@ export function CinemaPlayer({
       <header className="cp-top-bar">
         <div className="cp-top-left">
           <GlisseButton
-            size="lg"
             icon={<ChevronLeft size={18} strokeWidth={1.8} />}
             aria-label="Close player"
             onClick={handleClose}
@@ -1362,7 +1361,6 @@ export function CinemaPlayer({
             <div className="cp-controls-left">
               <GlisseButton
                 variant="filled"
-                size="lg"
                 icon={
                   playing ? (
                     <Pause size={18} strokeWidth={2} />
