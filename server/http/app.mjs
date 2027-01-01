@@ -357,7 +357,7 @@ export async function createApp(options = {}) {
         return json(res, 200, {
           ok: true,
           name: 'Folio',
-          version: '0.4.4',
+          version: '0.5.0',
           scanning: !!activeScan,
           ready: repo.isReady(),
         });
@@ -402,15 +402,15 @@ export async function createApp(options = {}) {
 
       const cinemaStreamEarly =
         /^\/api\/cinema\/items\/([a-f0-9]+)\/stream$/.exec(route);
+      const videoStreamEarly = /^\/api\/video\/([a-f0-9]+)\/stream$/.exec(
+        route,
+      );
+      const tokenItemId = cinemaStreamEarly?.[1] || videoStreamEarly?.[1] || '';
       const hasValidPlaybackToken =
-        cinemaStreamEarly &&
+        Boolean(tokenItemId) &&
         (method === 'GET' || method === 'HEAD') &&
         Boolean(query.pt) &&
-        verifyPlaybackToken(
-          query.pt,
-          cinemaStreamEarly[1],
-          repo.getPlaybackSecret(),
-        );
+        verifyPlaybackToken(query.pt, tokenItemId, repo.getPlaybackSecret());
 
       if (route.startsWith('/api/') && !auth(req) && !hasValidPlaybackToken)
         return json(res, 401, { error: 'Unlock Folio to continue' });
@@ -610,6 +610,103 @@ export async function createApp(options = {}) {
         return json(res, 200, detail);
       }
 
+      async function buildPlaybackSessionResponse({
+        item,
+        file,
+        input,
+        caps,
+        probe,
+        baseStreamPath,
+        subtitles,
+        bitmapSubtitles,
+        fallbackVideo,
+        fallbackBitrate,
+        fallbackDurationSec,
+        fallbackResolution,
+        progress,
+      }) {
+        if (
+          typeof input.previousSessionId === 'string' &&
+          input.previousSessionId
+        ) {
+          await hls.destroy(input.previousSessionId);
+        }
+
+        const startSec = Math.max(0, Number(input.startSec) || 0);
+        const clientCaps =
+          input.client && typeof input.client === 'object' ? input.client : {};
+        const plan = decidePlaybackPlan({
+          item,
+          probe,
+          clientCaps,
+          capabilities: caps,
+          quality: typeof input.quality === 'string' ? input.quality : 'auto',
+          audioIndex:
+            input.audioIndex !== undefined && input.audioIndex !== null
+              ? Number(input.audioIndex)
+              : null,
+        });
+
+        let sessionId = null;
+        let streamUrl = baseStreamPath;
+        let effectiveStartOffset = 0;
+
+        if (plan.protocol === 'hls') {
+          const session = await hls.createSession({
+            itemId: item.id,
+            file,
+            plan,
+            startSec,
+          });
+          sessionId = session.id;
+          streamUrl = `/api/playback/sessions/${session.id}/index.m3u8`;
+          effectiveStartOffset = session.startSec;
+        }
+
+        const proto =
+          String(req.headers['x-forwarded-proto'] || '')
+            .split(',')[0]
+            .trim() || 'http';
+        const hostHeader = req.headers.host || '127.0.0.1';
+        const token = signPlaybackToken(item.id, repo.getPlaybackSecret());
+        const signedPath = `${baseStreamPath}?pt=${encodeURIComponent(token)}`;
+        const externalUrl = `${proto}://${hostHeader}${signedPath}`;
+        const externalPlayers = buildExternalPlayerUrls(externalUrl);
+
+        const durationSec = probe?.durationSec || fallbackDurationSec || 0;
+        const resolution = inferResolutionLabel(
+          probe?.video?.height || fallbackVideo.height,
+          fallbackResolution,
+        );
+
+        return {
+          itemId: item.id,
+          sessionId,
+          mode: plan.mode,
+          protocol: plan.protocol,
+          streamUrl,
+          downloadUrl: `${baseStreamPath}?download=1`,
+          externalUrl,
+          externalPlayers,
+          startOffset: effectiveStartOffset,
+          durationSec,
+          bitrate: probe?.bitrate || fallbackBitrate || 0,
+          resolution,
+          nasCpuHint: plan.nasCpuHint,
+          quality: plan.quality,
+          reasons: plan.reasons,
+          video: probe?.video || fallbackVideo,
+          audioTracks: probe?.audioTracks || [],
+          selectedAudioIndex: plan.audioTrackIndex,
+          subtitles,
+          bitmapSubtitles,
+          qualityOptions: QUALITY_PRESETS.filter(
+            (p) => p.id === 'auto' || caps.videoTranscode,
+          ).map((p) => ({ id: p.id, label: p.label })),
+          progress,
+        };
+      }
+
       const cinemaStreamRoute =
         /^\/api\/cinema\/items\/([a-f0-9]+)\/stream$/.exec(route);
       if (cinemaStreamRoute && (method === 'GET' || method === 'HEAD')) {
@@ -636,15 +733,6 @@ export async function createApp(options = {}) {
         );
         const file = await safePath(rootPath, item.relPath);
         const stat = await fs.stat(file);
-
-        // Close previous session explicitly if caller is seeking or changing tracks/quality.
-        if (
-          typeof input.previousSessionId === 'string' &&
-          input.previousSessionId
-        ) {
-          await hls.destroy(input.previousSessionId);
-        }
-
         const caps = await playbackCapabilities();
 
         // Lazy cached ffprobe: probe once per (item, mtime) and persist into SQLite.
@@ -663,48 +751,6 @@ export async function createApp(options = {}) {
           }
         }
 
-        const startSec = Math.max(0, Number(input.startSec) || 0);
-        const clientCaps =
-          input.client && typeof input.client === 'object' ? input.client : {};
-        const plan = decidePlaybackPlan({
-          item,
-          probe,
-          clientCaps,
-          capabilities: caps,
-          quality: typeof input.quality === 'string' ? input.quality : 'auto',
-          audioIndex:
-            input.audioIndex !== undefined && input.audioIndex !== null
-              ? Number(input.audioIndex)
-              : null,
-        });
-
-        let sessionId = null;
-        let streamUrl = `/api/cinema/items/${item.id}/stream`;
-        let effectiveStartOffset = 0;
-
-        if (plan.protocol === 'hls') {
-          const session = await hls.createSession({
-            itemId: item.id,
-            file,
-            plan,
-            startSec,
-          });
-          sessionId = session.id;
-          streamUrl = `/api/playback/sessions/${session.id}/index.m3u8`;
-          effectiveStartOffset = session.startSec;
-        }
-
-        const proto =
-          String(req.headers['x-forwarded-proto'] || '')
-            .split(',')[0]
-            .trim() || 'http';
-        const hostHeader = req.headers.host || '127.0.0.1';
-        const token = signPlaybackToken(item.id, repo.getPlaybackSecret());
-        const signedPath = `/api/cinema/items/${item.id}/stream?pt=${encodeURIComponent(token)}`;
-        const externalUrl = `${proto}://${hostHeader}${signedPath}`;
-        const externalPlayers = buildExternalPlayerUrls(externalUrl);
-
-        // Combine sidecar subtitles + embedded text subtitles into unified track list.
         const subtitles = [
           ...item.subtitles
             .filter((s) => s.webReady)
@@ -751,29 +797,16 @@ export async function createApp(options = {}) {
             })),
         ];
 
-        const durationSec = probe?.durationSec || item.durationSec || 0;
-        const resolution = inferResolutionLabel(
-          probe?.video?.height || item.height,
-          item.resolution,
-        );
-
-        return json(res, 200, {
-          itemId: item.id,
-          sessionId,
-          mode: plan.mode,
-          protocol: plan.protocol,
-          streamUrl,
-          downloadUrl: `/api/cinema/items/${item.id}/stream?download=1`,
-          externalUrl,
-          externalPlayers,
-          startOffset: effectiveStartOffset,
-          durationSec,
-          bitrate: probe?.bitrate || item.bitrate || 0,
-          resolution,
-          nasCpuHint: plan.nasCpuHint,
-          quality: plan.quality,
-          reasons: plan.reasons,
-          video: probe?.video || {
+        const payload = await buildPlaybackSessionResponse({
+          item,
+          file,
+          input,
+          caps,
+          probe,
+          baseStreamPath: `/api/cinema/items/${item.id}/stream`,
+          subtitles,
+          bitmapSubtitles,
+          fallbackVideo: {
             codec: item.videoCodec || '',
             profile: item.videoProfile || '',
             tag: item.videoTag || '',
@@ -784,15 +817,83 @@ export async function createApp(options = {}) {
             isHdr: Boolean(item.hdrTag),
             isDolbyVision: item.hdrTag === 'DoVi',
           },
-          audioTracks: probe?.audioTracks || [],
-          selectedAudioIndex: plan.audioTrackIndex,
-          subtitles,
-          bitmapSubtitles,
-          qualityOptions: QUALITY_PRESETS.filter(
-            (p) => p.id === 'auto' || caps.videoTranscode,
-          ).map((p) => ({ id: p.id, label: p.label })),
+          fallbackBitrate: item.bitrate || 0,
+          fallbackDurationSec: item.durationSec || 0,
+          fallbackResolution: item.resolution,
           progress: item.progress || null,
         });
+        return json(res, 200, payload);
+      }
+
+      const videoStreamRoute = /^\/api\/video\/([a-f0-9]+)\/stream$/.exec(
+        route,
+      );
+      if (videoStreamRoute && (method === 'GET' || method === 'HEAD')) {
+        const item = repo.getVideo(videoStreamRoute[1]);
+        if (!item) return json(res, 404, { error: 'Video not found' });
+        const rootPath = repo.resolveSeriesRootPath(
+          item.series,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, item.path);
+        return sendFile(req, res, file, query.download === '1');
+      }
+
+      const videoPlayRoute = /^\/api\/video\/([a-f0-9]+)\/play$/.exec(route);
+      if (videoPlayRoute && method === 'POST') {
+        const item = repo.getVideo(videoPlayRoute[1]);
+        if (!item) return json(res, 404, { error: 'Video not found' });
+        const input = await body(req);
+        const rootPath = repo.resolveSeriesRootPath(
+          item.series,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, item.path);
+        const caps = await playbackCapabilities();
+
+        let probe = null;
+        if (caps.ffprobeAvailable) {
+          try {
+            probe = await probeMediaFile(file, getFfprobe());
+          } catch {
+            probe = null;
+          }
+        }
+
+        const ext = path
+          .extname(item.name || '')
+          .replace(/^\./, '')
+          .toLowerCase();
+        const payload = await buildPlaybackSessionResponse({
+          item: {
+            id: item.id,
+            filename: item.name,
+            container: ext,
+          },
+          file,
+          input,
+          caps,
+          probe,
+          baseStreamPath: `/api/video/${item.id}/stream`,
+          subtitles: [],
+          bitmapSubtitles: [],
+          fallbackVideo: {
+            codec: '',
+            profile: '',
+            tag: '',
+            width: 0,
+            height: 0,
+            bitDepth: 8,
+            fps: null,
+            isHdr: false,
+            isDolbyVision: false,
+          },
+          fallbackBitrate: 0,
+          fallbackDurationSec: 0,
+          fallbackResolution: null,
+          progress: null,
+        });
+        return json(res, 200, payload);
       }
 
       const hlsAssetRoute =

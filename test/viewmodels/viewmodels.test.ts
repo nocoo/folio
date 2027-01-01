@@ -45,15 +45,23 @@ import {
   buildKindOptions,
   buildPosterTheme,
   buildResolutionOptions,
+  buildShuffleOrder,
+  cinemaItemToStageSource,
   cinemaSortFields,
+  clampPanOffset,
+  clampStageValue,
   clampSubtitleOffset,
   clearVisibleValues,
+  computeContainBox,
   computeContiguousBufferAhead,
   computeFabDodgeOffset,
   computeMasonryAspect,
   computeMasonryPositions,
+  computeMinimapRect,
   computeProgressRatio,
+  computeRotationFit,
   computeScrollFade,
+  computeZoomAtPoint,
   createBrowserHistoryAdapter,
   createHistoryRouter,
   createImageLoadQueue,
@@ -77,12 +85,14 @@ import {
   formatClock,
   formatEpisodeCode,
   formatEpisodeDisplay,
+  formatMegapixels,
   formatMultiTriggerLabel,
   formatPlaybackModeBadge,
   formatRemainingClock,
   formatRoute,
   formatSetCountLabel,
   formatSortFieldLabel,
+  formatStageBytes,
   formatSubtitleSummary,
   formatTitleKindLabel,
   formatYearRangeLabel,
@@ -108,6 +118,7 @@ import {
   resolveSeekStrategy,
   selectSortField,
   splitBilingualLines,
+  studioVideoToStageSource,
   SUBTITLE_SIZES,
   toggleSortOrder,
   selectVisibleValues,
@@ -181,6 +192,7 @@ test('client builds query strings, calls typed SQLite routes and surfaces ApiErr
   await client.titles({ q: 'Dune' });
   await client.title('t1');
   await client.startPlayback('item1', { quality: 'auto', startSec: 12 });
+  await client.startVideoPlayback('vid1', { quality: 'auto', startSec: 0 });
   await client.closePlaybackSession('sess1');
   await client.saveWatchProgress('item1', {
     positionSec: 45,
@@ -1098,16 +1110,132 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
   lb.key(' ', 3);
   lb.film();
   lb.interval(5);
+  lb.interval(8);
+  expect(lb.state.interval).toBe(8);
   lb.swipe(200, 50, 3);
   lb.open(0, true);
   lb.syncIndex(2);
   expect(lb.state.index).toBe(2);
   expect(lb.state.playing).toBe(true);
   lb.open(0, true);
-  for (let i = 0; i < 50; i++) lb.tick(3);
+  for (let i = 0; i < 80; i++) lb.tick(3);
   expect(lb.state.index).toBe(1);
   lb.key('Escape', 3);
   expect(lb.state.index).toBeNull();
+
+  // Stage geometry, zoom-at-point, rotation fit, minimap, shuffle, and source adapters
+  expect(clampStageValue(15, 0, 10)).toBe(10);
+  expect(clampPanOffset({ x: 999, y: -999 }, 2, 1200, 900, 1440, 900)).toEqual({
+    x: 480,
+    y: -450,
+  });
+  expect(computeContainBox(0, 0, 1440, 900).dh).toBeCloseTo(900);
+  const rot0 = computeRotationFit(1200, 1600, 1440, 900, 0);
+  expect(rot0.scale).toBe(1);
+  const rot90 = computeRotationFit(1200, 1600, 1440, 900, 90);
+  expect(rot90.scale).toBeGreaterThan(1);
+  const zoomed = computeZoomAtPoint({
+    zoom: 1,
+    nextZoom: 2,
+    pan: { x: 0, y: 0 },
+    cx: 800,
+    cy: 500,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    boxWidth: 1200,
+    boxHeight: 900,
+  });
+  expect(zoomed.zoom).toBe(2);
+  expect(
+    computeZoomAtPoint({
+      zoom: 2,
+      nextZoom: 1,
+      pan: zoomed.pan,
+      cx: 720,
+      cy: 450,
+      viewportWidth: 1440,
+      viewportHeight: 900,
+      boxWidth: 1200,
+      boxHeight: 900,
+    }),
+  ).toEqual({ zoom: 1, pan: { x: 0, y: 0 } });
+  const mm = computeMinimapRect({
+    pan: zoomed.pan,
+    zoom: zoomed.zoom,
+    boxWidth: 1200,
+    boxHeight: 900,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  });
+  expect(mm.widthPct).toBeLessThanOrEqual(100);
+  expect(buildShuffleOrder(0, 0)).toEqual([]);
+  const shuffled = buildShuffleOrder(4, 2, () => 0.1);
+  expect(shuffled[0]).toBe(2);
+  expect(shuffled.length).toBe(4);
+  expect(formatMegapixels(1920, 1280)).toBe('2.5 MP');
+  expect(formatMegapixels(0, 100)).toBeNull();
+  expect(formatStageBytes(2_500_000)).toBe('2.50 MB');
+  expect(formatStageBytes(45_000)).toBe('45 KB');
+  expect(formatStageBytes(512)).toBe('512 B');
+  expect(formatStageBytes(null)).toBeNull();
+
+  const cinemaStage = cinemaItemToStageSource({
+    id: 'c1',
+    series: 'movies',
+    seriesName: 'Movies',
+    titleId: 't1',
+    titleName: 'Sample Film',
+    seasonId: null,
+    seasonNumber: 1,
+    episodeNumber: 3,
+    partIndex: 0,
+    filename: 'sample.mp4',
+    title: 'Episode 3',
+    airDate: null,
+    relPath: 'sample.mp4',
+    container: 'mp4',
+    resolution: '1080p',
+    hdrTag: null,
+    videoCodec: 'h264',
+    audioCodec: 'aac',
+    width: 1920,
+    height: 1080,
+    durationSec: 120,
+    webPlayable: true,
+    subtitleCount: 0,
+    subtitles: [],
+    progress: null,
+    sizeBytes: 1000,
+    mtimeMs: 1,
+    liked: true,
+    marked: false,
+  });
+  expect(cinemaStage).toMatchObject({
+    kind: 'cinema',
+    curationKind: 'media_item',
+    code: 'S01E03',
+    supportsProgress: true,
+  });
+  const studioStage = studioVideoToStageSource({
+    id: 'v1',
+    series: 'studio',
+    seriesName: 'Studio',
+    model: 'm1',
+    modelName: 'Clara Lin',
+    group: 'Studio-Film',
+    name: 'HD1300 Clara Lin.mp4',
+    title: 'HD1300 Clara Lin',
+    number: 1300,
+    liked: false,
+    marked: true,
+  });
+  expect(studioStage).toMatchObject({
+    kind: 'video',
+    curationKind: 'video',
+    code: 'No.1300',
+    container: 'mp4',
+    supportsProgress: false,
+  });
 
   expect(computeMasonryAspect(600, 800)).toBeCloseTo(0.75);
   expect(computeMasonryAspect(null, null)).toBe(0.75);

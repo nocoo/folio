@@ -187,6 +187,21 @@ export function createClient(
         `/api/cinema/items/${encodeURIComponent(itemId)}/play`,
         options,
       ),
+    startVideoPlayback: (
+      videoId: string,
+      options: {
+        client?: ClientMediaCapabilities;
+        quality?: string;
+        audioIndex?: number | null;
+        startSec?: number;
+        previousSessionId?: string | null;
+      } = {},
+    ) =>
+      send<PlaybackSessionResponse>(
+        'POST',
+        `/api/video/${encodeURIComponent(videoId)}/play`,
+        options,
+      ),
     closePlaybackSession: (sessionId: string) =>
       send<{ closed: string }>(
         'DELETE',

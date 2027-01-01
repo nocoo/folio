@@ -83,7 +83,7 @@ export function CurationView({
   onOpenModel: (m: Model) => void;
   onOpenTitle?: (t: CinemaTitle) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
-  onOpenVideo: (v: Video) => void;
+  onOpenVideo: (v: Video, list?: Video[]) => void;
   onOpenImage: (img: ImageItem, list: ImageItem[]) => void;
   onError: (e: unknown) => void;
   onScrollTop: () => void;
@@ -421,7 +421,7 @@ export function CurationView({
                     liked={v.liked}
                     marked={v.marked}
                     chips={[v.name.split('.').pop()?.toUpperCase() || '']}
-                    open={() => onOpenVideo(v)}
+                    open={() => onOpenVideo(v, videoItems)}
                   />
                 ))}
               </div>

@@ -2,7 +2,77 @@ import type {
   CinemaItem,
   ClientMediaCapabilities,
   PlaybackMode,
+  Video,
 } from '../api/types';
+import { formatEpisodeCode } from './cinemaViewModel';
+
+export type StageVideoSource = {
+  kind: 'cinema' | 'video';
+  id: string;
+  curationKind: 'media_item' | 'video';
+  title: string;
+  collectionTitle: string;
+  subtitle: string;
+  filename: string;
+  container: string;
+  code: string | null;
+  durationSec: number;
+  liked: boolean;
+  marked: boolean;
+  supportsProgress: boolean;
+  progress: CinemaItem['progress'];
+  fallbackDownloadUrl: string;
+};
+
+export function cinemaItemToStageSource(item: CinemaItem): StageVideoSource {
+  const code =
+    item.seasonNumber !== null || item.episodeNumber !== null
+      ? formatEpisodeCode(item.seasonNumber, item.episodeNumber, item.partIndex)
+      : null;
+  return {
+    kind: 'cinema',
+    id: item.id,
+    curationKind: 'media_item',
+    title: item.title,
+    collectionTitle: item.titleName || item.title,
+    subtitle: item.seriesName,
+    filename: item.filename,
+    container: item.container,
+    code,
+    durationSec: item.durationSec || 0,
+    liked: item.liked,
+    marked: item.marked,
+    supportsProgress: true,
+    progress: item.progress ?? null,
+    fallbackDownloadUrl: `/api/cinema/items/${encodeURIComponent(item.id)}/stream?download=1`,
+  };
+}
+
+export function studioVideoToStageSource(video: Video): StageVideoSource {
+  const dot = video.name.lastIndexOf('.');
+  const container = dot > 0 ? video.name.slice(dot + 1).toLowerCase() : 'mp4';
+  const code =
+    video.number !== null
+      ? `No.${String(video.number).padStart(3, '0')}`
+      : video.group || null;
+  return {
+    kind: 'video',
+    id: video.id,
+    curationKind: 'video',
+    title: video.title,
+    collectionTitle: video.modelName || video.seriesName || 'Films',
+    subtitle: [video.modelName, video.seriesName].filter(Boolean).join(' · '),
+    filename: video.name,
+    container,
+    code,
+    durationSec: 0,
+    liked: Boolean(video.liked),
+    marked: Boolean(video.marked),
+    supportsProgress: false,
+    progress: null,
+    fallbackDownloadUrl: `/api/video/${encodeURIComponent(video.id)}/stream?download=1`,
+  };
+}
 
 export const PLAYER_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 export const SUBTITLE_SIZES = ['sm', 'md', 'lg'] as const;

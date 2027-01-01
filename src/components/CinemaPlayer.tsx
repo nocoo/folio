@@ -1,27 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Button as GlisseButton,
-  Glass,
-  Menu as GlisseMenu,
-  type MenuEntry,
-  Sheet as GlisseSheet,
-  Slider as GlisseSlider,
-  Spinner as GlisseSpinner,
-  Toolbar as GlisseToolbar,
-} from 'glisse';
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Activity,
   AudioLines,
   Bookmark,
-  Check,
   ChevronLeft,
   Copy,
   Download,
   ExternalLink,
+  Film,
+  Gauge,
   Heart,
+  Keyboard,
   ListVideo,
-  Maximize,
-  Minimize,
+  Maximize2,
+  Minimize2,
   Pause,
   PictureInPicture2,
   Play,
@@ -31,24 +30,29 @@ import {
   SkipForward,
   SlidersHorizontal,
   Subtitles,
+  TriangleAlert,
   Volume1,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from '@nocoo/basalt/icons';
-import { toast } from '@nocoo/basalt';
 import type { Client } from '../api/client';
 import type {
   CinemaItem,
   PlaybackSessionResponse,
+  Video,
   WatchProgress,
 } from '../api/types';
 import {
   type BufferGatePhase,
   PLAYER_SPEEDS,
+  type StageVideoSource,
   type SubtitleSize,
   type WebVttCue,
   buildHlsConfig,
+  cinemaItemToStageSource,
+  clampStageValue,
   clampSubtitleOffset,
   computeContiguousBufferAhead,
   computeProgressRatio,
@@ -58,15 +62,34 @@ import {
   findActiveCues,
   formatBitrate,
   formatClock,
-  formatEpisodeCode,
   formatPlaybackModeBadge,
   formatRemainingClock,
   parseWebVtt,
   resolveHlsEngineOrder,
   resolveSeekStrategy,
   splitBilingualLines,
+  studioVideoToStageSource,
 } from '../viewmodels';
 import { useCurationItem } from './curation-context';
+import {
+  BurstParticles,
+  StageHelpOverlay,
+  StageMenuItem,
+  type StageNoticeItem,
+  StageNotices,
+  StagePopoverMenu,
+  StageSegmented,
+  StageSwitchRow,
+  useDialogFocusTrap,
+  useReducedMotion,
+  useStageDockHeight,
+  useStageGlassLight,
+  useStageTooltips,
+} from './stage-ui';
+
+export type PlaybackSource =
+  | { kind: 'cinema'; item: CinemaItem; playlist?: CinemaItem[] }
+  | { kind: 'video'; video: Video; playlist?: Video[] };
 
 type HlsInstance = {
   loadSource(url: string): void;
@@ -78,30 +101,83 @@ type HlsInstance = {
   destroy(): void;
 };
 
+type FeedbackState = {
+  key: number;
+  icon: ReactNode;
+  text: string;
+  meter?: number;
+};
+
+type SeekHintState = {
+  key: number;
+  side: 'l' | 'r';
+  delta: number;
+};
+
+const PLAYER_SHORTCUTS: readonly [string, string][] = [
+  ['Space K', 'Play / pause'],
+  ['← →', 'Seek 10s'],
+  ['J L', 'Seek 15s'],
+  ['0–9', 'Jump to 0–90%'],
+  ['↑ ↓', 'Volume'],
+  ['M', 'Mute'],
+  ['< >', 'Speed'],
+  ['C', 'Subtitles on / off'],
+  ['[ ]', 'Subtitle timing ∓0.25s'],
+  ['I', 'Stream stats'],
+  ['N P', 'Next / previous'],
+  ['F', 'Fullscreen'],
+  ['?', 'Shortcuts'],
+  ['Esc', 'Close'],
+];
+
 export function CinemaPlayer({
   client,
-  item,
-  playlist = [],
-  onSelectItem,
+  source,
+  onSelectCinemaItem,
+  onSelectVideo,
   onProgressChange,
   onClose,
 }: {
   client: Client;
-  item: CinemaItem;
-  playlist?: CinemaItem[];
-  onSelectItem?: (next: CinemaItem) => void;
+  source: PlaybackSource;
+  onSelectCinemaItem?: (next: CinemaItem) => void;
+  onSelectVideo?: (next: Video) => void;
   onProgressChange?: (itemId: string, progress: WatchProgress) => void;
   onClose: () => void;
 }) {
+  const currentEntry: StageVideoSource = useMemo(
+    () =>
+      source.kind === 'cinema'
+        ? cinemaItemToStageSource(source.item)
+        : studioVideoToStageSource(source.video),
+    [source],
+  );
+
+  const playlistEntries: StageVideoSource[] = useMemo(() => {
+    if (source.kind === 'cinema') {
+      const list = source.playlist?.length ? source.playlist : [source.item];
+      return list.map(cinemaItemToStageSource);
+    }
+    const list = source.playlist?.length ? source.playlist : [source.video];
+    return list.map(studioVideoToStageSource);
+  }, [source]);
+
   const { liked, marked, toggleLike, toggleMark } = useCurationItem(
-    'media_item',
-    item.id,
-    item.liked,
-    item.marked,
+    currentEntry.curationKind,
+    currentEntry.id,
+    currentEntry.liked,
+    currentEntry.marked,
   );
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const dockWrapRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const ambientCanvasRef = useRef<HTMLCanvasElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const volRailRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+
   const hlsRef = useRef<HlsInstance | null>(null);
   const sessionRef = useRef<PlaybackSessionResponse | null>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -121,6 +197,12 @@ export function CinemaPlayer({
     lastMediaRecoveryMs: 0,
   });
 
+  const reduced = useReducedMotion();
+  useDialogFocusTrap(stageRef);
+  useStageDockHeight(stageRef, dockWrapRef);
+  useStageGlassLight(stageRef);
+  const { tooltipNode, hideTooltip } = useStageTooltips(stageRef);
+
   const clientCaps = useMemo(() => detectClientMediaCapabilities(), []);
 
   const [session, setSession] = useState<PlaybackSessionResponse | null>(null);
@@ -135,7 +217,7 @@ export function CinemaPlayer({
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(item.durationSec || 0);
+  const [duration, setDuration] = useState(currentEntry.durationSec || 0);
   const [scrubValue, setScrubValue] = useState<number | null>(null);
   const [showRemaining, setShowRemaining] = useState(false);
 
@@ -154,39 +236,125 @@ export function CinemaPlayer({
   const [fullscreen, setFullscreen] = useState(false);
   const [showStats, setShowStats] = useState(false);
   const [episodesOpen, setEpisodesOpen] = useState(false);
-  const [resumeBannerSec, setResumeBannerSec] = useState<number | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [ambientOn, setAmbientOn] = useState(true);
+  const [ambientReady, setAmbientReady] = useState(false);
+  const [autoNext, setAutoNext] = useState(true);
   const [upNextDismissed, setUpNextDismissed] = useState(false);
 
+  const [openMenu, setOpenMenu] = useState<{
+    kind: 'external' | 'audio' | 'subs' | 'settings';
+    anchor: HTMLElement;
+  } | null>(null);
+
+  const [feedback, setFeedback] = useState<FeedbackState | null>(null);
+  const feedbackSeqRef = useRef(0);
+  const [seekHint, setSeekHint] = useState<SeekHintState | null>(null);
+  const seekHintSeqRef = useRef(0);
+  const [likeBurstKey, setLikeBurstKey] = useState(0);
+  const [markBurstKey, setMarkBurstKey] = useState(0);
+
+  const [notices, setNotices] = useState<StageNoticeItem[]>([]);
+  const noticeSeqRef = useRef(0);
+
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [hoverFrac, setHoverFrac] = useState(0);
+  const [hoverLeft, setHoverLeft] = useState(0);
+  const [scrubbingRail, setScrubbingRail] = useState(false);
+
   const currentIndex = useMemo(
-    () => playlist.findIndex((p) => p.id === item.id),
-    [playlist, item.id],
+    () => playlistEntries.findIndex((p) => p.id === currentEntry.id),
+    [playlistEntries, currentEntry.id],
   );
-  const prevItem = currentIndex > 0 ? playlist[currentIndex - 1] : null;
-  const nextItem =
-    currentIndex >= 0 && currentIndex < playlist.length - 1
-      ? playlist[currentIndex + 1]
+  const prevEntry = currentIndex > 0 ? playlistEntries[currentIndex - 1] : null;
+  const nextEntry =
+    currentIndex >= 0 && currentIndex < playlistEntries.length - 1
+      ? playlistEntries[currentIndex + 1]
       : null;
 
-  const flashFeedback = useCallback((label: string) => {
-    setFeedback(label);
-    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-    feedbackTimerRef.current = setTimeout(() => setFeedback(null), 950);
-  }, []);
+  const selectEntry = useCallback(
+    (entry: StageVideoSource) => {
+      if (source.kind === 'cinema' && onSelectCinemaItem) {
+        const match = source.playlist?.find((p) => p.id === entry.id);
+        if (match) onSelectCinemaItem(match);
+      } else if (source.kind === 'video' && onSelectVideo) {
+        const match = source.playlist?.find((p) => p.id === entry.id);
+        if (match) onSelectVideo(match);
+      }
+    },
+    [source, onSelectCinemaItem, onSelectVideo],
+  );
+
+  const canSwitchPlaylist =
+    playlistEntries.length > 1 &&
+    ((source.kind === 'cinema' && Boolean(onSelectCinemaItem)) ||
+      (source.kind === 'video' && Boolean(onSelectVideo)));
+
+  const pushNotice = useCallback(
+    ({
+      id,
+      text,
+      icon,
+      duration: durMs = 2600,
+      action,
+    }: {
+      id?: string;
+      text: string;
+      icon: ReactNode;
+      duration?: number;
+      action?: StageNoticeItem['action'];
+    }) => {
+      const key = ++noticeSeqRef.current;
+      setNotices((prev) => {
+        const filtered = id ? prev.filter((n) => n.id !== id) : prev;
+        return [
+          { key, id, text, icon, duration: durMs, action },
+          ...filtered,
+        ].slice(0, 3);
+      });
+      setTimeout(() => {
+        setNotices((prev) => prev.filter((n) => n.key !== key));
+      }, durMs);
+    },
+    [],
+  );
+
+  const flashFeedback = useCallback(
+    (icon: ReactNode, text: string, meter?: number) => {
+      const key = ++feedbackSeqRef.current;
+      setFeedback({ key, icon, text, meter });
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = setTimeout(() => setFeedback(null), 950);
+    },
+    [],
+  );
 
   const wakeControls = useCallback(() => {
     setControlsVisible(true);
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     hideTimerRef.current = setTimeout(() => {
       const v = videoRef.current;
-      if (v && !v.paused && !episodesOpen) {
+      const stage = stageRef.current;
+      if (
+        v &&
+        !v.paused &&
+        !episodesOpen &&
+        !showStats &&
+        !helpOpen &&
+        !openMenu &&
+        !errorMsg &&
+        !stage?.querySelector(
+          '.fs-chrome:hover, .fs-sheet:hover, .fs-menu:hover',
+        )
+      ) {
         setControlsVisible(false);
       }
     }, 2800);
-  }, [episodesOpen]);
+  }, [episodesOpen, showStats, helpOpen, openMenu, errorMsg]);
 
   const persistProgress = useCallback(
     (posSec: number, durSec: number, useBeacon = false) => {
+      if (!currentEntry.supportsProgress) return;
       const rounded = Math.max(0, Math.floor(posSec));
       if (rounded < 2 && lastSavedPosRef.current < 0) return;
       if (Math.abs(rounded - lastSavedPosRef.current) < 2 && !useBeacon) return;
@@ -201,17 +369,17 @@ export function CinemaPlayer({
         navigator.sendBeacon
       ) {
         navigator.sendBeacon(
-          `/api/cinema/items/${encodeURIComponent(item.id)}/progress`,
+          `/api/cinema/items/${encodeURIComponent(currentEntry.id)}/progress`,
           new Blob([JSON.stringify(payload)], { type: 'application/json' }),
         );
         return;
       }
       void client
-        .saveWatchProgress(item.id, payload)
-        .then((res) => onProgressChange?.(item.id, res.progress))
+        .saveWatchProgress(currentEntry.id, payload)
+        .then((res) => onProgressChange?.(currentEntry.id, res.progress))
         .catch(() => {});
     },
-    [client, item.id, onProgressChange],
+    [client, currentEntry.id, currentEntry.supportsProgress, onProgressChange],
   );
 
   const clearGateWatchdog = useCallback(() => {
@@ -249,7 +417,6 @@ export function CinemaPlayer({
       });
       setBufferPct(gate.pct);
 
-      // Release once target runway is buffered (or browser reports HAVE_ENOUGH_DATA).
       if (gate.ready || video.readyState >= 4) {
         gatePhaseRef.current = null;
         clearGateWatchdog();
@@ -270,7 +437,6 @@ export function CinemaPlayer({
       setBuffering(true);
       setBufferPct(0);
       clearGateWatchdog();
-      // Safety release if video reaches HAVE_FUTURE_DATA (readyState >= 3) on slow networks.
       gateWatchdogRef.current = setTimeout(() => {
         gateWatchdogRef.current = null;
         if (gatePhaseRef.current === phase) {
@@ -328,6 +494,22 @@ export function CinemaPlayer({
     [client],
   );
 
+  const startPlaybackApi = useCallback(
+    (options: {
+      client?: ReturnType<typeof detectClientMediaCapabilities>;
+      quality?: string;
+      audioIndex?: number | null;
+      startSec?: number;
+      previousSessionId?: string | null;
+    }) =>
+      currentEntry.kind === 'cinema'
+        ? client.startPlayback(currentEntry.id, options)
+        : client.startVideoPlayback(currentEntry.id, options),
+    [client, currentEntry.id, currentEntry.kind],
+  );
+
+  const seekToRef = useRef<(sec: number) => void>(() => {});
+
   const launchSession = useCallback(
     async ({
       nextQuality,
@@ -346,7 +528,7 @@ export function CinemaPlayer({
       const prevSid = sessionRef.current?.sessionId || null;
 
       try {
-        const res = await client.startPlayback(item.id, {
+        const res = await startPlaybackApi({
           client: clientCaps,
           quality: nextQuality,
           audioIndex: nextAudioIndex,
@@ -358,7 +540,6 @@ export function CinemaPlayer({
           return;
         }
 
-        // If auto-resuming on Direct Play, seek locally once metadata loads.
         let targetResume = 0;
         if (
           autoResume &&
@@ -370,13 +551,12 @@ export function CinemaPlayer({
           targetResume = res.progress.positionSec;
         }
 
-        // If HLS needs to start at resume offset, restart session once cleanly at resume point.
         if (
           targetResume > 0 &&
           res.protocol === 'hls' &&
           Math.abs(res.startOffset - targetResume) > 5
         ) {
-          const resumed = await client.startPlayback(item.id, {
+          const resumed = await startPlaybackApi({
             client: clientCaps,
             quality: nextQuality,
             audioIndex: nextAudioIndex,
@@ -391,11 +571,19 @@ export function CinemaPlayer({
           }
           sessionRef.current = resumed;
           setSession(resumed);
-          setDuration(resumed.durationSec || item.durationSec || 0);
+          setDuration(resumed.durationSec || currentEntry.durationSec || 0);
           setCurrentTime(resumed.startOffset);
           setAudioIndex(resumed.selectedAudioIndex);
-          setResumeBannerSec(targetResume);
-          setTimeout(() => setResumeBannerSec(null), 6000);
+          pushNotice({
+            id: 'resume',
+            icon: <RotateCcw size={16} strokeWidth={1.8} aria-hidden="true" />,
+            text: `Resumed at ${formatClock(targetResume)}`,
+            duration: 6000,
+            action: {
+              label: 'Start over',
+              onClick: () => seekToRef.current(0),
+            },
+          });
           if (resumed.subtitles.length > 0 && activeSubId === null) {
             setActiveSubId(resumed.subtitles[0].id);
           }
@@ -405,13 +593,21 @@ export function CinemaPlayer({
 
         sessionRef.current = res;
         setSession(res);
-        setDuration(res.durationSec || item.durationSec || 0);
+        setDuration(res.durationSec || currentEntry.durationSec || 0);
         setAudioIndex(res.selectedAudioIndex);
         if (targetResume > 0 && res.protocol === 'progressive') {
           pendingResumeRef.current = targetResume;
           setCurrentTime(targetResume);
-          setResumeBannerSec(targetResume);
-          setTimeout(() => setResumeBannerSec(null), 6000);
+          pushNotice({
+            id: 'resume',
+            icon: <RotateCcw size={16} strokeWidth={1.8} aria-hidden="true" />,
+            text: `Resumed at ${formatClock(targetResume)}`,
+            duration: 6000,
+            action: {
+              label: 'Start over',
+              onClick: () => seekToRef.current(0),
+            },
+          });
         } else {
           pendingResumeRef.current = null;
           setCurrentTime(res.startOffset);
@@ -426,16 +622,16 @@ export function CinemaPlayer({
       }
     },
     [
-      client,
+      startPlaybackApi,
       clientCaps,
-      item.id,
-      item.durationSec,
+      currentEntry.durationSec,
       activeSubId,
       closeActiveServerSession,
+      pushNotice,
     ],
   );
 
-  // Reset per-item state and start session on item change
+  // Reset per-item state and start playback session on item change
   useEffect(() => {
     lastSavedPosRef.current = -1;
     setActiveSubId(null);
@@ -444,11 +640,11 @@ export function CinemaPlayer({
     setQuality('auto');
     setAudioIndex(null);
     setUpNextDismissed(false);
-    setResumeBannerSec(null);
     setBufferAhead(0);
     setBufferPct(0);
     setStallCount(0);
     setRecoveryCount(0);
+    setAmbientReady(false);
     userPausedRef.current = false;
     void launchSession({
       nextQuality: 'auto',
@@ -467,7 +663,7 @@ export function CinemaPlayer({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id]);
+  }, [currentEntry.id, currentEntry.kind]);
 
   // Beacon cleanup on page unload so NAS never keeps orphaned FFmpeg processes
   useEffect(() => {
@@ -535,8 +731,6 @@ export function CinemaPlayer({
         return;
       }
 
-      // On iOS 17.1+ Safari ManagedMediaSource (no standard MediaSource), disableRemotePlayback
-      // is required by WebKit before attaching a ManagedMediaSource buffer.
       const usingMms =
         typeof MediaSource === 'undefined' &&
         typeof self !== 'undefined' &&
@@ -569,7 +763,6 @@ export function CinemaPlayer({
 
       hls.on(HlsCtor.Events.FRAG_BUFFERED, () => {
         if (cancelled) return;
-        // Reset network retry counter on any healthy buffered segment.
         recoveryStateRef.current.networkRetries = 0;
         syncBufferMetrics(video);
       });
@@ -635,7 +828,33 @@ export function CinemaPlayer({
     syncBufferMetrics,
   ]);
 
-  // Load selected WebVTT subtitle cues (zero re-fetch when offset changes!)
+  // Ambient light sampling from live video frame
+  useEffect(() => {
+    if (!ambientOn) return;
+    let raf = 0;
+    let lastSample = 0;
+    const paint = (ts: number) => {
+      const v = videoRef.current;
+      const canvas = ambientCanvasRef.current;
+      if (v && canvas && v.readyState >= 2 && ts - lastSample > 160) {
+        lastSample = ts;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          try {
+            ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+            setAmbientReady((prev) => (prev ? prev : true));
+          } catch {
+            // Canvas tainting is ignored safely
+          }
+        }
+      }
+      raf = requestAnimationFrame(paint);
+    };
+    raf = requestAnimationFrame(paint);
+    return () => cancelAnimationFrame(raf);
+  }, [ambientOn, session]);
+
+  // Load selected WebVTT subtitle cues
   useEffect(() => {
     if (!activeSubId || !session) {
       setSubCues([]);
@@ -671,7 +890,7 @@ export function CinemaPlayer({
 
   // Periodic progress persistence every 10s while playing
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || !currentEntry.supportsProgress) return;
     const timer = setInterval(() => {
       const v = videoRef.current;
       const s = sessionRef.current;
@@ -681,44 +900,66 @@ export function CinemaPlayer({
       persistProgress(pos, dur);
     }, 10_000);
     return () => clearInterval(timer);
-  }, [playing, duration, persistProgress]);
+  }, [playing, duration, currentEntry.supportsProgress, persistProgress]);
 
-  // Track fullscreen changes
   useEffect(() => {
     const onFs = () => setFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
+  // Auto-scroll playlist tray to active item
+  useEffect(() => {
+    if (!episodesOpen) return;
+    stripRef.current?.querySelector('.fs-ep.current')?.scrollIntoView({
+      block: 'nearest',
+      inline: 'center',
+      behavior: reduced ? 'instant' : 'smooth',
+    });
+  }, [episodesOpen, currentEntry.id, reduced]);
+
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
-    if (!v) return;
+    if (!v || errorMsg || session?.protocol === 'external') return;
     if (v.paused) {
       userPausedRef.current = false;
       gatePhaseRef.current = null;
       clearGateWatchdog();
       setBuffering(false);
       void v.play().catch(() => {});
-      flashFeedback('Play');
+      flashFeedback(
+        <Play size={18} strokeWidth={1.8} aria-hidden="true" />,
+        'Play',
+      );
     } else {
       userPausedRef.current = true;
       gatePhaseRef.current = null;
       clearGateWatchdog();
       setBuffering(false);
       v.pause();
-      flashFeedback('Paused');
+      flashFeedback(
+        <Pause size={18} strokeWidth={1.8} aria-hidden="true" />,
+        'Paused',
+      );
     }
     wakeControls();
-  }, [clearGateWatchdog, flashFeedback, wakeControls]);
+  }, [
+    clearGateWatchdog,
+    errorMsg,
+    session?.protocol,
+    flashFeedback,
+    wakeControls,
+  ]);
 
   const seekTo = useCallback(
     (targetSec: number) => {
       const v = videoRef.current;
       const s = sessionRef.current;
       if (!s) return;
-      const clamped = Math.max(
+      const clamped = clampStageValue(
+        targetSec,
         0,
-        Math.min(duration || s.durationSec || targetSec, targetSec),
+        duration || s.durationSec || targetSec,
       );
       const ranges: [number, number][] = [];
       if (v) {
@@ -748,39 +989,60 @@ export function CinemaPlayer({
     },
     [duration, quality, audioIndex, launchSession, wakeControls],
   );
+  seekToRef.current = seekTo;
 
   const stepSeek = useCallback(
     (delta: number) => {
       seekTo(currentTime + delta);
-      flashFeedback(delta > 0 ? `+${delta}s` : `${delta}s`);
+      const key = ++seekHintSeqRef.current;
+      setSeekHint({ key, side: delta < 0 ? 'l' : 'r', delta });
+      setTimeout(() => {
+        setSeekHint((cur) => (cur?.key === key ? null : cur));
+      }, 720);
+      flashFeedback(
+        delta < 0 ? (
+          <RotateCcw size={18} strokeWidth={1.8} aria-hidden="true" />
+        ) : (
+          <RotateCw size={18} strokeWidth={1.8} aria-hidden="true" />
+        ),
+        delta > 0 ? `+${delta}s` : `${delta}s`,
+      );
     },
     [currentTime, seekTo, flashFeedback],
   );
 
-  const toggleFullscreen = useCallback(() => {
+  const toggleFullscreen = useCallback(async () => {
     const el = stageRef.current;
     if (!el) return;
     if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {});
+      await document.exitFullscreen().catch(() => {});
     } else if (el.requestFullscreen) {
-      void el.requestFullscreen().catch(() => {});
+      await el.requestFullscreen().catch(() => {});
     }
     wakeControls();
   }, [wakeControls]);
 
-  const togglePiP = useCallback(() => {
+  const togglePiP = useCallback(async () => {
     const v = videoRef.current as
-      | (HTMLVideoElement & {
-          requestPictureInPicture?: () => Promise<void>;
-        })
+      | (HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> })
       | null;
     if (!v) return;
-    if (document.pictureInPictureElement) {
-      void document.exitPictureInPicture().catch(() => {});
-    } else if (v.requestPictureInPicture) {
-      void v.requestPictureInPicture().catch(() => {});
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (v.requestPictureInPicture) {
+        await v.requestPictureInPicture();
+      }
+    } catch {
+      pushNotice({
+        id: 'pip',
+        icon: (
+          <PictureInPicture2 size={16} strokeWidth={1.8} aria-hidden="true" />
+        ),
+        text: 'Picture in Picture is unavailable here',
+      });
     }
-  }, []);
+  }, [pushNotice]);
 
   const handleClose = useCallback(() => {
     const v = videoRef.current;
@@ -798,9 +1060,76 @@ export function CinemaPlayer({
     onClose();
   }, [duration, persistProgress, destroyHlsClient, onClose]);
 
-  // Comprehensive cinema keyboard shortcuts
+  const applyVolume = useCallback(
+    (nextVol: number, announce = true) => {
+      const clamped = clampStageValue(Math.round(nextVol * 100) / 100, 0, 1);
+      setVolume(clamped);
+      setMuted(clamped === 0);
+      if (announce) {
+        const ico =
+          clamped === 0 ? (
+            <VolumeX size={18} strokeWidth={1.8} aria-hidden="true" />
+          ) : clamped < 0.5 ? (
+            <Volume1 size={18} strokeWidth={1.8} aria-hidden="true" />
+          ) : (
+            <Volume2 size={18} strokeWidth={1.8} aria-hidden="true" />
+          );
+        flashFeedback(ico, `${Math.round(clamped * 100)}%`, clamped * 100);
+      }
+    },
+    [flashFeedback],
+  );
+
+  const toggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      if (!next && volume === 0) setVolume(0.5);
+      flashFeedback(
+        next ? (
+          <VolumeX size={18} strokeWidth={1.8} aria-hidden="true" />
+        ) : (
+          <Volume2 size={18} strokeWidth={1.8} aria-hidden="true" />
+        ),
+        next ? 'Muted' : 'Unmuted',
+      );
+      return next;
+    });
+  }, [volume, flashFeedback]);
+
+  const handleToggleLike = useCallback(() => {
+    const next = !liked;
+    toggleLike();
+    if (next) setLikeBurstKey((k) => k + 1);
+    flashFeedback(
+      <Heart
+        size={18}
+        strokeWidth={1.8}
+        fill={next ? 'currentColor' : 'none'}
+        aria-hidden="true"
+      />,
+      next ? 'Liked' : 'Like removed',
+    );
+  }, [liked, toggleLike, flashFeedback]);
+
+  const handleToggleMark = useCallback(() => {
+    const next = !marked;
+    toggleMark();
+    if (next) setMarkBurstKey((k) => k + 1);
+    flashFeedback(
+      <Bookmark
+        size={18}
+        strokeWidth={1.8}
+        fill={next ? 'currentColor' : 'none'}
+        aria-hidden="true"
+      />,
+      next ? 'Marked' : 'Mark removed',
+    );
+  }, [marked, toggleMark, flashFeedback]);
+
+  // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -811,18 +1140,50 @@ export function CinemaPlayer({
       ) {
         return;
       }
+
       if (e.key === 'Escape') {
+        e.preventDefault();
+        if (helpOpen) {
+          setHelpOpen(false);
+          return;
+        }
+        if (openMenu) {
+          setOpenMenu(null);
+          return;
+        }
         if (episodesOpen) {
           setEpisodesOpen(false);
           return;
         }
+        if (showStats) {
+          setShowStats(false);
+          return;
+        }
         if (!document.fullscreenElement) {
-          e.preventDefault();
           handleClose();
         }
         return;
       }
-      if (e.key === ' ' || e.key.toLowerCase() === 'k') {
+
+      const activeTag = (document.activeElement?.tagName || '').toUpperCase();
+      if (e.key === ' ' && (activeTag === 'BUTTON' || activeTag === 'A'))
+        return;
+
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      if (/^[0-9]$/.test(k) && duration > 0) {
+        e.preventDefault();
+        seekTo((duration * Number(k)) / 10);
+        return;
+      }
+
+      if (
+        target?.closest?.('.fs-rail') &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        return;
+      }
+
+      if (e.key === ' ' || k === 'k') {
         e.preventDefault();
         togglePlay();
       } else if (e.key === 'ArrowLeft') {
@@ -831,84 +1192,120 @@ export function CinemaPlayer({
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         stepSeek(10);
-      } else if (e.key.toLowerCase() === 'j') {
+      } else if (k === 'j') {
         e.preventDefault();
         stepSeek(-15);
-      } else if (e.key.toLowerCase() === 'l') {
+      } else if (k === 'l') {
         e.preventDefault();
         stepSeek(15);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setMuted(false);
-        setVolume((v) => {
-          const next = Math.min(1, Math.round((v + 0.1) * 10) / 10);
-          flashFeedback(`Volume ${Math.round(next * 100)}%`);
-          return next;
-        });
+        applyVolume(volume + 0.1);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setVolume((v) => {
-          const next = Math.max(0, Math.round((v - 0.1) * 10) / 10);
-          flashFeedback(`Volume ${Math.round(next * 100)}%`);
-          return next;
-        });
-      } else if (e.key.toLowerCase() === 'm') {
+        applyVolume(volume - 0.1);
+      } else if (k === 'm') {
         e.preventDefault();
-        setMuted((m) => {
-          flashFeedback(!m ? 'Muted' : 'Unmuted');
-          return !m;
-        });
-      } else if (e.key.toLowerCase() === 'f') {
+        toggleMute();
+      } else if (k === 'f') {
         e.preventDefault();
-        toggleFullscreen();
-      } else if (e.key.toLowerCase() === 'c') {
+        void toggleFullscreen();
+      } else if (k === 'c') {
         e.preventDefault();
         if (activeSubId) {
           setActiveSubId(null);
-          flashFeedback('Subtitles off');
+          flashFeedback(
+            <Subtitles size={18} strokeWidth={1.8} aria-hidden="true" />,
+            'Subtitles off',
+          );
         } else if (session?.subtitles.length) {
           setActiveSubId(session.subtitles[0].id);
-          flashFeedback('Subtitles on');
+          flashFeedback(
+            <Subtitles size={18} strokeWidth={1.8} aria-hidden="true" />,
+            'Subtitles on',
+          );
         }
       } else if (e.key === '[') {
         e.preventDefault();
         setSubOffset((o) => {
           const next = clampSubtitleOffset(o - 0.25);
-          flashFeedback(`Subtitle ${next >= 0 ? '+' : ''}${next.toFixed(2)}s`);
+          flashFeedback(
+            <Subtitles size={18} strokeWidth={1.8} aria-hidden="true" />,
+            `Subtitle ${next >= 0 ? '+' : ''}${next.toFixed(2)}s`,
+          );
           return next;
         });
       } else if (e.key === ']') {
         e.preventDefault();
         setSubOffset((o) => {
           const next = clampSubtitleOffset(o + 0.25);
-          flashFeedback(`Subtitle ${next >= 0 ? '+' : ''}${next.toFixed(2)}s`);
+          flashFeedback(
+            <Subtitles size={18} strokeWidth={1.8} aria-hidden="true" />,
+            `Subtitle ${next >= 0 ? '+' : ''}${next.toFixed(2)}s`,
+          );
           return next;
         });
-      } else if (e.key.toLowerCase() === 'i') {
+      } else if (k === '<') {
+        e.preventDefault();
+        const next =
+          PLAYER_SPEEDS[Math.max(0, PLAYER_SPEEDS.indexOf(speed as 1) - 1)];
+        setSpeed(next);
+        flashFeedback(
+          <Gauge size={18} strokeWidth={1.8} aria-hidden="true" />,
+          `${next}×`,
+        );
+      } else if (k === '>') {
+        e.preventDefault();
+        const next =
+          PLAYER_SPEEDS[
+            Math.min(
+              PLAYER_SPEEDS.length - 1,
+              PLAYER_SPEEDS.indexOf(speed as 1) + 1,
+            )
+          ];
+        setSpeed(next);
+        flashFeedback(
+          <Gauge size={18} strokeWidth={1.8} aria-hidden="true" />,
+          `${next}×`,
+        );
+      } else if (k === 'i') {
         e.preventDefault();
         setShowStats((s) => !s);
-      } else if (e.key.toLowerCase() === 'n' && nextItem && onSelectItem) {
+      } else if (k === 'n' && nextEntry && canSwitchPlaylist) {
         e.preventDefault();
-        onSelectItem(nextItem);
-      } else if (e.key.toLowerCase() === 'p' && prevItem && onSelectItem) {
+        selectEntry(nextEntry);
+      } else if (k === 'p' && prevEntry && canSwitchPlaylist) {
         e.preventDefault();
-        onSelectItem(prevItem);
+        selectEntry(prevEntry);
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setHelpOpen((o) => !o);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
+    helpOpen,
+    openMenu,
     episodesOpen,
+    showStats,
     handleClose,
+    duration,
+    seekTo,
     togglePlay,
     stepSeek,
+    applyVolume,
+    volume,
+    toggleMute,
     toggleFullscreen,
     activeSubId,
     session,
     flashFeedback,
-    nextItem,
-    prevItem,
-    onSelectItem,
+    speed,
+    nextEntry,
+    prevEntry,
+    canSwitchPlaylist,
+    selectEntry,
   ]);
 
   const displayTime = scrubValue !== null ? scrubValue : currentTime;
@@ -920,212 +1317,114 @@ export function CinemaPlayer({
   const bottomCues = activeCues.filter((c) => !c.topAligned);
   const activeSubTrack = session?.subtitles.find((s) => s.id === activeSubId);
 
+  const hoverCueText = useMemo(() => {
+    if (hoverTime === null || !activeSubId) return '';
+    const cues = findActiveCues(subCues, hoverTime, subOffset);
+    if (!cues.length) return '';
+    const first = splitBilingualLines(cues[0].text).primary;
+    return first.length > 32 ? `${first.slice(0, 32)}…` : first;
+  }, [hoverTime, activeSubId, subCues, subOffset]);
+
   const showUpNext =
-    Boolean(nextItem && onSelectItem) &&
+    Boolean(nextEntry && canSwitchPlaylist) &&
+    autoNext &&
     !upNextDismissed &&
+    !showStats &&
+    !errorMsg &&
     duration > 30 &&
     duration - currentTime <= 15 &&
     duration - currentTime > 0;
-
-  const epCode =
-    item.seasonNumber !== null || item.episodeNumber !== null
-      ? formatEpisodeCode(item.seasonNumber, item.episodeNumber, item.partIndex)
-      : null;
 
   const modeBadge = session
     ? formatPlaybackModeBadge(session.mode, session.resolution)
     : 'Preparing…';
 
-  // Glisse Menu entries
-  const externalMenuItems: MenuEntry[] = session
-    ? [
-        {
-          label: 'Open in IINA',
-          icon: <ExternalLink size={14} strokeWidth={1.6} />,
-          onSelect: () => {
-            window.location.href = session.externalPlayers.iina;
-          },
-        },
-        {
-          label: 'Open in Infuse',
-          icon: <ExternalLink size={14} strokeWidth={1.6} />,
-          onSelect: () => {
-            window.location.href = session.externalPlayers.infuse;
-          },
-        },
-        {
-          label: 'Open in VLC',
-          icon: <ExternalLink size={14} strokeWidth={1.6} />,
-          onSelect: () => {
-            window.location.href = session.externalPlayers.vlc;
-          },
-        },
-        'separator',
-        {
-          label: 'Copy direct stream URL',
-          icon: <Copy size={14} strokeWidth={1.6} />,
-          onSelect: () => {
-            void navigator.clipboard
-              ?.writeText(session.externalUrl)
-              .then(() => toast.success('Direct stream URL copied (valid 4h)'))
-              .catch(() => toast(session.externalUrl));
-          },
-        },
-        {
-          label: 'Download original',
-          icon: <Download size={14} strokeWidth={1.6} />,
-          onSelect: () => {
-            const a = document.createElement('a');
-            a.href = session.downloadUrl;
-            a.download = item.filename;
-            a.click();
-          },
-        },
-      ]
-    : [];
-
-  const audioMenuItems: MenuEntry[] = (session?.audioTracks || []).map((t) => ({
-    label: `${t.title || t.lang.toUpperCase() || `Track ${t.index + 1}`} · ${t.codec.toUpperCase()} ${t.channels}ch`,
-    icon:
-      t.index === (audioIndex ?? session?.selectedAudioIndex ?? 0) ? (
-        <Check size={14} strokeWidth={2} />
-      ) : undefined,
-    onSelect: () => {
-      setAudioIndex(t.index);
-      void launchSession({
-        nextQuality: quality,
-        nextAudioIndex: t.index,
-        startSec: currentTime,
-      });
-    },
-  }));
-
-  const subtitleMenuItems: MenuEntry[] = [
-    {
-      label: 'Off',
-      icon:
-        activeSubId === null ? <Check size={14} strokeWidth={2} /> : undefined,
-      onSelect: () => setActiveSubId(null),
-    },
-    ...(session?.subtitles || []).map((s) => ({
-      label: s.label,
-      icon:
-        activeSubId === s.id ? <Check size={14} strokeWidth={2} /> : undefined,
-      onSelect: () => setActiveSubId(s.id),
-    })),
-    ...(activeSubId
-      ? ([
-          'separator',
-          {
-            label: `Timing -0.25s (${subOffset >= 0 ? '+' : ''}${subOffset.toFixed(2)}s)`,
-            onSelect: () => setSubOffset((o) => clampSubtitleOffset(o - 0.25)),
-          },
-          {
-            label: `Timing +0.25s (${subOffset >= 0 ? '+' : ''}${subOffset.toFixed(2)}s)`,
-            onSelect: () => setSubOffset((o) => clampSubtitleOffset(o + 0.25)),
-          },
-          {
-            label: 'Reset timing (0.00s)',
-            onSelect: () => setSubOffset(0),
-          },
-          'separator',
-          {
-            label: 'Size: Small',
-            icon:
-              subSize === 'sm' ? (
-                <Check size={14} strokeWidth={2} />
-              ) : undefined,
-            onSelect: () => setSubSize('sm'),
-          },
-          {
-            label: 'Size: Medium',
-            icon:
-              subSize === 'md' ? (
-                <Check size={14} strokeWidth={2} />
-              ) : undefined,
-            onSelect: () => setSubSize('md'),
-          },
-          {
-            label: 'Size: Large',
-            icon:
-              subSize === 'lg' ? (
-                <Check size={14} strokeWidth={2} />
-              ) : undefined,
-            onSelect: () => setSubSize('lg'),
-          },
-        ] as MenuEntry[])
-      : []),
-  ];
-
-  const qualityAndSpeedItems: MenuEntry[] = [
-    ...(
-      session?.qualityOptions || [{ id: 'auto', label: 'Auto (Original)' }]
-    ).map((q) => ({
-      label: q.label,
-      icon: quality === q.id ? <Check size={14} strokeWidth={2} /> : undefined,
-      onSelect: () => {
-        setQuality(q.id);
-        void launchSession({
-          nextQuality: q.id,
-          nextAudioIndex: audioIndex,
-          startSec: currentTime,
-        });
-      },
-    })),
-    'separator',
-    ...PLAYER_SPEEDS.map((sp) => ({
-      label: `Speed ${sp}×`,
-      icon: speed === sp ? <Check size={14} strokeWidth={2} /> : undefined,
-      onSelect: () => setSpeed(sp),
-    })),
-  ];
-
-  // Commit timeline scrub even if pointer releases outside the slider thumb
-  useEffect(() => {
-    if (scrubValue === null) return;
-    const commit = () => {
-      const target = scrubValueRef.current;
-      if (target === null) return;
-      scrubValueRef.current = null;
-      setScrubValue(null);
-      seekTo(target);
-    };
-    window.addEventListener('pointerup', commit);
-    window.addEventListener('pointercancel', commit);
-    return () => {
-      window.removeEventListener('pointerup', commit);
-      window.removeEventListener('pointercancel', commit);
-    };
-  }, [scrubValue, seekTo]);
-
+  const progressPct =
+    duration > 0 ? clampStageValue((displayTime / duration) * 100, 0, 100) : 0;
   const bufferedPct =
     duration > 0
-      ? Math.min(100, ((currentTime + bufferAhead) / duration) * 100)
+      ? clampStageValue(((currentTime + bufferAhead) / duration) * 100, 0, 100)
       : 0;
+
+  const railDragRef = useRef(false);
+  const volDragRef = useRef(false);
+  const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef(0);
+
+  const railFrac = (clientX: number, el: HTMLElement | null) => {
+    const r = el?.getBoundingClientRect();
+    if (!r || r.width <= 0) return 0;
+    return clampStageValue((clientX - r.left) / r.width, 0, 1);
+  };
+
+  const hasSubMenu =
+    (session?.subtitles.length || 0) > 0 ||
+    (session?.bitmapSubtitles.length || 0) > 0;
+  const audioTracks = session?.audioTracks || [];
+  const selectedAudio = audioIndex ?? session?.selectedAudioIndex ?? 0;
+
+  const stageClass = [
+    'folio-stage',
+    'player',
+    ambientOn ? 'ambient-on' : '',
+    controlsVisible ? 'hud-visible' : 'idle',
+    session?.protocol === 'external' ? 'external' : '',
+    errorMsg ? 'has-error' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <div
       ref={stageRef}
-      className={`cinema-player-stage${controlsVisible ? ' hud-visible' : ' hud-hidden'}`}
+      className={stageClass}
+      tabIndex={-1}
       data-theme="dark"
       data-cinema-player="true"
       data-playback-mode={session?.mode || 'loading'}
       role="dialog"
       aria-modal="true"
-      aria-label={item.title}
+      aria-label={currentEntry.title}
       onMouseMove={wakeControls}
       onTouchStart={wakeControls}
     >
-      {/* Live video element marked as Glisse optical backdrop only while HUD is visible */}
+      <div className="fs-ambient" aria-hidden="true">
+        <canvas
+          ref={ambientCanvasRef}
+          width={48}
+          height={27}
+          className={ambientReady ? 'on' : undefined}
+        />
+      </div>
+
       {session && session.protocol !== 'external' && (
         <video
           ref={videoRef}
           data-glisse-backdrop={controlsVisible ? '' : undefined}
-          className="cp-video"
+          className="fs-video"
           preload="auto"
           playsInline
-          onClick={togglePlay}
-          onDoubleClick={toggleFullscreen}
+          onPointerUp={(e) => {
+            if (e.pointerType === 'touch') {
+              const now = performance.now();
+              const x = e.clientX / Math.max(1, window.innerWidth);
+              if (now - lastTapRef.current < 300 && (x < 0.35 || x > 0.65)) {
+                stepSeek(x < 0.35 ? -10 : 10);
+                lastTapRef.current = 0;
+                return;
+              }
+              lastTapRef.current = now;
+              setControlsVisible((v) => !v);
+              return;
+            }
+            if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = setTimeout(togglePlay, 200);
+          }}
+          onDoubleClick={(e) => {
+            e.preventDefault();
+            if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+            void toggleFullscreen();
+          }}
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
             if (
@@ -1144,17 +1443,12 @@ export function CinemaPlayer({
               engineLabel === 'Native HLS' &&
               v.currentTime > 1.5
             ) {
-              // Legacy Safari native HLS fallback: clamp live-edge snap back to start
               v.currentTime = 0;
             }
             syncBufferMetrics(v);
           }}
-          onProgress={(e) => {
-            syncBufferMetrics(e.currentTarget);
-          }}
-          onCanPlay={(e) => {
-            syncBufferMetrics(e.currentTarget);
-          }}
+          onProgress={(e) => syncBufferMetrics(e.currentTarget)}
+          onCanPlay={(e) => syncBufferMetrics(e.currentTarget)}
           onCanPlayThrough={(e) => {
             const v = e.currentTarget;
             if (gatePhaseRef.current) {
@@ -1174,7 +1468,6 @@ export function CinemaPlayer({
             wakeControls();
           }}
           onPause={() => {
-            // Do not treat internal rebuffer hysteresis pauses as user pauses.
             if (gatePhaseRef.current === 'rebuffering') return;
             setPlaying(false);
             setControlsVisible(true);
@@ -1200,9 +1493,7 @@ export function CinemaPlayer({
             const remaining = totalDur > 0 ? totalDur - absNow : Infinity;
             if (ahead < 0.75 && remaining > 2.5 && !hlsEndedRef.current) {
               setStallCount((c) => c + 1);
-              if (!v.paused) {
-                v.pause();
-              }
+              if (!v.paused) v.pause();
               armBufferGate('rebuffering', v);
             } else {
               setBuffering(true);
@@ -1214,6 +1505,7 @@ export function CinemaPlayer({
             setPlaying(true);
             setBuffering(false);
             syncBufferMetrics(e.currentTarget);
+            wakeControls();
           }}
           onTimeUpdate={(e) => {
             const v = e.currentTarget;
@@ -1226,21 +1518,24 @@ export function CinemaPlayer({
             setPlaying(false);
             setControlsVisible(true);
             persistProgress(duration, duration);
-            if (nextItem && onSelectItem && !upNextDismissed) {
-              onSelectItem(nextItem);
+            if (
+              autoNext &&
+              nextEntry &&
+              canSwitchPlaylist &&
+              !upNextDismissed
+            ) {
+              selectEntry(nextEntry);
             }
           }}
           onError={() => {
             setBuffering(false);
             if (session.protocol === 'progressive' && quality === 'auto') {
-              // Automatically escalate to server HLS remux/transcode if native playback fails
               setErrorMsg(
                 'Browser could not decode this stream natively. Try compatibility transcode or an external player.',
               );
             }
           }}
         >
-          {/* Mirror active WebVTT onto native <track> for Safari/iOS fullscreen */}
           {activeSubTrack && (
             <track
               key={activeSubTrack.id}
@@ -1254,41 +1549,17 @@ export function CinemaPlayer({
         </video>
       )}
 
-      {/* Subtle cinema vignettes only at top & bottom edges for glass legibility */}
-      <div className="cp-vignette-top" aria-hidden="true" />
-      <div className="cp-vignette-bottom" aria-hidden="true" />
+      <div className="fs-vignette" aria-hidden="true" />
 
-      {/* Bilingual cinema subtitle stage */}
       {topCues.length > 0 && (
-        <div
-          className={`cp-sub-stage cp-sub-top cp-sub-${subSize}`}
-          aria-live="off"
-        >
+        <div className={`fs-subs top ${subSize}`} aria-live="off">
           {topCues.map((cue, idx) => {
             const split = splitBilingualLines(cue.text);
             return (
-              <div key={`t-${idx}`} className="cp-sub-cue">
-                <span className="cp-sub-primary">{split.primary}</span>
+              <div key={`t-${idx}`} className="cue">
+                <span className="p">{split.primary}</span>
                 {split.secondary && (
-                  <span className="cp-sub-secondary">{split.secondary}</span>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {bottomCues.length > 0 && (
-        <div
-          className={`cp-sub-stage cp-sub-bottom cp-sub-${subSize}`}
-          aria-live="off"
-        >
-          {bottomCues.map((cue, idx) => {
-            const split = splitBilingualLines(cue.text);
-            return (
-              <div key={`b-${idx}`} className="cp-sub-cue">
-                <span className="cp-sub-primary">{split.primary}</span>
-                {split.secondary && (
-                  <span className="cp-sub-secondary">{split.secondary}</span>
+                  <span className="s">{split.secondary}</span>
                 )}
               </div>
             );
@@ -1296,141 +1567,208 @@ export function CinemaPlayer({
         </div>
       )}
 
-      {/* Top Floating Liquid Glass Chrome */}
-      <header className="cp-top-bar">
-        <div className="cp-top-left">
-          <GlisseButton
-            icon={<ChevronLeft size={18} strokeWidth={1.8} />}
+      {bottomCues.length > 0 && (
+        <div className={`fs-subs ${subSize}`} aria-live="off">
+          {bottomCues.map((cue, idx) => {
+            const split = splitBilingualLines(cue.text);
+            return (
+              <div key={`b-${idx}`} className="cue">
+                <span className="p">{split.primary}</span>
+                {split.secondary && (
+                  <span className="s">{split.secondary}</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {seekHint && (
+        <div
+          key={seekHint.key}
+          className={`fs-seek-hint ${seekHint.side}`}
+          aria-hidden="true"
+        >
+          <div>
+            {seekHint.delta < 0 ? (
+              <RotateCcw size={26} strokeWidth={1.8} />
+            ) : (
+              <RotateCw size={26} strokeWidth={1.8} />
+            )}
+            <span className="fs-num">
+              {seekHint.delta < 0
+                ? `−${Math.abs(seekHint.delta)}s`
+                : `+${seekHint.delta}s`}
+            </span>
+          </div>
+        </div>
+      )}
+
+      <header className="fs-topbar fs-chrome hides">
+        <div className="fs-top-left">
+          <button
+            type="button"
+            className="fs-btn fs-glass fs-back"
             aria-label="Close player"
-            onClick={handleClose}
-          />
-          <Glass variant="regular" className="cp-title-pill">
-            <div className="cp-title-line">
-              {epCode && <span className="cp-ep-pill">{epCode}</span>}
-              <strong className="cp-title-text" title={item.title}>
-                {item.titleName || item.title}
+            data-tip="Close"
+            data-kbd="Esc"
+            onClick={() => {
+              hideTooltip();
+              handleClose();
+            }}
+          >
+            <ChevronLeft size={18} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+          <div className="fs-title-cap fs-glass">
+            <div className="t1">
+              {currentEntry.code && (
+                <span className="fs-chip ep-code">{currentEntry.code}</span>
+              )}
+              <strong
+                key={currentEntry.id}
+                className="fs-swap"
+                title={currentEntry.filename}
+              >
+                {currentEntry.title}
               </strong>
             </div>
-            <div className="cp-meta-line">
-              <span className="cp-mode-chip">
+            <div className="t2">
+              <span className="fs-chip">
                 <Zap size={11} strokeWidth={2} aria-hidden="true" />
                 {modeBadge}
               </span>
               {session?.video?.isHdr && (
-                <span className="cp-hdr-chip">
+                <span className="fs-chip gold">
                   {session.video.isDolbyVision ? 'DoVi' : 'HDR'}
                 </span>
               )}
               {session?.nasCpuHint && (
-                <span className="cp-cpu-chip">NAS {session.nasCpuHint}</span>
+                <span className="fs-chip">NAS {session.nasCpuHint}</span>
+              )}
+              {currentEntry.subtitle && (
+                <>
+                  <i className="dot" aria-hidden="true" />
+                  <span>{currentEntry.subtitle}</span>
+                </>
               )}
             </div>
-          </Glass>
+          </div>
         </div>
 
-        <div className="cp-top-right">
-          <GlisseToolbar
+        <div className="fs-top-right">
+          <div
+            className="fs-group fs-glass"
+            role="toolbar"
             aria-label="Player actions"
-            items={[
-              [
-                {
-                  label: liked ? 'Unlike' : 'Like',
-                  icon: (
-                    <Heart
-                      size={16}
-                      strokeWidth={1.7}
-                      fill={liked ? 'currentColor' : 'none'}
-                    />
-                  ),
-                  pressed: liked,
-                  onSelect: toggleLike,
-                },
-                {
-                  label: marked ? 'Unmark' : 'Mark',
-                  icon: (
-                    <Bookmark
-                      size={16}
-                      strokeWidth={1.7}
-                      fill={marked ? 'currentColor' : 'none'}
-                    />
-                  ),
-                  pressed: marked,
-                  onSelect: toggleMark,
-                },
-                {
-                  label: 'Stream stats',
-                  icon: <Activity size={16} strokeWidth={1.7} />,
-                  pressed: showStats,
-                  onSelect: () => setShowStats((s) => !s),
-                },
-                {
-                  label: 'Picture in Picture',
-                  icon: <PictureInPicture2 size={16} strokeWidth={1.7} />,
-                  onSelect: togglePiP,
-                },
-              ],
-            ]}
-          />
-          {externalMenuItems.length > 0 && (
-            <GlisseMenu
-              aria-label="External players and download"
-              icon={<ExternalLink size={16} strokeWidth={1.7} />}
-              items={externalMenuItems}
-            />
-          )}
+          >
+            <button
+              type="button"
+              className={`fs-btn like${liked ? ' on' : ''}${likeBurstKey ? ' pop' : ''}`}
+              aria-label={liked ? 'Unlike' : 'Like'}
+              aria-pressed={liked}
+              data-tip={liked ? 'Unlike' : 'Like'}
+              onClick={handleToggleLike}
+            >
+              <Heart
+                size={18}
+                strokeWidth={1.7}
+                fill={liked ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+              <BurstParticles activeKey={likeBurstKey} />
+            </button>
+            <button
+              type="button"
+              className={`fs-btn mark${marked ? ' on' : ''}${markBurstKey ? ' pop' : ''}`}
+              aria-label={marked ? 'Unmark' : 'Mark'}
+              aria-pressed={marked}
+              data-tip={marked ? 'Unmark' : 'Mark'}
+              onClick={handleToggleMark}
+            >
+              <Bookmark
+                size={18}
+                strokeWidth={1.7}
+                fill={marked ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+              <BurstParticles activeKey={markBurstKey} />
+            </button>
+            <button
+              type="button"
+              className={`fs-btn${showStats ? ' on' : ''}`}
+              aria-label="Stream stats"
+              aria-pressed={showStats}
+              data-tip="Stream stats"
+              data-kbd="I"
+              onClick={() => setShowStats((s) => !s)}
+            >
+              <Activity size={18} strokeWidth={1.7} aria-hidden="true" />
+            </button>
+            <span className="fs-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="fs-btn desk"
+              aria-label="Picture in Picture"
+              data-tip="Picture in Picture"
+              onClick={() => void togglePiP()}
+            >
+              <PictureInPicture2
+                size={18}
+                strokeWidth={1.7}
+                aria-hidden="true"
+              />
+            </button>
+            {session && (
+              <button
+                type="button"
+                className={`fs-btn${openMenu?.kind === 'external' ? ' on' : ''}`}
+                aria-haspopup="menu"
+                aria-expanded={openMenu?.kind === 'external'}
+                aria-label="External players and download"
+                data-tip="Open with…"
+                onClick={(e) => {
+                  const anchor = e.currentTarget;
+                  setOpenMenu((cur) =>
+                    cur?.kind === 'external'
+                      ? null
+                      : { kind: 'external', anchor },
+                  );
+                }}
+              >
+                <ExternalLink size={18} strokeWidth={1.7} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`fs-btn desk${helpOpen ? ' on' : ''}`}
+              aria-label="Keyboard shortcuts"
+              aria-pressed={helpOpen}
+              data-tip="Shortcuts"
+              data-kbd="?"
+              onClick={() => setHelpOpen((o) => !o)}
+            >
+              <Keyboard size={18} strokeWidth={1.7} aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Stream Telemetry Liquid Glass Card */}
-      {showStats && session && (
-        <Glass variant="regular" className="cp-stats-card">
-          <div className="cp-stats-head">
-            <strong>Playback Telemetry</strong>
-            <span>{session.nasCpuHint}</span>
-          </div>
-          <dl className="cp-stats-grid">
-            <dt>Engine</dt>
-            <dd>
-              {modeBadge}
-              {engineLabel ? ` · ${engineLabel}` : ''}
-            </dd>
-            <dt>Video</dt>
-            <dd>
-              {session.video.codec
-                ? `${session.video.codec.toUpperCase()} ${session.video.width}×${session.video.height}${session.video.bitDepth > 8 ? ` ${session.video.bitDepth}-bit` : ''}`
-                : item.container.toUpperCase()}
-            </dd>
-            <dt>Bitrate</dt>
-            <dd>{formatBitrate(session.bitrate) || 'Auto'}</dd>
-            <dt>Buffer</dt>
-            <dd>
-              {bufferAhead.toFixed(1)}s ahead
-              {stallCount > 0 ? ` · ${stallCount} stalls` : ''}
-              {recoveryCount > 0 ? ` · ${recoveryCount} recoveries` : ''}
-            </dd>
-            {session.reasons.length > 0 && (
-              <>
-                <dt>Decision</dt>
-                <dd>{session.reasons.join(' · ')}</dd>
-              </>
-            )}
-          </dl>
-        </Glass>
-      )}
-
-      {/* Center Lens: Loading / Buffering / Paused / Error / External-Only */}
-      <div className="cp-center-layer">
+      <div className="fs-center">
         {(loading || buffering) &&
           !errorMsg &&
           session?.protocol !== 'external' && (
-            <Glass variant="clear" className="cp-center-spinner">
-              <GlisseSpinner size="lg" aria-label="Buffering video" />
-              {!loading && bufferPct > 0 && bufferPct < 100 && (
-                <span className="cp-buffer-status">
-                  Buffering {bufferPct}% · {bufferAhead.toFixed(1)}s
-                </span>
-              )}
-            </Glass>
+            <div
+              className="fs-spin fs-glass"
+              role="status"
+              aria-label="Buffering video"
+            >
+              <div className="arc" />
+              <span className="fs-num">
+                {!loading && bufferPct > 0 && bufferPct < 100
+                  ? `Buffering ${bufferPct}% · ${bufferAhead.toFixed(1)}s`
+                  : 'Preparing stream…'}
+              </span>
+            </div>
           )}
 
         {!loading &&
@@ -1439,59 +1777,93 @@ export function CinemaPlayer({
           !errorMsg &&
           session &&
           session.protocol !== 'external' && (
-            <GlisseButton
-              size="lg"
-              variant="glass"
-              className="cp-center-play"
-              icon={<Play size={26} strokeWidth={1.8} />}
+            <button
+              type="button"
+              className="fs-btn fs-glass lg fs-big-play"
               aria-label="Play"
               onClick={togglePlay}
-            />
+            >
+              <Play
+                size={30}
+                strokeWidth={0}
+                fill="currentColor"
+                aria-hidden="true"
+                style={{ marginLeft: '3px' }}
+              />
+            </button>
           )}
 
         {feedback && (
-          <Glass variant="regular" className="cp-feedback-pill" role="status">
-            {feedback}
-          </Glass>
+          <div
+            key={feedback.key}
+            className="fs-feedback fs-glass"
+            role="status"
+          >
+            {feedback.icon}
+            <span className="fs-num">{feedback.text}</span>
+            {feedback.meter !== undefined && (
+              <div className="fs-meter">
+                <span style={{ width: `${feedback.meter}%` }} />
+              </div>
+            )}
+          </div>
         )}
 
         {(errorMsg || session?.protocol === 'external') && (
-          <Glass variant="regular" className="cp-fallback-card" role="status">
+          <div className="fs-fallback fs-glass strong" role="status">
+            <div className="ico">
+              {session?.protocol === 'external' ? (
+                <Film size={20} strokeWidth={1.8} aria-hidden="true" />
+              ) : (
+                <TriangleAlert size={20} strokeWidth={1.8} aria-hidden="true" />
+              )}
+            </div>
             <h3>
               {session?.protocol === 'external'
                 ? 'Play in Native Cinema App'
                 : 'Stream Playback Notice'}
             </h3>
             <p>{errorMsg || session?.reasons.join(' · ')}</p>
-            <div className="cp-fallback-actions">
+            <div className="row">
               {session && (
                 <>
-                  <GlisseButton
-                    variant="filled"
-                    icon={<ExternalLink size={15} strokeWidth={1.7} />}
+                  <button
+                    type="button"
+                    className="fs-pill-btn solid"
                     onClick={() => {
                       window.location.href = session.externalPlayers.iina;
                     }}
                   >
+                    <ExternalLink
+                      size={14}
+                      strokeWidth={1.8}
+                      aria-hidden="true"
+                    />
                     Open in IINA
-                  </GlisseButton>
-                  <GlisseButton
+                  </button>
+                  <button
+                    type="button"
+                    className="fs-pill-btn"
                     onClick={() => {
                       window.location.href = session.externalPlayers.infuse;
                     }}
                   >
                     Infuse
-                  </GlisseButton>
-                  <GlisseButton
+                  </button>
+                  <button
+                    type="button"
+                    className="fs-pill-btn"
                     onClick={() => {
                       window.location.href = session.externalPlayers.vlc;
                     }}
                   >
                     VLC
-                  </GlisseButton>
+                  </button>
                   {session.qualityOptions.some((q) => q.id === '1080p') &&
                     quality === 'auto' && (
-                      <GlisseButton
+                      <button
+                        type="button"
+                        className="fs-pill-btn"
                         onClick={() => {
                           setQuality('1080p');
                           setErrorMsg(null);
@@ -1503,314 +1875,903 @@ export function CinemaPlayer({
                         }}
                       >
                         Transcode 1080p
-                      </GlisseButton>
+                      </button>
                     )}
                 </>
               )}
-              <GlisseButton
-                icon={<Download size={15} strokeWidth={1.7} />}
-                onClick={() => {
-                  const a = document.createElement('a');
-                  a.href =
-                    session?.downloadUrl ||
-                    `/api/cinema/items/${encodeURIComponent(item.id)}/stream?download=1`;
-                  a.download = item.filename;
-                  a.click();
-                }}
+              <a
+                className="fs-pill-btn"
+                href={session?.downloadUrl || currentEntry.fallbackDownloadUrl}
+                download={currentEntry.filename}
               >
+                <Download size={14} strokeWidth={1.8} aria-hidden="true" />
                 Download
-              </GlisseButton>
+              </a>
             </div>
-          </Glass>
+          </div>
         )}
       </div>
 
-      {/* Resume Notification Glass Pill */}
-      {resumeBannerSec !== null && (
-        <div className="cp-resume-wrap">
-          <Glass variant="regular" className="cp-resume-pill">
-            <span>Resumed at {formatClock(resumeBannerSec)}</span>
-          </Glass>
-          <GlisseButton
-            size="sm"
-            onClick={() => {
-              setResumeBannerSec(null);
-              seekTo(0);
-            }}
-          >
-            Start over
-          </GlisseButton>
+      <StageNotices
+        notices={notices}
+        onDismiss={(key) =>
+          setNotices((prev) => prev.filter((n) => n.key !== key))
+        }
+      />
+
+      {showUpNext && nextEntry && (
+        <aside className="fs-upnext fs-glass strong" aria-label="Up next">
+          <div className="fs-upnext-top">
+            <div className="ring" aria-hidden="true">
+              <svg viewBox="0 0 34 34">
+                <circle className="bg" cx="17" cy="17" r="14" />
+                <circle
+                  className="fg"
+                  cx="17"
+                  cy="17"
+                  r="14"
+                  style={{
+                    strokeDashoffset: `${88 * (1 - clampStageValue((duration - currentTime) / 15, 0, 1))}`,
+                  }}
+                />
+              </svg>
+              <b className="fs-num">
+                {Math.max(1, Math.ceil(duration - currentTime))}
+              </b>
+            </div>
+            <div className="meta">
+              <span>
+                Up next · {Math.max(1, Math.ceil(duration - currentTime))}s
+              </span>
+              <strong>
+                {nextEntry.code ? `${nextEntry.code} · ` : ''}
+                {nextEntry.title}
+              </strong>
+              <span>{nextEntry.filename}</span>
+            </div>
+          </div>
+          <div className="row">
+            <button
+              type="button"
+              className="fs-pill-btn solid"
+              onClick={() => selectEntry(nextEntry)}
+            >
+              <SkipForward size={14} strokeWidth={1.8} aria-hidden="true" />
+              Play Next
+            </button>
+            <button
+              type="button"
+              className="fs-pill-btn"
+              onClick={() => setUpNextDismissed(true)}
+            >
+              Cancel
+            </button>
+          </div>
+        </aside>
+      )}
+
+      {showStats && session && (
+        <aside
+          className="fs-sheet fs-glass strong cp-stats-card"
+          aria-label="Playback telemetry"
+        >
+          <div className="fs-sheet-head">
+            <div>
+              <h2>Playback Telemetry</h2>
+              <p className="sub">{currentEntry.filename}</p>
+            </div>
+            <button
+              type="button"
+              className="fs-btn"
+              aria-label="Close stats"
+              onClick={() => setShowStats(false)}
+            >
+              <X size={15} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+          </div>
+          <dl>
+            <dt>Engine</dt>
+            <dd>
+              {modeBadge}
+              {engineLabel ? ` · ${engineLabel}` : ''}
+            </dd>
+            <dt>Video</dt>
+            <dd>
+              {session.video.codec
+                ? `${session.video.codec.toUpperCase()} ${session.video.width}×${session.video.height}${session.video.bitDepth > 8 ? ` ${session.video.bitDepth}-bit` : ''}`
+                : currentEntry.container.toUpperCase()}
+            </dd>
+            {audioTracks[selectedAudio] && (
+              <>
+                <dt>Audio</dt>
+                <dd>
+                  {audioTracks[selectedAudio].title ||
+                    audioTracks[selectedAudio].lang.toUpperCase() ||
+                    `Track ${selectedAudio + 1}`}{' '}
+                  · {audioTracks[selectedAudio].codec.toUpperCase()}{' '}
+                  {audioTracks[selectedAudio].channels}ch
+                </dd>
+              </>
+            )}
+            <dt>Bitrate</dt>
+            <dd>{formatBitrate(session.bitrate) || 'Auto'}</dd>
+          </dl>
+          <dl>
+            <dt>Buffer</dt>
+            <dd>
+              {bufferAhead.toFixed(1)}s ahead
+              {stallCount > 0 ? ` · ${stallCount} stalls` : ''}
+              {recoveryCount > 0 ? ` · ${recoveryCount} recoveries` : ''}
+              <div className="fs-meter">
+                <span
+                  style={{
+                    width: `${clampStageValue((bufferAhead / 30) * 100, 0, 100)}%`,
+                  }}
+                />
+              </div>
+            </dd>
+            <dt>Speed</dt>
+            <dd>{speed}×</dd>
+            <dt>Subtitles</dt>
+            <dd>
+              {activeSubTrack
+                ? `${activeSubTrack.label} · ${subOffset >= 0 ? '+' : ''}${subOffset.toFixed(2)}s`
+                : 'Off'}
+            </dd>
+            {session.reasons.length > 0 && (
+              <>
+                <dt>Decision</dt>
+                <dd>{session.reasons.join(' · ')}</dd>
+              </>
+            )}
+            <dt>NAS</dt>
+            <dd>{session.nasCpuHint}</dd>
+          </dl>
+        </aside>
+      )}
+
+      {session?.protocol !== 'external' && (
+        <div ref={dockWrapRef} className="fs-dock-wrap fs-chrome hides">
+          {episodesOpen && canSwitchPlaylist && (
+            <section
+              className="fs-tray fs-glass"
+              aria-label={currentEntry.collectionTitle || 'Episodes'}
+            >
+              <div className="fs-tray-head">
+                <span>
+                  <strong>{currentEntry.collectionTitle || 'Playlist'}</strong>
+                  {currentEntry.subtitle && (
+                    <span>{currentEntry.subtitle}</span>
+                  )}
+                </span>
+                <span className="fs-num">
+                  {currentIndex + 1} / {playlistEntries.length}
+                </span>
+              </div>
+              <div ref={stripRef} className="fs-strip">
+                {playlistEntries.map((ep, idx) => {
+                  const isCurrent = ep.id === currentEntry.id;
+                  const pct = isCurrent
+                    ? progressPct
+                    : ep.progress
+                      ? Math.round(
+                          computeProgressRatio(
+                            ep.progress.positionSec,
+                            ep.progress.durationSec,
+                          ) * 100,
+                        )
+                      : 0;
+                  const code = ep.code || `#${idx + 1}`;
+                  return (
+                    <button
+                      key={ep.id}
+                      type="button"
+                      className={`fs-ep${isCurrent ? ' current' : ''}`}
+                      aria-current={isCurrent}
+                      onClick={() => {
+                        setEpisodesOpen(false);
+                        if (!isCurrent) selectEntry(ep);
+                      }}
+                    >
+                      <span className="art">
+                        <span className="fs-chip code ep-code">{code}</span>
+                        {isCurrent && (
+                          <span className="now" aria-hidden="true">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        )}
+                        {pct > 0 && (
+                          <span className="bar">
+                            <span style={{ width: `${pct}%` }} />
+                          </span>
+                        )}
+                      </span>
+                      <strong>{ep.title}</strong>
+                      <small>
+                        {isCurrent
+                          ? 'Playing'
+                          : ep.progress?.completed
+                            ? 'Watched'
+                            : ep.filename}
+                      </small>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          <div className="fs-dock fs-glass">
+            <div className="fs-rail-row">
+              <span className="fs-time-pill fs-num">
+                {formatClock(displayTime)}
+              </span>
+
+              <div
+                ref={railRef}
+                className={`fs-rail${scrubbingRail ? ' dragging' : ''}`}
+                role="slider"
+                tabIndex={0}
+                aria-label="Seek timeline"
+                aria-valuemin={0}
+                aria-valuemax={Math.max(1, Math.round(duration))}
+                aria-valuenow={Math.round(displayTime)}
+                aria-valuetext={`${formatClock(displayTime)} of ${formatClock(duration)}`}
+                onPointerMove={(e) => {
+                  const r = railRef.current?.getBoundingClientRect();
+                  const f = railFrac(e.clientX, railRef.current);
+                  setHoverFrac(f);
+                  if (duration > 0 && r) {
+                    setHoverTime(f * duration);
+                    setHoverLeft(
+                      clampStageValue(
+                        f * r.width,
+                        56,
+                        Math.max(56, r.width - 56),
+                      ),
+                    );
+                  }
+                  if (railDragRef.current && duration > 0) {
+                    const next = f * duration;
+                    scrubValueRef.current = next;
+                    setScrubValue(next);
+                    wakeControls();
+                  }
+                }}
+                onPointerLeave={() => {
+                  if (!railDragRef.current) setHoverTime(null);
+                }}
+                onPointerDown={(e) => {
+                  railDragRef.current = true;
+                  setScrubbingRail(true);
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  if (duration > 0) {
+                    const f = railFrac(e.clientX, railRef.current);
+                    const next = f * duration;
+                    scrubValueRef.current = next;
+                    setScrubValue(next);
+                    wakeControls();
+                  }
+                }}
+                onPointerUp={(e) => {
+                  if (!railDragRef.current) return;
+                  railDragRef.current = false;
+                  setScrubbingRail(false);
+                  const f = railFrac(e.clientX, railRef.current);
+                  const target =
+                    scrubValueRef.current !== null
+                      ? scrubValueRef.current
+                      : f * duration;
+                  scrubValueRef.current = null;
+                  setScrubValue(null);
+                  if (duration > 0) seekTo(target);
+                }}
+                onPointerCancel={() => {
+                  railDragRef.current = false;
+                  setScrubbingRail(false);
+                  scrubValueRef.current = null;
+                  setScrubValue(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const dir = e.key === 'ArrowLeft' ? -1 : 1;
+                    stepSeek(dir * (e.shiftKey ? 30 : 5));
+                  }
+                }}
+              >
+                <div className="track">
+                  <div
+                    className="buffer"
+                    style={{ width: `${bufferedPct}%` }}
+                  />
+                </div>
+                <div
+                  className="hover-fill"
+                  style={{ width: `${hoverFrac * 100}%` }}
+                />
+                <div className="fill" style={{ width: `${progressPct}%` }} />
+                <div className="knob" style={{ left: `${progressPct}%` }} />
+
+                {hoverTime !== null && (
+                  <div
+                    className="fs-preview compact fs-glass strong ready"
+                    style={{ left: `${hoverLeft}px` }}
+                  >
+                    <div className="cap">
+                      <b className="fs-num">{formatClock(hoverTime)}</b>
+                      {hoverCueText && <span>“{hoverCueText}”</span>}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="fs-time-pill fs-num"
+                aria-label="Toggle remaining time"
+                data-tip="Toggle remaining time"
+                onClick={() => setShowRemaining((r) => !r)}
+              >
+                {showRemaining
+                  ? formatRemainingClock(displayTime, duration)
+                  : formatClock(duration)}
+              </button>
+            </div>
+
+            <div className="fs-dock-row">
+              <div className="fs-cluster">
+                <button
+                  type="button"
+                  className="fs-btn primary"
+                  aria-label={playing ? 'Pause' : 'Play'}
+                  data-tip={playing ? 'Pause' : 'Play'}
+                  data-kbd="K"
+                  onClick={togglePlay}
+                >
+                  {playing ? (
+                    <Pause
+                      size={18}
+                      strokeWidth={0}
+                      fill="currentColor"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Play
+                      size={18}
+                      strokeWidth={0}
+                      fill="currentColor"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+                {canSwitchPlaylist && (
+                  <button
+                    type="button"
+                    className="fs-btn desk"
+                    aria-label="Previous item"
+                    data-tip="Previous"
+                    data-kbd="P"
+                    disabled={!prevEntry}
+                    onClick={() => prevEntry && selectEntry(prevEntry)}
+                  >
+                    <SkipBack size={18} strokeWidth={1.7} aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="fs-btn"
+                  aria-label="Rewind 10 seconds"
+                  data-tip="Back 10s"
+                  data-kbd="←"
+                  onClick={() => stepSeek(-10)}
+                >
+                  <RotateCcw size={18} strokeWidth={1.7} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="fs-btn"
+                  aria-label="Forward 10 seconds"
+                  data-tip="Forward 10s"
+                  data-kbd="→"
+                  onClick={() => stepSeek(10)}
+                >
+                  <RotateCw size={18} strokeWidth={1.7} aria-hidden="true" />
+                </button>
+                {canSwitchPlaylist && (
+                  <button
+                    type="button"
+                    className="fs-btn desk"
+                    aria-label="Next item"
+                    data-tip="Next"
+                    data-kbd="N"
+                    disabled={!nextEntry}
+                    onClick={() => nextEntry && selectEntry(nextEntry)}
+                  >
+                    <SkipForward
+                      size={18}
+                      strokeWidth={1.7}
+                      aria-hidden="true"
+                    />
+                  </button>
+                )}
+
+                <div className="fs-vol desk">
+                  <button
+                    type="button"
+                    className="fs-btn"
+                    aria-label={muted ? 'Unmute' : 'Mute'}
+                    data-tip={muted ? 'Unmute' : 'Mute'}
+                    data-kbd="M"
+                    onClick={toggleMute}
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX size={18} strokeWidth={1.7} aria-hidden="true" />
+                    ) : volume < 0.5 ? (
+                      <Volume1 size={18} strokeWidth={1.7} aria-hidden="true" />
+                    ) : (
+                      <Volume2 size={18} strokeWidth={1.7} aria-hidden="true" />
+                    )}
+                  </button>
+                  <div className="fs-vol-rail">
+                    <div
+                      ref={volRailRef}
+                      className="fs-rail"
+                      role="slider"
+                      tabIndex={0}
+                      aria-label="Volume"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={muted ? 0 : Math.round(volume * 100)}
+                      onPointerDown={(e) => {
+                        volDragRef.current = true;
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        applyVolume(
+                          railFrac(e.clientX, volRailRef.current),
+                          false,
+                        );
+                      }}
+                      onPointerMove={(e) => {
+                        if (!volDragRef.current) return;
+                        applyVolume(
+                          railFrac(e.clientX, volRailRef.current),
+                          false,
+                        );
+                      }}
+                      onPointerUp={() => {
+                        volDragRef.current = false;
+                      }}
+                      onPointerCancel={() => {
+                        volDragRef.current = false;
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          applyVolume(
+                            volume + (e.key === 'ArrowLeft' ? -0.05 : 0.05),
+                          );
+                        }
+                      }}
+                    >
+                      <div className="track" />
+                      <div
+                        className="fill"
+                        style={{
+                          width: `${(muted ? 0 : volume) * 100}%`,
+                        }}
+                      />
+                      <div
+                        className="knob"
+                        style={{
+                          left: `${(muted ? 0 : volume) * 100}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grow" />
+
+              <div className="fs-cluster">
+                {speed !== 1 && (
+                  <button
+                    type="button"
+                    className="fs-btn text fs-num"
+                    aria-label={`Playback speed ${speed}x`}
+                    data-tip="Playback speed"
+                    onClick={(e) => {
+                      const anchor = e.currentTarget;
+                      setOpenMenu((cur) =>
+                        cur?.kind === 'settings'
+                          ? null
+                          : { kind: 'settings', anchor },
+                      );
+                    }}
+                  >
+                    {speed}×
+                  </button>
+                )}
+
+                {audioTracks.length > 1 && (
+                  <button
+                    type="button"
+                    className={`fs-btn${openMenu?.kind === 'audio' ? ' on' : ''}`}
+                    aria-haspopup="menu"
+                    aria-expanded={openMenu?.kind === 'audio'}
+                    aria-label="Audio track"
+                    data-tip="Audio track"
+                    onClick={(e) => {
+                      const anchor = e.currentTarget;
+                      setOpenMenu((cur) =>
+                        cur?.kind === 'audio'
+                          ? null
+                          : { kind: 'audio', anchor },
+                      );
+                    }}
+                  >
+                    <AudioLines
+                      size={18}
+                      strokeWidth={1.7}
+                      aria-hidden="true"
+                    />
+                  </button>
+                )}
+
+                {hasSubMenu && (
+                  <button
+                    type="button"
+                    className={`fs-btn${activeSubId || openMenu?.kind === 'subs' ? ' on' : ''}`}
+                    aria-haspopup="menu"
+                    aria-expanded={openMenu?.kind === 'subs'}
+                    aria-label="Subtitles"
+                    data-tip="Subtitles"
+                    data-kbd="C"
+                    onClick={(e) => {
+                      const anchor = e.currentTarget;
+                      setOpenMenu((cur) =>
+                        cur?.kind === 'subs' ? null : { kind: 'subs', anchor },
+                      );
+                    }}
+                  >
+                    <Subtitles size={18} strokeWidth={1.7} aria-hidden="true" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className={`fs-btn${openMenu?.kind === 'settings' ? ' on' : ''}`}
+                  aria-haspopup="menu"
+                  aria-expanded={openMenu?.kind === 'settings'}
+                  aria-label="Quality and speed"
+                  data-tip="Quality & speed"
+                  onClick={(e) => {
+                    const anchor = e.currentTarget;
+                    setOpenMenu((cur) =>
+                      cur?.kind === 'settings'
+                        ? null
+                        : { kind: 'settings', anchor },
+                    );
+                  }}
+                >
+                  <SlidersHorizontal
+                    size={18}
+                    strokeWidth={1.7}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                {canSwitchPlaylist && (
+                  <button
+                    type="button"
+                    className={`fs-btn${episodesOpen ? ' on' : ''}`}
+                    aria-pressed={episodesOpen}
+                    aria-label="Episodes"
+                    data-tip={
+                      currentEntry.kind === 'cinema' ? 'Episodes' : 'Films'
+                    }
+                    onClick={() => setEpisodesOpen((o) => !o)}
+                  >
+                    <ListVideo size={18} strokeWidth={1.7} aria-hidden="true" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="fs-btn desk"
+                  aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                  data-tip={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                  data-kbd="F"
+                  onClick={() => void toggleFullscreen()}
+                >
+                  {fullscreen ? (
+                    <Minimize2 size={18} strokeWidth={1.7} aria-hidden="true" />
+                  ) : (
+                    <Maximize2 size={18} strokeWidth={1.7} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Up Next Liquid Glass Card */}
-      {showUpNext && nextItem && onSelectItem && (
-        <Glass variant="regular" className="cp-upnext-card">
-          <span className="cp-upnext-label">
-            Up Next · {Math.max(1, Math.ceil(duration - currentTime))}s
-          </span>
-          <strong>{nextItem.title}</strong>
-          <div className="cp-upnext-actions">
-            <GlisseButton
-              variant="filled"
-              size="sm"
-              icon={<SkipForward size={14} strokeWidth={1.8} />}
-              onClick={() => onSelectItem(nextItem)}
-            >
-              Play Next
-            </GlisseButton>
-            <GlisseButton size="sm" onClick={() => setUpNextDismissed(true)}>
-              Cancel
-            </GlisseButton>
-          </div>
-        </Glass>
-      )}
-
-      {/* Bottom Floating Liquid Glass Controls (zero nested glass!) */}
-      {session?.protocol !== 'external' && (
-        <footer className="cp-bottom-dock">
-          {/* Timeline row with Glisse magnifying-lens Slider */}
-          <div className="cp-timeline-row">
-            <Glass variant="clear" className="cp-time-pill">
-              {formatClock(displayTime)}
-            </Glass>
-
-            <div className="cp-scrubber-wrap">
-              <div
-                className="cp-buffer-fill"
-                style={{ width: `${bufferedPct}%` }}
-                aria-hidden="true"
-              />
-              <GlisseSlider
-                aria-label="Seek timeline"
-                min={0}
-                max={Math.max(1, Math.round(duration))}
-                step={1}
-                value={Math.min(
-                  Math.max(1, Math.round(duration)),
-                  Math.round(displayTime),
-                )}
-                onValueChange={(val) => {
-                  scrubValueRef.current = val;
-                  setScrubValue(val);
-                  wakeControls();
-                }}
-                onKeyUp={(e) => {
-                  if (
-                    scrubValueRef.current !== null &&
-                    (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-                  ) {
-                    const target = scrubValueRef.current;
-                    scrubValueRef.current = null;
-                    setScrubValue(null);
-                    seekTo(target);
-                  }
-                }}
-              />
-            </div>
-
-            <Glass
-              variant="clear"
-              interactive
-              role="button"
-              tabIndex={0}
-              className="cp-time-pill"
-              aria-label="Toggle remaining time"
-              onClick={() => setShowRemaining((r) => !r)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setShowRemaining((r) => !r);
-                }
+      <StagePopoverMenu
+        anchorEl={openMenu?.anchor ?? null}
+        label={
+          openMenu?.kind === 'external'
+            ? 'External players and download'
+            : openMenu?.kind === 'audio'
+              ? 'Audio track'
+              : openMenu?.kind === 'subs'
+                ? 'Subtitles'
+                : 'Quality and speed'
+        }
+        onClose={() => setOpenMenu(null)}
+      >
+        {openMenu?.kind === 'external' && session && (
+          <>
+            <StageMenuItem
+              icon={
+                <ExternalLink size={16} strokeWidth={1.7} aria-hidden="true" />
+              }
+              label="Open in IINA"
+              onSelect={() => {
+                setOpenMenu(null);
+                window.location.href = session.externalPlayers.iina;
               }}
-            >
-              {showRemaining
-                ? formatRemainingClock(displayTime, duration)
-                : formatClock(duration)}
-            </Glass>
-          </div>
-
-          {/* Transport & Settings Controls Row */}
-          <div className="cp-controls-row">
-            <div className="cp-controls-left">
-              <GlisseButton
-                variant="filled"
-                icon={
-                  playing ? (
-                    <Pause size={18} strokeWidth={2} />
-                  ) : (
-                    <Play size={18} strokeWidth={2} />
+            />
+            <StageMenuItem
+              icon={
+                <ExternalLink size={16} strokeWidth={1.7} aria-hidden="true" />
+              }
+              label="Open in Infuse"
+              onSelect={() => {
+                setOpenMenu(null);
+                window.location.href = session.externalPlayers.infuse;
+              }}
+            />
+            <StageMenuItem
+              icon={
+                <ExternalLink size={16} strokeWidth={1.7} aria-hidden="true" />
+              }
+              label="Open in VLC"
+              onSelect={() => {
+                setOpenMenu(null);
+                window.location.href = session.externalPlayers.vlc;
+              }}
+            />
+            <div className="fs-menu-sep" />
+            <StageMenuItem
+              icon={<Copy size={16} strokeWidth={1.7} aria-hidden="true" />}
+              label="Copy direct stream URL"
+              meta="4h"
+              onSelect={() => {
+                setOpenMenu(null);
+                void navigator.clipboard
+                  ?.writeText(session.externalUrl)
+                  .then(() =>
+                    pushNotice({
+                      id: 'copy-url',
+                      icon: (
+                        <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
+                      ),
+                      text: 'Direct stream URL copied (valid 4h)',
+                    }),
                   )
-                }
-                aria-label={playing ? 'Pause' : 'Play'}
-                onClick={togglePlay}
-              />
+                  .catch(() =>
+                    pushNotice({
+                      id: 'copy-url',
+                      icon: (
+                        <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
+                      ),
+                      text: session.externalUrl,
+                    }),
+                  );
+              }}
+            />
+            <StageMenuItem
+              icon={<Download size={16} strokeWidth={1.7} aria-hidden="true" />}
+              label="Download original"
+              onSelect={() => {
+                setOpenMenu(null);
+                const a = document.createElement('a');
+                a.href = session.downloadUrl;
+                a.download = currentEntry.filename;
+                a.click();
+              }}
+            />
+          </>
+        )}
 
-              <GlisseToolbar
-                aria-label="Transport controls"
-                items={[
-                  [
-                    ...(prevItem && onSelectItem
-                      ? [
-                          {
-                            label: 'Previous episode',
-                            icon: <SkipBack size={16} strokeWidth={1.7} />,
-                            onSelect: () => onSelectItem(prevItem),
-                          },
-                        ]
-                      : []),
-                    {
-                      label: 'Rewind 10 seconds',
-                      icon: <RotateCcw size={16} strokeWidth={1.7} />,
-                      onSelect: () => stepSeek(-10),
-                    },
-                    {
-                      label: 'Forward 10 seconds',
-                      icon: <RotateCw size={16} strokeWidth={1.7} />,
-                      onSelect: () => stepSeek(10),
-                    },
-                    ...(nextItem && onSelectItem
-                      ? [
-                          {
-                            label: 'Next episode',
-                            icon: <SkipForward size={16} strokeWidth={1.7} />,
-                            onSelect: () => onSelectItem(nextItem),
-                          },
-                        ]
-                      : []),
-                  ],
-                ]}
+        {openMenu?.kind === 'audio' && (
+          <>
+            <div className="fs-menu-label">
+              <span>Audio track</span>
+            </div>
+            {audioTracks.map((t) => (
+              <StageMenuItem
+                key={t.index}
+                label={`${t.title || t.lang.toUpperCase() || `Track ${t.index + 1}`} · ${t.codec.toUpperCase()} ${t.channels}ch`}
+                checked={t.index === selectedAudio}
+                onSelect={() => {
+                  setOpenMenu(null);
+                  setAudioIndex(t.index);
+                  void launchSession({
+                    nextQuality: quality,
+                    nextAudioIndex: t.index,
+                    startSec: currentTime,
+                  });
+                }}
               />
+            ))}
+          </>
+        )}
 
-              <div className="cp-volume-cluster">
-                <GlisseButton
-                  icon={
-                    muted || volume === 0 ? (
-                      <VolumeX size={16} strokeWidth={1.7} />
-                    ) : volume < 0.5 ? (
-                      <Volume1 size={16} strokeWidth={1.7} />
-                    ) : (
-                      <Volume2 size={16} strokeWidth={1.7} />
-                    )
-                  }
-                  aria-label={muted ? 'Unmute' : 'Mute'}
-                  onClick={() => setMuted((m) => !m)}
-                />
-                <div className="cp-volume-slider">
-                  <GlisseSlider
-                    aria-label="Volume"
-                    min={0}
-                    max={100}
-                    step={1}
-                    value={muted ? 0 : Math.round(volume * 100)}
-                    onValueChange={(v) => {
-                      setMuted(v === 0);
-                      setVolume(v / 100);
-                    }}
-                  />
+        {openMenu?.kind === 'subs' && (
+          <>
+            <div className="fs-menu-label">
+              <span>Subtitles</span>
+              <span>C</span>
+            </div>
+            <StageMenuItem
+              label="Off"
+              checked={activeSubId === null}
+              onSelect={() => {
+                setActiveSubId(null);
+                setOpenMenu(null);
+              }}
+            />
+            {(session?.subtitles || []).map((s) => (
+              <StageMenuItem
+                key={s.id}
+                label={s.label}
+                checked={activeSubId === s.id}
+                onSelect={() => {
+                  setActiveSubId(s.id);
+                  setOpenMenu(null);
+                }}
+              />
+            ))}
+            {activeSubId && (
+              <>
+                <div className="fs-menu-sep" />
+                <div className="fs-menu-label">
+                  <span>Timing</span>
+                  <span>[ ]</span>
                 </div>
+                <div className="fs-stepper">
+                  <button
+                    type="button"
+                    className="fs-btn"
+                    aria-label="Subtitles earlier"
+                    onClick={() =>
+                      setSubOffset((o) => clampSubtitleOffset(o - 0.25))
+                    }
+                  >
+                    −
+                  </button>
+                  <output className="fs-num">
+                    {subOffset >= 0 ? '+' : ''}
+                    {subOffset.toFixed(2)}s
+                  </output>
+                  <button
+                    type="button"
+                    className="fs-btn"
+                    aria-label="Subtitles later"
+                    onClick={() =>
+                      setSubOffset((o) => clampSubtitleOffset(o + 0.25))
+                    }
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    className="fs-pill-btn"
+                    onClick={() => setSubOffset(0)}
+                  >
+                    Reset
+                  </button>
+                </div>
+                <div className="fs-menu-label">
+                  <span>Size</span>
+                </div>
+                <StageSegmented
+                  label="Subtitle size"
+                  options={[
+                    ['sm', 'Small'],
+                    ['md', 'Medium'],
+                    ['lg', 'Large'],
+                  ]}
+                  value={subSize}
+                  onChange={setSubSize}
+                />
+              </>
+            )}
+            {(session?.bitmapSubtitles.length || 0) > 0 && (
+              <div className="fs-menu-note">
+                Image-based subtitles (
+                {session?.bitmapSubtitles[0].format.toUpperCase()}) require
+                IINA, Infuse, or VLC.
               </div>
+            )}
+          </>
+        )}
+
+        {openMenu?.kind === 'settings' && (
+          <>
+            <div className="fs-menu-label">
+              <span>Quality</span>
             </div>
-
-            <div className="cp-controls-right">
-              {audioMenuItems.length > 1 && (
-                <GlisseMenu
-                  aria-label="Audio track"
-                  icon={<AudioLines size={16} strokeWidth={1.7} />}
-                  items={audioMenuItems}
-                />
-              )}
-
-              {(session?.subtitles.length || 0) > 0 && (
-                <GlisseMenu
-                  aria-label="Subtitles"
-                  icon={<Subtitles size={16} strokeWidth={1.7} />}
-                  items={subtitleMenuItems}
-                />
-              )}
-
-              <GlisseMenu
-                aria-label="Quality and speed"
-                icon={<SlidersHorizontal size={16} strokeWidth={1.7} />}
-                items={qualityAndSpeedItems}
+            {(
+              session?.qualityOptions || [
+                { id: 'auto', label: 'Auto (Original)' },
+              ]
+            ).map((q) => (
+              <StageMenuItem
+                key={q.id}
+                label={q.label}
+                meta={q.id === 'auto' ? 'Direct' : 'Transcode'}
+                checked={quality === q.id}
+                onSelect={() => {
+                  setQuality(q.id);
+                  setOpenMenu(null);
+                  void launchSession({
+                    nextQuality: q.id,
+                    nextAudioIndex: audioIndex,
+                    startSec: currentTime,
+                  });
+                }}
               />
-
-              {playlist.length > 1 && onSelectItem && (
-                <GlisseButton
-                  icon={<ListVideo size={16} strokeWidth={1.7} />}
-                  aria-label="Episodes"
-                  onClick={() => setEpisodesOpen(true)}
-                />
-              )}
-
-              <GlisseButton
-                icon={
-                  fullscreen ? (
-                    <Minimize size={16} strokeWidth={1.7} />
-                  ) : (
-                    <Maximize size={16} strokeWidth={1.7} />
-                  )
-                }
-                aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                onClick={toggleFullscreen}
-              />
+            ))}
+            <div className="fs-menu-label">
+              <span>Speed</span>
+              <span>&lt; &gt;</span>
             </div>
-          </div>
-        </footer>
-      )}
+            <StageSegmented
+              label="Playback speed"
+              options={PLAYER_SPEEDS.map((sp) => [sp, `${sp}×`] as const)}
+              value={speed}
+              onChange={setSpeed}
+            />
+            <div className="fs-menu-sep" />
+            <StageSwitchRow
+              label="Ambient light"
+              checked={ambientOn}
+              onChange={setAmbientOn}
+            />
+            {canSwitchPlaylist && (
+              <StageSwitchRow
+                label="Autoplay next"
+                checked={autoNext}
+                onChange={setAutoNext}
+              />
+            )}
+            <div className="fs-menu-sep" />
+            <StageMenuItem
+              icon={<Keyboard size={16} strokeWidth={1.7} aria-hidden="true" />}
+              label="Keyboard shortcuts"
+              meta="?"
+              onSelect={() => {
+                setOpenMenu(null);
+                setHelpOpen(true);
+              }}
+            />
+          </>
+        )}
+      </StagePopoverMenu>
 
-      {/* Glisse Liquid Glass Episodes Sheet */}
-      {playlist.length > 1 && onSelectItem && (
-        <GlisseSheet
-          open={episodesOpen}
-          onOpenChange={setEpisodesOpen}
-          title={item.titleName || 'Episodes'}
-          closeButton
-          snapPoints={[0.55, 0.85]}
-        >
-          <div className="cp-episode-sheet-list">
-            {playlist.map((ep) => {
-              const code = formatEpisodeCode(
-                ep.seasonNumber,
-                ep.episodeNumber,
-                ep.partIndex,
-              );
-              const isCurrent = ep.id === item.id;
-              const pct = ep.progress
-                ? Math.round(
-                    computeProgressRatio(
-                      ep.progress.positionSec,
-                      ep.progress.durationSec,
-                    ) * 100,
-                  )
-                : 0;
-              return (
-                <button
-                  key={ep.id}
-                  type="button"
-                  className={`cp-episode-sheet-row${isCurrent ? ' active' : ''}`}
-                  onClick={() => {
-                    setEpisodesOpen(false);
-                    if (!isCurrent) onSelectItem(ep);
-                  }}
-                >
-                  <span className="cp-episode-sheet-code">{code}</span>
-                  <span className="cp-episode-sheet-main">
-                    <strong>{ep.title}</strong>
-                    <small>{ep.filename}</small>
-                    {pct > 0 && (
-                      <span className="cp-episode-sheet-bar">
-                        <span style={{ width: `${pct}%` }} />
-                      </span>
-                    )}
-                  </span>
-                  {isCurrent && <span className="cp-episode-now">Playing</span>}
-                </button>
-              );
-            })}
-          </div>
-        </GlisseSheet>
-      )}
+      <StageHelpOverlay
+        open={helpOpen}
+        items={PLAYER_SHORTCUTS}
+        onClose={() => setHelpOpen(false)}
+      />
+
+      {tooltipNode}
     </div>
   );
 }

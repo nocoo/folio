@@ -956,17 +956,20 @@ try {
       await checkLayout(page, 'model', width);
     }
 
-    // Films tab + video dialog
+    // Films tab + unified Folio Stage video player
     await page.getByRole('tab', { name: /Films/ }).click();
     await page.locator('.video-card .card-media').first().waitFor();
     await page
       .locator('.video-card')
-      .filter({ hasText: 'No.1301' })
+      .filter({ hasText: 'No.1300' })
       .locator('.card-media')
       .click();
-    await page.getByRole('dialog').waitFor();
+    await page.locator('[data-cinema-player="true"]').waitFor();
+    await page.getByRole('button', { name: 'Close player' }).waitFor();
     await page.keyboard.press('Escape');
-    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    await page
+      .locator('[data-cinema-player="true"]')
+      .waitFor({ state: 'hidden' });
 
     // Album page + masonry + Lightbox + image-level Like (shortcut L)
     await page.getByRole('tab', { name: /Photo sets/ }).click();

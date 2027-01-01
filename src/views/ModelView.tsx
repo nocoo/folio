@@ -85,7 +85,7 @@ export function ModelView({
   backLabel?: string;
   onChangeSeriesScope: (seriesId?: string) => void;
   onOpenAlbum: (v: AlbumSummary) => void;
-  onOpenVideo: (v: Video) => void;
+  onOpenVideo: (v: Video, list?: Video[]) => void;
   onModelLoaded: (detail: ModelDetailResponse) => void;
   onError: (e: unknown) => void;
   onScrollTop: () => void;
@@ -514,7 +514,7 @@ export function ModelView({
                     liked={video.liked}
                     marked={video.marked}
                     chips={[video.name.split('.').pop()?.toUpperCase() || '']}
-                    open={() => onOpenVideo(video)}
+                    open={() => onOpenVideo(video, videos.items)}
                   />
                 ))}
               </div>

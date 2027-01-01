@@ -1,9 +1,7 @@
-import { test, expect } from 'bun:test';
+import { expect, test } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { createApp } from '../../server/http/app.mjs';
 import {
   THUMB_PRIORITY,
@@ -17,7 +15,6 @@ import {
   ensureExifOrientation,
   parseExifThumb,
 } from '../../server/http/exif.mjs';
-import { VideoPlayer } from '../../src/components/video-player.tsx';
 
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-media-'));
@@ -233,25 +230,61 @@ test('a capable encoder that emits no video returns 415 instead of a black strea
   }
 });
 
-test('video UI shows an actionable fallback without mounting unsupported formats', () => {
-  const render = (name, transcode, fallback = false) =>
-    renderToStaticMarkup(
-      React.createElement(VideoPlayer, {
-        video: { id: 'video', name },
-        transcode,
-        fallback,
-      }),
+test('unified Studio video playback endpoint negotiates direct Range 206, playback tokens, and external fallback', async () => {
+  const f = await fixture();
+  try {
+    const ffmpeg = await tool(
+      f.root,
+      'ffmpeg',
+      'printf " V....D mpeg4 MPEG-4\\n"',
     );
-  for (const name of ['Dora.wmv', 'Dora.AVI']) {
-    const html = render(name, false);
-    expect(html).not.toContain('<video');
-    expect(html).toContain('Download to play');
-    expect(html).toContain('libx264 and aac');
-    expect(html).toContain('/api/video/video?download=1');
-    expect(render(name, true)).toContain('<video');
+    const app = await serve(f, ffmpeg.binary);
+    try {
+      const items = app.server.folio.repo.listVideos().items;
+      const mp4 = items.find((v) => v.name.endsWith('.mp4'));
+      const wmv = items.find((v) => v.name.endsWith('.wmv'));
+
+      const mp4Play = await fetch(`${app.url}/api/video/${mp4.id}/play`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quality: 'auto' }),
+      });
+      expect(mp4Play.status).toBe(200);
+      const mp4Session = await mp4Play.json();
+      expect(mp4Session.mode).toBe('direct');
+      expect(mp4Session.protocol).toBe('progressive');
+      expect(mp4Session.streamUrl).toBe(`/api/video/${mp4.id}/stream`);
+      expect(mp4Session.externalPlayers.iina).toContain('iina://');
+
+      const range = await fetch(`${app.url}${mp4Session.streamUrl}`, {
+        headers: { Range: 'bytes=0-3' },
+      });
+      expect(range.status).toBe(206);
+      expect(await range.text()).toBe('orig');
+
+      const signedToken = new URL(mp4Session.externalUrl).searchParams.get(
+        'pt',
+      );
+      expect(signedToken).toBeTruthy();
+
+      const wmvPlay = await fetch(`${app.url}/api/video/${wmv.id}/play`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quality: 'auto' }),
+      });
+      expect(wmvPlay.status).toBe(200);
+      const wmvSession = await wmvPlay.json();
+      expect(wmvSession.mode).toBe('external_only');
+      expect(wmvSession.protocol).toBe('external');
+      expect(wmvSession.downloadUrl).toBe(
+        `/api/video/${wmv.id}/stream?download=1`,
+      );
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true });
   }
-  expect(render('Dora.MP4', false)).toContain('<video');
-  expect(render('Dora.MP4', false, true)).toContain('Download to play');
 });
 
 function buildJpegWithExifThumb({

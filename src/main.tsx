@@ -12,9 +12,6 @@ import {
   AvatarFallback,
   AvatarImage,
   ContentIsland,
-  Dialog,
-  DialogContent,
-  DialogTitle,
   LinkProvider,
   Sidebar,
   SidebarBrand,
@@ -65,12 +62,12 @@ import '@nocoo/basalt/fonts.css';
 import '@fontsource/noto-serif-sc/900.css';
 import '@nocoo/basalt/styles/standalone';
 import './style.css';
+import './styles/folio-stage.css';
 import { ApiError, createClient } from './api/client';
 import type {
   AlbumDetail,
   AlbumSummary,
   AuthUser,
-  CinemaItem,
   CinemaTitle,
   CinemaTitleDetailResponse,
   ImageItem,
@@ -81,7 +78,6 @@ import type {
   SeriesPayload,
   SeriesUiPreset,
   Settings,
-  Video,
 } from './api/types';
 import {
   type NavMode,
@@ -110,14 +106,8 @@ import {
   useCurationSummary,
 } from './components/curation-context';
 import { GlobalSearch } from './components/GlobalSearch';
-import {
-  AlbumSkeleton,
-  CurationActions,
-  Loading,
-  issue,
-} from './components/ui';
-import { CinemaPlayer } from './components/CinemaPlayer';
-import { VideoPlayer } from './components/video-player';
+import { AlbumSkeleton, Loading, issue } from './components/ui';
+import { CinemaPlayer, type PlaybackSource } from './components/CinemaPlayer';
 import { PinView } from './views/PinView';
 import { ArchiveView } from './views/ArchiveView';
 import { ModelsView } from './views/ModelsView';
@@ -256,11 +246,6 @@ type LightboxSession = {
   allowOpenAlbum?: boolean;
 };
 
-type ActiveCinemaPlayer = {
-  item: CinemaItem;
-  playlist: CinemaItem[];
-};
-
 function App() {
   const isMobile = useIsMobile();
   const [locked, setLocked] = useState<boolean | null>(null);
@@ -293,10 +278,7 @@ function App() {
   const [loadedTitle, setLoadedTitle] =
     useState<CinemaTitleDetailResponse | null>(null);
   const [album, setAlbum] = useState<AlbumDetail | null>(null);
-  const [video, setVideo] = useState<Video | null>(null);
-  const [cinemaPlayer, setCinemaPlayer] = useState<ActiveCinemaPlayer | null>(
-    null,
-  );
+  const [playerSource, setPlayerSource] = useState<PlaybackSource | null>(null);
   const [lightbox, setLightbox] = useState<LightboxSession | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanRevision, setScanRevision] = useState(0);
@@ -307,7 +289,6 @@ function App() {
     finishedAt: string | null;
   }>({ initialized: false, ready: false, revision: 0, finishedAt: null });
   const [grid, setGrid] = useState(albumColumns(4, window.innerWidth));
-  const [fallback, setFallback] = useState(false);
 
   const openLightbox = useCallback((session: LightboxSession) => {
     if (!wasLightboxOpenRef.current) {
@@ -316,11 +297,20 @@ function App() {
     setLightbox(session);
   }, []);
 
+  const openVideoPlayer = useCallback((source: PlaybackSource) => {
+    if (!wasLightboxOpenRef.current) {
+      lightboxOpenerRef.current = document.activeElement as HTMLElement | null;
+    }
+    setPlayerSource(source);
+  }, []);
+
+  const stageModalOpen = Boolean(lightbox || playerSource);
+
   // Coordinate inert background with post-close focus restoration so focus never lands on BODY.
   useLayoutEffect(() => {
     const el = shellWrapRef.current as
       (HTMLDivElement & { inert?: boolean }) | null;
-    if (lightbox) {
+    if (stageModalOpen) {
       if (el) el.inert = true;
       wasLightboxOpenRef.current = true;
       return;
@@ -343,7 +333,7 @@ function App() {
         fallbackTarget?.focus({ preventScroll: true });
       }
     }
-  }, [lightbox]);
+  }, [stageModalOpen]);
 
   const curationSummary = useCurationSummary();
 
@@ -532,7 +522,7 @@ function App() {
   useEffect(() => {
     if (locked !== false) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (lightbox || video || cinemaPlayer) return;
+      if (lightbox || playerSource) return;
       if (isGlobalSearchShortcut(e)) {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
@@ -540,7 +530,7 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [locked, lightbox, video, cinemaPlayer]);
+  }, [locked, lightbox, playerSource]);
 
   useEffect(() => {
     void auth
@@ -703,8 +693,7 @@ function App() {
       .then(() => {
         setLocked(true);
         setLightbox(null);
-        setVideo(null);
-        setCinemaPlayer(null);
+        setPlayerSource(null);
         setSearchOpen(false);
         pageCache.clear();
         navigate({ page: 'series', id: '', view: 'models' }, 'root');
@@ -892,7 +881,7 @@ function App() {
         label="Loading Folio"
         mark={
           <img
-            src="/logo-mark.png?v=0.4.4"
+            src="/logo-mark.png?v=0.5.0"
             alt=""
             width={80}
             height={80}
@@ -1035,13 +1024,13 @@ function App() {
         <SidebarBrand
           logo={
             <img
-              src="/logo-mark.png?v=0.4.4"
+              src="/logo-mark.png?v=0.5.0"
               alt="Folio"
               className="brand-mark-sm"
             />
           }
           name="Folio"
-          version="v0.4.4"
+          version="v0.5.0"
           action={
             inDrawer ? (
               <SidebarToggle
@@ -1292,7 +1281,7 @@ function App() {
                     onBack={handleBack}
                     backLabel={backLabel}
                     onPlayItem={(item, playlist) => {
-                      setCinemaPlayer({ item, playlist });
+                      openVideoPlayer({ kind: 'cinema', item, playlist });
                     }}
                     onLoaded={setLoadedTitle}
                     onError={handleError}
@@ -1330,9 +1319,12 @@ function App() {
                       )
                     }
                     onOpenAlbum={openAlbum}
-                    onOpenVideo={(v) => {
-                      setVideo(v);
-                      setFallback(false);
+                    onOpenVideo={(v, list) => {
+                      openVideoPlayer({
+                        kind: 'video',
+                        video: v,
+                        playlist: list,
+                      });
                     }}
                     onModelLoaded={setLoadedModel}
                     onError={handleError}
@@ -1380,9 +1372,12 @@ function App() {
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
                     onOpenAlbum={openAlbum}
-                    onOpenVideo={(v) => {
-                      setVideo(v);
-                      setFallback(false);
+                    onOpenVideo={(v, list) => {
+                      openVideoPlayer({
+                        kind: 'video',
+                        video: v,
+                        playlist: list,
+                      });
                     }}
                     onOpenImage={openImageList}
                     onError={handleError}
@@ -1408,9 +1403,12 @@ function App() {
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
                     onOpenAlbum={openAlbum}
-                    onOpenVideo={(v) => {
-                      setVideo(v);
-                      setFallback(false);
+                    onOpenVideo={(v, list) => {
+                      openVideoPlayer({
+                        kind: 'video',
+                        video: v,
+                        playlist: list,
+                      });
                     }}
                     onOpenImage={openImageList}
                     onError={handleError}
@@ -1451,69 +1449,45 @@ function App() {
         onSelectTitle={openTitle}
         onSelectAlbum={openAlbum}
         onSelectVideo={(v) => {
-          setVideo(v);
-          setFallback(false);
+          openVideoPlayer({ kind: 'video', video: v, playlist: [v] });
         }}
         onSelectImage={openImageList}
         onViewAll={(q) => navigate({ page: 'search', q })}
         onError={handleError}
       />
 
-      <Dialog
-        open={!!video}
-        onOpenChange={(open) => {
-          if (!open) setVideo(null);
-        }}
-      >
-        <DialogContent size="xl" onOpenAutoFocus={(e) => e.preventDefault()}>
-          <div className="video-dialog-header">
-            <DialogTitle>{video?.title || 'Film'}</DialogTitle>
-            {video && (
-              <CurationActions
-                kind="video"
-                id={video.id}
-                title={video.title}
-                liked={video.liked}
-                marked={video.marked}
-                variant="outline"
-              />
-            )}
-          </div>
-          {video && (
-            <VideoPlayer
-              video={video}
-              transcode={archiveData.capabilities?.videoTranscode}
-              fallback={fallback}
-              onError={() => setFallback(true)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
-
-      {cinemaPlayer && (
+      {playerSource && (
         <CinemaPlayer
           client={client}
-          item={cinemaPlayer.item}
-          playlist={cinemaPlayer.playlist}
-          onSelectItem={(next) =>
-            setCinemaPlayer((prev) =>
-              prev ? { ...prev, item: next } : { item: next, playlist: [next] },
+          source={playerSource}
+          onSelectCinemaItem={(next) =>
+            setPlayerSource((prev) =>
+              prev?.kind === 'cinema'
+                ? { ...prev, item: next }
+                : { kind: 'cinema', item: next, playlist: [next] },
+            )
+          }
+          onSelectVideo={(next) =>
+            setPlayerSource((prev) =>
+              prev?.kind === 'video'
+                ? { ...prev, video: next }
+                : { kind: 'video', video: next, playlist: [next] },
             )
           }
           onProgressChange={(itemId, progress) => {
-            setCinemaPlayer((prev) =>
-              prev
+            setPlayerSource((prev) =>
+              prev?.kind === 'cinema'
                 ? {
                     ...prev,
                     item:
                       prev.item.id === itemId
                         ? { ...prev.item, progress }
                         : prev.item,
-                    playlist: prev.playlist.map((p) =>
+                    playlist: prev.playlist?.map((p) =>
                       p.id === itemId ? { ...p, progress } : p,
                     ),
                   }
-                : null,
+                : prev,
             );
             setLoadedTitle((prev) =>
               prev
@@ -1526,7 +1500,7 @@ function App() {
                 : null,
             );
           }}
-          onClose={() => setCinemaPlayer(null)}
+          onClose={() => setPlayerSource(null)}
         />
       )}
 
