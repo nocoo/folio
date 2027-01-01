@@ -177,9 +177,9 @@ export class HlsSessionManager {
     dataDir,
     ffmpegBin,
     maxSessions = 2,
-    idleTimeoutMs = 90_000,
-    lookaheadSegments = 6,
-    resumeLeadSegments = 3,
+    idleTimeoutMs = 180_000,
+    lookaheadSegments = 20,
+    resumeLeadSegments = 12,
   }) {
     this.baseDir = path.join(dataDir, 'cache', 'hls');
     this.getFfmpegBin =
@@ -198,7 +198,7 @@ export class HlsSessionManager {
     file,
     plan,
     startSec = 0,
-    segmentDuration = 4,
+    segmentDuration = 6,
   }) {
     // Evict oldest session if we exceed concurrency cap (protects 4-core J3455)
     while (this.sessions.size >= this.maxSessions) {
@@ -283,30 +283,36 @@ export class HlsSessionManager {
     return s || null;
   }
 
-  async #countGeneratedSegments(dir) {
+  async #inspectSegments(dir) {
     try {
       const entries = await fs.readdir(dir);
       let maxSeg = -1;
+      let hasTempFile = false;
       for (const name of entries) {
+        if (name.endsWith('.tmp')) {
+          hasTempFile = true;
+          continue;
+        }
         const m = HLS_SEGMENT_RE.exec(name);
         if (m) {
           const n = Number(m[1]);
           if (n > maxSeg) maxSeg = n;
         }
       }
-      return maxSeg;
+      return { maxSeg, hasTempFile };
     } catch {
-      return -1;
+      return { maxSeg: -1, hasTempFile: false };
     }
   }
 
   async #checkLookahead(session) {
     if (session.exited || !session.child?.pid) return;
-    const maxGen = await this.#countGeneratedSegments(session.dir);
-    if (maxGen < 0) return;
+    const { maxSeg, hasTempFile } = await this.#inspectSegments(session.dir);
+    if (maxSeg < 0) return;
     const requested = Math.max(0, session.highestRequestedSeg);
-    const lead = maxGen - requested;
-    if (!session.paused && lead >= this.lookaheadSegments) {
+    const lead = maxSeg - requested;
+    // Never SIGSTOP while FFmpeg is mid-write on a .tmp file (prevents stalled segment renames).
+    if (!session.paused && !hasTempFile && lead >= this.lookaheadSegments) {
       try {
         process.kill(session.child.pid, 'SIGSTOP');
         session.paused = true;
@@ -334,7 +340,7 @@ export class HlsSessionManager {
     }
   }
 
-  async waitForFile(sessionId, filename, timeoutMs = 12_000) {
+  async waitForFile(sessionId, filename, timeoutMs = 20_000) {
     const session = this.get(sessionId);
     if (!session) return null;
 
@@ -354,6 +360,13 @@ export class HlsSessionManager {
         session.highestRequestedSeg = segNum;
       }
       this.#resumeIfPaused(session);
+    } else if (filename === 'index.m3u8') {
+      // Wake FFmpeg proactively on playlist polls when lookahead drops near threshold.
+      const { maxSeg } = await this.#inspectSegments(session.dir);
+      const lead = maxSeg - Math.max(0, session.highestRequestedSeg);
+      if (lead <= this.resumeLeadSegments) {
+        this.#resumeIfPaused(session);
+      }
     }
 
     const target = path.join(session.dir, filename);
@@ -366,8 +379,18 @@ export class HlsSessionManager {
         if (st.size > 0) {
           if (filename === 'index.m3u8') {
             const text = await fs.readFile(target, 'utf8');
-            // Wait until at least the first segment is listed so hls.js / Safari starts smoothly
-            if (text.includes('seg-')) return target;
+            const segMatches = text.match(/seg-\d{5}\.m4s/g) || [];
+            // On startup wait for 2 completed segments (12s runway) or completed stream,
+            // preventing single-fragment startup stutter without slowing short videos.
+            if (
+              segMatches.length >= 2 ||
+              (segMatches.length >= 1 &&
+                (session.exited ||
+                  text.includes('#EXT-X-ENDLIST') ||
+                  session.highestRequestedSeg >= 0))
+            ) {
+              return target;
+            }
           } else {
             return target;
           }

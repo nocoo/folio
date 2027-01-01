@@ -1248,6 +1248,7 @@ test('real FFmpeg HLS-fMP4 zero-copy remux streams segments and cleans up sessio
     expect(m3u8Res.status).toBe(200);
     const m3u8Text = await m3u8Res.text();
     expect(m3u8Text).toContain('#EXTM3U');
+    expect(m3u8Text).toContain('#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES');
     expect(m3u8Text).toContain('init.mp4');
     expect(m3u8Text).toContain('seg-00000.m4s');
 

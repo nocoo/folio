@@ -32,7 +32,23 @@ export function detectClientMediaCapabilities(
       ? env.mediaSource
       : typeof MediaSource !== 'undefined'
         ? MediaSource
-        : null;
+        : typeof self !== 'undefined' &&
+            'ManagedMediaSource' in self &&
+            (
+              self as unknown as {
+                ManagedMediaSource?: {
+                  isTypeSupported?: (mime: string) => boolean;
+                };
+              }
+            ).ManagedMediaSource
+          ? (
+              self as unknown as {
+                ManagedMediaSource: {
+                  isTypeSupported?: (mime: string) => boolean;
+                };
+              }
+            ).ManagedMediaSource
+          : null;
   const video =
     env.video !== undefined
       ? env.video
@@ -281,4 +297,222 @@ export function resolveSeekStrategy({
     }
   }
   return { type: 'restart_hls', startSec: clamped };
+}
+
+export type BufferGatePhase = 'startup' | 'rebuffering';
+
+export type BufferGateResult = {
+  ready: boolean;
+  pct: number;
+  targetSec: number;
+};
+
+/**
+ * Computes contiguous forward buffered seconds from `currentTime`,
+ * tolerating micro-gaps up to `holeToleranceSec` without inflating
+ * the number across a disjoint future range.
+ */
+export function computeContiguousBufferAhead(
+  ranges: readonly [number, number][],
+  currentTime: number,
+  holeToleranceSec = 0.5,
+): number {
+  if (!ranges.length || !Number.isFinite(currentTime)) return 0;
+  const pos = Math.max(0, currentTime);
+  const sorted = [...ranges]
+    .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e) && e > s)
+    .sort((a, b) => a[0] - b[0]);
+  if (!sorted.length) return 0;
+
+  let cursor = pos;
+  let matched = false;
+  for (const [start, end] of sorted) {
+    if (end <= cursor) continue;
+    if (start <= cursor + holeToleranceSec) {
+      cursor = Math.max(cursor, end);
+      matched = true;
+    } else {
+      break;
+    }
+  }
+  return matched ? Math.max(0, cursor - pos) : 0;
+}
+
+/**
+ * Shaka/YouTube-style rebuffering hysteresis gate: prevents stuttering
+ * "play 0.2s -> stall -> play 0.2s" loops by waiting for a healthy runway
+ * before starting or resuming playback.
+ */
+export function evaluateBufferGate({
+  phase,
+  bufferAheadSec,
+  durationSec,
+  currentTime,
+  isEnded = false,
+}: {
+  phase: BufferGatePhase;
+  bufferAheadSec: number;
+  durationSec: number;
+  currentTime: number;
+  isEnded?: boolean;
+}): BufferGateResult {
+  const safeAhead =
+    Number.isFinite(bufferAheadSec) && bufferAheadSec > 0 ? bufferAheadSec : 0;
+  const remaining =
+    Number.isFinite(durationSec) && durationSec > 0
+      ? Math.max(0, durationSec - Math.max(0, currentTime))
+      : Infinity;
+
+  const baseTarget = phase === 'startup' ? 2.5 : 4.0;
+  const shortClipCap =
+    Number.isFinite(durationSec) && durationSec > 0 && durationSec < 12
+      ? Math.min(1.0, durationSec * 0.4)
+      : baseTarget;
+  const targetSec = Math.max(
+    0.4,
+    Math.min(shortClipCap, Math.max(0.4, remaining - 0.5)),
+  );
+
+  if (isEnded || (Number.isFinite(remaining) && remaining <= 1.0)) {
+    return { ready: true, pct: 100, targetSec };
+  }
+  const pct = Math.min(100, Math.round((safeAhead / targetSec) * 100));
+  return {
+    ready: safeAhead >= targetSec,
+    pct,
+    targetSec,
+  };
+}
+
+export type HlsRecoveryAction =
+  | { action: 'ignore' }
+  | { action: 'retry_network'; delayMs: number; nextRetries: number }
+  | { action: 'recover_media'; swapAudio: boolean; nextRetries: number }
+  | { action: 'fatal'; message: string };
+
+export function decideHlsRecovery({
+  type,
+  fatal,
+  details,
+  networkRetries,
+  mediaRetries,
+  nowMs = Date.now(),
+  lastMediaRecoveryMs = 0,
+}: {
+  type: string;
+  fatal: boolean;
+  details?: string;
+  networkRetries: number;
+  mediaRetries: number;
+  nowMs?: number;
+  lastMediaRecoveryMs?: number;
+}): HlsRecoveryAction {
+  if (!fatal) return { action: 'ignore' };
+  if (type === 'networkError') {
+    if (networkRetries < 6) {
+      const delayMs = Math.min(4000, 400 * 2 ** networkRetries);
+      return {
+        action: 'retry_network',
+        delayMs,
+        nextRetries: networkRetries + 1,
+      };
+    }
+    return {
+      action: 'fatal',
+      message: `Network interrupted (${details || 'networkError'}). Check NAS connection or try an external player.`,
+    };
+  }
+  if (type === 'mediaError') {
+    // Reset media retry budget if previous recovery was over 30s ago.
+    const effectiveRetries =
+      lastMediaRecoveryMs > 0 && nowMs - lastMediaRecoveryMs > 30_000
+        ? 0
+        : mediaRetries;
+    if (effectiveRetries < 3) {
+      return {
+        action: 'recover_media',
+        swapAudio: effectiveRetries === 1,
+        nextRetries: effectiveRetries + 1,
+      };
+    }
+    return {
+      action: 'fatal',
+      message: `Media decode error (${details || 'mediaError'}). Try 1080p compatibility transcode or an external player.`,
+    };
+  }
+  return {
+    action: 'fatal',
+    message: `Stream playback error (${details || type || 'fatal'}). Try compatibility transcode or external player.`,
+  };
+}
+
+export function resolveHlsEngineOrder({
+  hlsJsSupported,
+  hlsNative,
+}: {
+  hlsJsSupported: boolean;
+  hlsNative: boolean;
+}): 'hls.js' | 'native' | 'unsupported' {
+  // Always prefer hls.js (MSE on Chrome/Firefox/Edge/macOS Safari, MMS on iOS 17.1+ Safari)
+  // over black-box native HLS so VOD-style EVENT streams never snap to live edge.
+  if (hlsJsSupported) return 'hls.js';
+  if (hlsNative) return 'native';
+  return 'unsupported';
+}
+
+/**
+ * Jellyfin/NAS-grade hls.js configuration:
+ * - Strictly anchored at startPosition=0 with live-edge chasing disabled
+ * - Deep forward buffer (60s-120s / 256MB for 4K remuxes) + bounded 45s back-buffer
+ * - Generous NAS HDD wake-up timeouts & exponential retry policies
+ */
+export function buildHlsConfig() {
+  const retryPolicy = {
+    maxNumRetry: 6,
+    retryDelayMs: 600,
+    maxRetryDelayMs: 4000,
+    backoff: 'exponential' as const,
+  };
+  return {
+    enableWorker: true,
+    preferManagedMediaSource: true,
+    lowLatencyMode: false,
+    startPosition: 0,
+    liveSyncDurationCount: 3,
+    liveMaxLatencyDurationCount: Number.POSITIVE_INFINITY,
+    maxLiveSyncPlaybackRate: 1,
+    maxBufferLength: 60,
+    maxMaxBufferLength: 120,
+    maxBufferSize: 256 * 1000 * 1000,
+    backBufferLength: 45,
+    maxBufferHole: 0.8,
+    nudgeOffset: 0.1,
+    nudgeMaxRetry: 8,
+    highBufferWatchdogPeriod: 2,
+    startFragPrefetch: true,
+    fragLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 20_000,
+        maxLoadTimeMs: 60_000,
+        timeoutRetry: retryPolicy,
+        errorRetry: retryPolicy,
+      },
+    },
+    manifestLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 20_000,
+        maxLoadTimeMs: 30_000,
+        timeoutRetry: retryPolicy,
+        errorRetry: retryPolicy,
+      },
+    },
+    playlistLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 20_000,
+        maxLoadTimeMs: 30_000,
+        timeoutRetry: retryPolicy,
+        errorRetry: retryPolicy,
+      },
+    },
+  };
 }

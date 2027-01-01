@@ -3473,12 +3473,23 @@ textarea {
 }
 
 .cp-center-spinner {
-  width: 68px;
-  height: 68px;
-  border-radius: 50%;
-  display: flex;
+  min-width: 68px;
+  min-height: 68px;
+  padding: 14px 20px;
+  border-radius: 999px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 10px;
+}
+
+.cp-buffer-status {
+  font-family: var(--basalt-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.92);
+  white-space: nowrap;
 }
 
 .cp-center-play {
@@ -3717,12 +3728,14 @@ textarea {
 .cp-buffer-fill {
   position: absolute;
   left: 0;
-  top: 50%;
-  height: 5px;
+  top: 20px;
+  height: 6px;
   transform: translateY(-50%);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.32);
   pointer-events: none;
+  z-index: 0;
+  transition: width 0.25s linear;
 }
 
 .cp-controls-row {

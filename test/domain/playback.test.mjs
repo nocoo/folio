@@ -7,6 +7,7 @@ import {
   inferResolutionLabel,
   isAudioCodecNative,
   isVideoCodecSupported,
+  normalizeHlsPlaylist,
   parseFfprobeOutput,
   resolveQualityPreset,
   selectBestAudioTrack,
@@ -269,10 +270,32 @@ test('decidePlaybackPlan selects optimal 4-tier zero-waste strategy across codec
   });
   expect(hlsArgs).toContain('-ss');
   expect(hlsArgs).toContain('120.000');
+  expect(hlsArgs).toContain('+genpts+discardcorrupt');
+  expect(hlsArgs).toContain('-avoid_negative_ts');
+  expect(hlsArgs).toContain('make_zero');
+  expect(hlsArgs).toContain(
+    'aresample=async=1:min_hard_comp=0.100000:first_pts=0',
+  );
   expect(hlsArgs).toContain('-tag:v');
   expect(hlsArgs).toContain('hvc1');
   expect(hlsArgs).toContain('hevc_metadata=remove_dovi=1');
   expect(hlsArgs).toContain('independent_segments+temp_file');
+
+  // normalizeHlsPlaylist anchors EVENT playlists at 0.0s so Safari / hls.js never snap to live edge
+  const rawM3u8 =
+    '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:6.0,\nseg-00000.m4s\n';
+  const anchored = normalizeHlsPlaylist(rawM3u8);
+  expect(anchored).toContain(
+    '#EXT-X-VERSION:7\n#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES\n',
+  );
+  expect(normalizeHlsPlaylist(anchored)).toBe(anchored);
+  expect(
+    normalizeHlsPlaylist('#EXTM3U\n#EXTINF:6.0,\nseg-00000.m4s'),
+  ).toContain('#EXTM3U\n#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES\n');
+  expect(normalizeHlsPlaylist('seg-00000.m4s')).toContain(
+    '#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES\nseg-00000.m4s',
+  );
+  expect(normalizeHlsPlaylist('')).toBe('');
 
   // Tier 4: Bandwidth-saver quality cap (720p) or client without HEVC -> libx264 transcode
   const capped = decidePlaybackPlan({

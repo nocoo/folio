@@ -172,7 +172,11 @@ export async function sendFile(
   res.writeHead(res.statusCode, headers);
   if (req.method === 'HEAD' || stat.size === 0) return res.end();
   const { createReadStream } = await import('node:fs');
-  const stream = createReadStream(file, { start, end });
+  const stream = createReadStream(file, {
+    start,
+    end,
+    highWaterMark: 256 * 1024,
+  });
   stream.on('error', () => res.destroy());
   res.on('close', () => stream.destroy());
   stream.pipe(res);

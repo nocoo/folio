@@ -493,15 +493,40 @@ export function decidePlaybackPlan({
   };
 }
 
+export function normalizeHlsPlaylist(manifestText) {
+  if (!manifestText || typeof manifestText !== 'string') return '';
+  if (manifestText.includes('#EXT-X-START:')) return manifestText;
+  const lines = manifestText.split(/\r?\n/);
+  const versionIdx = lines.findIndex((l) => l.startsWith('#EXT-X-VERSION:'));
+  const startTag = '#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES';
+  if (versionIdx !== -1) {
+    lines.splice(versionIdx + 1, 0, startTag);
+    return lines.join('\n');
+  }
+  const headerIdx = lines.findIndex((l) => l.startsWith('#EXTM3U'));
+  if (headerIdx !== -1) {
+    lines.splice(headerIdx + 1, 0, startTag);
+    return lines.join('\n');
+  }
+  return `${startTag}\n${manifestText}`;
+}
+
 export function buildFfmpegHlsArgs({
   file,
   plan,
   outDir,
   startSec = 0,
-  segmentDuration = 4,
+  segmentDuration = 6,
 }) {
   const safeStart = Math.max(0, Number(startSec) || 0);
-  const args = ['-nostdin', '-hide_banner', '-loglevel', 'error'];
+  const args = [
+    '-nostdin',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-fflags',
+    '+genpts+discardcorrupt',
+  ];
 
   if (safeStart > 0) {
     args.push('-ss', safeStart.toFixed(3));
@@ -513,7 +538,18 @@ export function buildFfmpegHlsArgs({
   } else {
     args.push('-map', '0:a:0?');
   }
-  args.push('-sn', '-dn');
+  args.push(
+    '-sn',
+    '-dn',
+    '-avoid_negative_ts',
+    'make_zero',
+    '-max_muxing_queue_size',
+    '2048',
+    '-muxdelay',
+    '0',
+    '-muxpreload',
+    '0',
+  );
 
   if (plan.videoAction === 'copy') {
     args.push('-c:v', 'copy');
@@ -541,10 +577,8 @@ export function buildFfmpegHlsArgs({
       `${rate * 2}k`,
       '-pix_fmt',
       'yuv420p',
-      '-g',
-      String(segmentDuration * 24),
-      '-keyint_min',
-      String(segmentDuration * 24),
+      '-force_key_frames',
+      `expr:gte(t,n_forced*${segmentDuration})`,
       '-sc_threshold',
       '0',
       '-threads',
@@ -556,7 +590,18 @@ export function buildFfmpegHlsArgs({
     args.push('-c:a', 'copy');
   } else {
     const audioRate = plan.mode === 'transcode' ? 160 : 192;
-    args.push('-c:a', 'aac', '-ac', '2', '-b:a', `${audioRate}k`);
+    args.push(
+      '-c:a',
+      'aac',
+      '-ac',
+      '2',
+      '-ar',
+      '48000',
+      '-b:a',
+      `${audioRate}k`,
+      '-af',
+      'aresample=async=1:min_hard_comp=0.100000:first_pts=0',
+    );
   }
 
   args.push(

@@ -41,12 +41,14 @@ import {
   archiveViewModel,
   authViewModel,
   buildContainerOptions,
+  buildHlsConfig,
   buildKindOptions,
   buildPosterTheme,
   buildResolutionOptions,
   cinemaSortFields,
   clampSubtitleOffset,
   clearVisibleValues,
+  computeContiguousBufferAhead,
   computeFabDodgeOffset,
   computeMasonryAspect,
   computeMasonryPositions,
@@ -58,11 +60,13 @@ import {
   createPageStateCache,
   curationKey,
   curationViewModel,
+  decideHlsRecovery,
   detectClientMediaCapabilities,
   emptyArchive,
   emptyCurationSummary,
   emptyPage,
   emptySearchResponse,
+  evaluateBufferGate,
   extractPosterMonogram,
   filterMultiOptions,
   findActiveCues,
@@ -98,6 +102,7 @@ import {
   parseWebVtt,
   PLAYER_SPEEDS,
   resolveFallbackBackRoute,
+  resolveHlsEngineOrder,
   resolveInternalHref,
   resolveResumeCandidate,
   resolveSeekStrategy,
@@ -1780,4 +1785,174 @@ test('cinema poster themes, monograms, episode display, and cinema grid columns'
   expect(resolveGridColumns(1140, 1440, 'gallery')).toBe(5);
   expect(resolveGridColumns(600, 720, 'cinema')).toBe(3);
   expect(resolveGridColumns(360, 390, 'cinema')).toBe(2);
+});
+
+test('buffer hysteresis gate, contiguous buffer calculation, hls.js config and 3-tier recovery', () => {
+  // Contiguous buffer ignores disjoint future ranges separated by holes > 0.5s
+  expect(computeContiguousBufferAhead([], 10)).toBe(0);
+  expect(
+    computeContiguousBufferAhead(
+      [
+        [0, 12],
+        [12.3, 25],
+        [40, 60],
+      ],
+      10,
+    ),
+  ).toBeCloseTo(15, 3);
+  expect(computeContiguousBufferAhead([[20, 40]], 10)).toBe(0);
+
+  // Startup & rebuffer hysteresis gates
+  const startWait = evaluateBufferGate({
+    phase: 'startup',
+    bufferAheadSec: 1.25,
+    durationSec: 3600,
+    currentTime: 0,
+  });
+  expect(startWait.ready).toBe(false);
+  expect(startWait.pct).toBe(50);
+
+  const startReady = evaluateBufferGate({
+    phase: 'startup',
+    bufferAheadSec: 3.0,
+    durationSec: 3600,
+    currentTime: 0,
+  });
+  expect(startReady.ready).toBe(true);
+  expect(startReady.pct).toBe(100);
+
+  const rebufWait = evaluateBufferGate({
+    phase: 'rebuffering',
+    bufferAheadSec: 2.0,
+    durationSec: 3600,
+    currentTime: 100,
+  });
+  expect(rebufWait.ready).toBe(false);
+  expect(rebufWait.targetSec).toBe(4.0);
+
+  const rebufReady = evaluateBufferGate({
+    phase: 'rebuffering',
+    bufferAheadSec: 4.2,
+    durationSec: 3600,
+    currentTime: 100,
+  });
+  expect(rebufReady.ready).toBe(true);
+
+  // Short clips (<12s) and near-end release immediately without hanging
+  expect(
+    evaluateBufferGate({
+      phase: 'startup',
+      bufferAheadSec: 1.1,
+      durationSec: 6,
+      currentTime: 0,
+    }).ready,
+  ).toBe(true);
+  expect(
+    evaluateBufferGate({
+      phase: 'rebuffering',
+      bufferAheadSec: 0.2,
+      durationSec: 100,
+      currentTime: 99.4,
+    }).ready,
+  ).toBe(true);
+
+  // 3-tier recovery state machine
+  expect(
+    decideHlsRecovery({
+      type: 'mediaError',
+      fatal: false,
+      networkRetries: 0,
+      mediaRetries: 0,
+    }),
+  ).toEqual({ action: 'ignore' });
+  expect(
+    decideHlsRecovery({
+      type: 'networkError',
+      fatal: true,
+      networkRetries: 0,
+      mediaRetries: 0,
+    }),
+  ).toEqual({ action: 'retry_network', delayMs: 400, nextRetries: 1 });
+  expect(
+    decideHlsRecovery({
+      type: 'networkError',
+      fatal: true,
+      details: 'fragLoadError',
+      networkRetries: 6,
+      mediaRetries: 0,
+    }).action,
+  ).toBe('fatal');
+  expect(
+    decideHlsRecovery({
+      type: 'mediaError',
+      fatal: true,
+      networkRetries: 0,
+      mediaRetries: 0,
+      nowMs: 1000,
+      lastMediaRecoveryMs: 0,
+    }),
+  ).toEqual({ action: 'recover_media', swapAudio: false, nextRetries: 1 });
+  expect(
+    decideHlsRecovery({
+      type: 'mediaError',
+      fatal: true,
+      networkRetries: 0,
+      mediaRetries: 1,
+      nowMs: 5000,
+      lastMediaRecoveryMs: 1000,
+    }),
+  ).toEqual({ action: 'recover_media', swapAudio: true, nextRetries: 2 });
+  // Resets media retry budget after 30s healthy playback window
+  expect(
+    decideHlsRecovery({
+      type: 'mediaError',
+      fatal: true,
+      networkRetries: 0,
+      mediaRetries: 3,
+      nowMs: 50_000,
+      lastMediaRecoveryMs: 10_000,
+    }),
+  ).toEqual({ action: 'recover_media', swapAudio: false, nextRetries: 1 });
+  expect(
+    decideHlsRecovery({
+      type: 'mediaError',
+      fatal: true,
+      networkRetries: 0,
+      mediaRetries: 3,
+      nowMs: 15_000,
+      lastMediaRecoveryMs: 10_000,
+    }).action,
+  ).toBe('fatal');
+  expect(
+    decideHlsRecovery({
+      type: 'otherError',
+      fatal: true,
+      networkRetries: 0,
+      mediaRetries: 0,
+    }).action,
+  ).toBe('fatal');
+
+  // Engine priority always prefers hls.js (MSE/MMS) over native black-box HLS
+  expect(resolveHlsEngineOrder({ hlsJsSupported: true, hlsNative: true })).toBe(
+    'hls.js',
+  );
+  expect(
+    resolveHlsEngineOrder({ hlsJsSupported: false, hlsNative: true }),
+  ).toBe('native');
+  expect(
+    resolveHlsEngineOrder({ hlsJsSupported: false, hlsNative: false }),
+  ).toBe('unsupported');
+
+  // Tuned hls.js config prevents live-edge jumps and allocates deep 4K buffers
+  const cfg = buildHlsConfig();
+  expect(cfg.startPosition).toBe(0);
+  expect(cfg.liveSyncDurationCount).toBe(3);
+  expect(cfg.liveMaxLatencyDurationCount).toBe(Number.POSITIVE_INFINITY);
+  expect(cfg.liveMaxLatencyDurationCount).toBeGreaterThan(
+    cfg.liveSyncDurationCount,
+  );
+  expect(cfg.maxLiveSyncPlaybackRate).toBe(1);
+  expect(cfg.maxBufferLength).toBeGreaterThanOrEqual(60);
+  expect(cfg.maxBufferSize).toBeGreaterThanOrEqual(200_000_000);
+  expect(cfg.backBufferLength).toBe(45);
 });

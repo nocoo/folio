@@ -9,6 +9,7 @@ import {
   buildExternalPlayerUrls,
   decidePlaybackPlan,
   inferResolutionLabel,
+  normalizeHlsPlaylist,
   signPlaybackToken,
   verifyPlaybackToken,
 } from '../domain/playback.mjs';
@@ -207,7 +208,7 @@ export async function createApp(options = {}) {
     dataDir,
     ffmpegBin: getFfmpeg,
     maxSessions: options.maxHlsSessions ?? 2,
-    idleTimeoutMs: options.hlsIdleTimeoutMs ?? 90_000,
+    idleTimeoutMs: options.hlsIdleTimeoutMs ?? 180_000,
   });
   const embeddedSubs = new EmbeddedSubtitleExtractor({
     dataDir,
@@ -801,8 +802,9 @@ export async function createApp(options = {}) {
         const file = await hls.waitForFile(sid, asset);
         if (!file) return json(res, 404, { error: 'HLS asset not available' });
         if (asset === 'index.m3u8') {
-          const text = await fs.readFile(file);
-          return sendBuffer(req, res, text, {
+          const raw = await fs.readFile(file, 'utf8');
+          const normalized = normalizeHlsPlaylist(raw);
+          return sendBuffer(req, res, Buffer.from(normalized, 'utf8'), {
             contentType: 'application/vnd.apple.mpegurl',
             extraHeaders: { 'Cache-Control': 'no-store' },
           });

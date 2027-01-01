@@ -44,12 +44,17 @@ import type {
   WatchProgress,
 } from '../api/types';
 import {
+  type BufferGatePhase,
   PLAYER_SPEEDS,
   type SubtitleSize,
   type WebVttCue,
+  buildHlsConfig,
   clampSubtitleOffset,
+  computeContiguousBufferAhead,
   computeProgressRatio,
+  decideHlsRecovery,
   detectClientMediaCapabilities,
+  evaluateBufferGate,
   findActiveCues,
   formatBitrate,
   formatClock,
@@ -57,6 +62,7 @@ import {
   formatPlaybackModeBadge,
   formatRemainingClock,
   parseWebVtt,
+  resolveHlsEngineOrder,
   resolveSeekStrategy,
   splitBilingualLines,
 } from '../viewmodels';
@@ -65,6 +71,9 @@ import { useCurationItem } from './curation-context';
 type HlsInstance = {
   loadSource(url: string): void;
   attachMedia(video: HTMLVideoElement): void;
+  startLoad(startPosition?: number): void;
+  recoverMediaError(): void;
+  swapAudioCodec(): void;
   on(event: string, cb: (...args: unknown[]) => void): void;
   destroy(): void;
 };
@@ -100,18 +109,33 @@ export function CinemaPlayer({
   const lastSavedPosRef = useRef<number>(-1);
   const pendingResumeRef = useRef<number | null>(null);
   const launchSeqRef = useRef<number>(0);
+  const userPausedRef = useRef<boolean>(false);
+  const gatePhaseRef = useRef<BufferGatePhase | null>(null);
+  const gateWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hlsEndedRef = useRef<boolean>(false);
+  const scrubValueRef = useRef<number | null>(null);
+  const recoveryStateRef = useRef({
+    networkRetries: 0,
+    mediaRetries: 0,
+    lastMediaRecoveryMs: 0,
+  });
 
   const clientCaps = useMemo(() => detectClientMediaCapabilities(), []);
 
   const [session, setSession] = useState<PlaybackSessionResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [buffering, setBuffering] = useState(false);
+  const [bufferPct, setBufferPct] = useState<number>(0);
+  const [bufferAhead, setBufferAhead] = useState<number>(0);
+  const [engineLabel, setEngineLabel] = useState<string>('');
+  const [stallCount, setStallCount] = useState<number>(0);
+  const [recoveryCount, setRecoveryCount] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(item.durationSec || 0);
-  const [bufferedEnd, setBufferedEnd] = useState(0);
   const [scrubValue, setScrubValue] = useState<number | null>(null);
   const [showRemaining, setShowRemaining] = useState(false);
 
@@ -190,7 +214,89 @@ export function CinemaPlayer({
     [client, item.id, onProgressChange],
   );
 
+  const clearGateWatchdog = useCallback(() => {
+    if (gateWatchdogRef.current) {
+      clearTimeout(gateWatchdogRef.current);
+      gateWatchdogRef.current = null;
+    }
+  }, []);
+
+  const readBufferRanges = useCallback((video: HTMLVideoElement) => {
+    const ranges: [number, number][] = [];
+    for (let i = 0; i < video.buffered.length; i++) {
+      ranges.push([video.buffered.start(i), video.buffered.end(i)]);
+    }
+    return ranges;
+  }, []);
+
+  const syncBufferMetrics = useCallback(
+    (video: HTMLVideoElement) => {
+      const ranges = readBufferRanges(video);
+      const ahead = computeContiguousBufferAhead(ranges, video.currentTime);
+      setBufferAhead(ahead);
+      const phase = gatePhaseRef.current;
+      if (!phase) return ahead;
+
+      const s = sessionRef.current;
+      const totalDur = s?.durationSec || video.duration || duration || 0;
+      const absNow = (s?.startOffset || 0) + (video.currentTime || 0);
+      const gate = evaluateBufferGate({
+        phase,
+        bufferAheadSec: ahead,
+        durationSec: totalDur,
+        currentTime: absNow,
+        isEnded: video.ended || hlsEndedRef.current,
+      });
+      setBufferPct(gate.pct);
+
+      // Release once target runway is buffered (or browser reports HAVE_ENOUGH_DATA).
+      if (gate.ready || video.readyState >= 4) {
+        gatePhaseRef.current = null;
+        clearGateWatchdog();
+        setBuffering(false);
+        setBufferPct(100);
+        if (!userPausedRef.current && video.paused) {
+          void video.play().catch(() => {});
+        }
+      }
+      return ahead;
+    },
+    [clearGateWatchdog, duration, readBufferRanges],
+  );
+
+  const armBufferGate = useCallback(
+    (phase: BufferGatePhase, video: HTMLVideoElement) => {
+      gatePhaseRef.current = phase;
+      setBuffering(true);
+      setBufferPct(0);
+      clearGateWatchdog();
+      // Safety release if video reaches HAVE_FUTURE_DATA (readyState >= 3) on slow networks.
+      gateWatchdogRef.current = setTimeout(() => {
+        gateWatchdogRef.current = null;
+        if (gatePhaseRef.current === phase) {
+          const v = videoRef.current;
+          if (v && v.readyState >= 3) {
+            gatePhaseRef.current = null;
+            setBuffering(false);
+            if (!userPausedRef.current && v.paused) {
+              void v.play().catch(() => {});
+            }
+          }
+        }
+      }, 3500);
+      syncBufferMetrics(video);
+    },
+    [clearGateWatchdog, syncBufferMetrics],
+  );
+
   const destroyHlsClient = useCallback(() => {
+    clearGateWatchdog();
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    gatePhaseRef.current = null;
+    hlsEndedRef.current = false;
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
@@ -201,7 +307,7 @@ export function CinemaPlayer({
       v.removeAttribute('src');
       v.load();
     }
-  }, []);
+  }, [clearGateWatchdog]);
 
   const closeActiveServerSession = useCallback(
     (sid: string | null, useBeacon = false) => {
@@ -339,7 +445,11 @@ export function CinemaPlayer({
     setAudioIndex(null);
     setUpNextDismissed(false);
     setResumeBannerSec(null);
-    setBufferedEnd(0);
+    setBufferAhead(0);
+    setBufferPct(0);
+    setStallCount(0);
+    setRecoveryCount(0);
+    userPausedRef.current = false;
     void launchSession({
       nextQuality: 'auto',
       nextAudioIndex: null,
@@ -383,58 +493,131 @@ export function CinemaPlayer({
     if (!video || !session || session.protocol === 'external') return;
     destroyHlsClient();
     let cancelled = false;
+    recoveryStateRef.current = {
+      networkRetries: 0,
+      mediaRetries: 0,
+      lastMediaRecoveryMs: 0,
+    };
+    setBufferAhead(0);
+    setBufferPct(0);
 
     const attach = async () => {
-      setBuffering(true);
+      armBufferGate('startup', video);
       if (session.protocol === 'progressive') {
+        setEngineLabel('Direct Range 206');
         video.src = session.streamUrl;
         video.load();
-        void video.play().catch(() => {});
-        return;
-      }
-
-      // HLS-fMP4: Safari native HLS or lazy-loaded hls.js with tight bandwidth caps
-      if (clientCaps.hlsNative) {
-        video.src = session.streamUrl;
-        video.load();
-        void video.play().catch(() => {});
         return;
       }
 
       const mod = await import('hls.js');
       if (cancelled) return;
       const HlsCtor = mod.default;
-      if (!HlsCtor.isSupported()) {
+      const engine = resolveHlsEngineOrder({
+        hlsJsSupported: HlsCtor.isSupported(),
+        hlsNative: clientCaps.hlsNative,
+      });
+
+      if (engine === 'native') {
+        setEngineLabel('Native HLS');
         video.src = session.streamUrl;
         video.load();
-        void video.play().catch(() => {});
         return;
       }
 
-      const hls = new HlsCtor({
-        enableWorker: true,
-        lowLatencyMode: false,
-        maxBufferLength: 20,
-        maxMaxBufferLength: 30,
-        maxBufferSize: 60 * 1000 * 1000,
-        startFragPrefetch: true,
-        backBufferLength: 20,
-      });
+      if (engine === 'unsupported') {
+        gatePhaseRef.current = null;
+        clearGateWatchdog();
+        setBuffering(false);
+        setErrorMsg(
+          'This browser does not support HLS playback. Open the stream in IINA, Infuse, or VLC.',
+        );
+        return;
+      }
+
+      // On iOS 17.1+ Safari ManagedMediaSource (no standard MediaSource), disableRemotePlayback
+      // is required by WebKit before attaching a ManagedMediaSource buffer.
+      const usingMms =
+        typeof MediaSource === 'undefined' &&
+        typeof self !== 'undefined' &&
+        'ManagedMediaSource' in self;
+      if (usingMms) {
+        (
+          video as HTMLVideoElement & { disableRemotePlayback?: boolean }
+        ).disableRemotePlayback = true;
+      }
+      setEngineLabel(usingMms ? 'hls.js (MMS)' : 'hls.js (MSE)');
+
+      const hls = new HlsCtor(buildHlsConfig());
       hlsRef.current = hls as unknown as HlsInstance;
       hls.loadSource(session.streamUrl);
       hls.attachMedia(video);
+
       hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
-        if (!cancelled) void video.play().catch(() => {});
+        if (cancelled) return;
+        syncBufferMetrics(video);
       });
+
+      hls.on(HlsCtor.Events.LEVEL_UPDATED, (_ev, data) => {
+        if (cancelled) return;
+        const details = (data as { details?: { live?: boolean } })?.details;
+        if (details && details.live === false) {
+          hlsEndedRef.current = true;
+          syncBufferMetrics(video);
+        }
+      });
+
+      hls.on(HlsCtor.Events.FRAG_BUFFERED, () => {
+        if (cancelled) return;
+        // Reset network retry counter on any healthy buffered segment.
+        recoveryStateRef.current.networkRetries = 0;
+        syncBufferMetrics(video);
+      });
+
       hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
         if (cancelled) return;
-        const detail = data as { fatal?: boolean; details?: string };
-        if (detail?.fatal) {
-          setErrorMsg(
-            `Stream playback error (${detail.details || 'fatal'}). Try compatibility transcode or external player.`,
-          );
-          setBuffering(false);
+        const detail = data as {
+          type?: string;
+          fatal?: boolean;
+          details?: string;
+        };
+        const decision = decideHlsRecovery({
+          type: detail?.type || '',
+          fatal: Boolean(detail?.fatal),
+          details: detail?.details,
+          networkRetries: recoveryStateRef.current.networkRetries,
+          mediaRetries: recoveryStateRef.current.mediaRetries,
+          nowMs: Date.now(),
+          lastMediaRecoveryMs: recoveryStateRef.current.lastMediaRecoveryMs,
+        });
+
+        if (decision.action === 'ignore') return;
+        if (decision.action === 'retry_network') {
+          recoveryStateRef.current.networkRetries = decision.nextRetries;
+          setRecoveryCount((c) => c + 1);
+          setBuffering(true);
+          if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (!cancelled) hlsRef.current?.startLoad();
+          }, decision.delayMs);
+          return;
         }
+        if (decision.action === 'recover_media') {
+          recoveryStateRef.current.mediaRetries = decision.nextRetries;
+          recoveryStateRef.current.lastMediaRecoveryMs = Date.now();
+          setRecoveryCount((c) => c + 1);
+          setBuffering(true);
+          if (decision.swapAudio) {
+            hlsRef.current?.swapAudioCodec();
+          }
+          hlsRef.current?.recoverMediaError();
+          return;
+        }
+        gatePhaseRef.current = null;
+        clearGateWatchdog();
+        setErrorMsg(decision.message);
+        setBuffering(false);
       });
     };
 
@@ -443,7 +626,14 @@ export function CinemaPlayer({
       cancelled = true;
       destroyHlsClient();
     };
-  }, [session, clientCaps.hlsNative, destroyHlsClient]);
+  }, [
+    session,
+    clientCaps.hlsNative,
+    destroyHlsClient,
+    armBufferGate,
+    clearGateWatchdog,
+    syncBufferMetrics,
+  ]);
 
   // Load selected WebVTT subtitle cues (zero re-fetch when offset changes!)
   useEffect(() => {
@@ -504,14 +694,22 @@ export function CinemaPlayer({
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
+      userPausedRef.current = false;
+      gatePhaseRef.current = null;
+      clearGateWatchdog();
+      setBuffering(false);
       void v.play().catch(() => {});
       flashFeedback('Play');
     } else {
+      userPausedRef.current = true;
+      gatePhaseRef.current = null;
+      clearGateWatchdog();
+      setBuffering(false);
       v.pause();
       flashFeedback('Paused');
     }
     wakeControls();
-  }, [flashFeedback, wakeControls]);
+  }, [clearGateWatchdog, flashFeedback, wakeControls]);
 
   const seekTo = useCallback(
     (targetSec: number) => {
@@ -882,8 +1080,28 @@ export function CinemaPlayer({
     })),
   ];
 
+  // Commit timeline scrub even if pointer releases outside the slider thumb
+  useEffect(() => {
+    if (scrubValue === null) return;
+    const commit = () => {
+      const target = scrubValueRef.current;
+      if (target === null) return;
+      scrubValueRef.current = null;
+      setScrubValue(null);
+      seekTo(target);
+    };
+    window.addEventListener('pointerup', commit);
+    window.addEventListener('pointercancel', commit);
+    return () => {
+      window.removeEventListener('pointerup', commit);
+      window.removeEventListener('pointercancel', commit);
+    };
+  }, [scrubValue, seekTo]);
+
   const bufferedPct =
-    duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+    duration > 0
+      ? Math.min(100, ((currentTime + bufferAhead) / duration) * 100)
+      : 0;
 
   return (
     <div
@@ -898,12 +1116,13 @@ export function CinemaPlayer({
       onMouseMove={wakeControls}
       onTouchStart={wakeControls}
     >
-      {/* Live video element marked as Glisse optical backdrop */}
+      {/* Live video element marked as Glisse optical backdrop only while HUD is visible */}
       {session && session.protocol !== 'external' && (
         <video
           ref={videoRef}
-          data-glisse-backdrop=""
+          data-glisse-backdrop={controlsVisible ? '' : undefined}
           className="cp-video"
+          preload="auto"
           playsInline
           onClick={togglePlay}
           onDoubleClick={toggleFullscreen}
@@ -920,7 +1139,34 @@ export function CinemaPlayer({
               const target = pendingResumeRef.current;
               pendingResumeRef.current = null;
               v.currentTime = target;
+            } else if (
+              session.protocol === 'hls' &&
+              engineLabel === 'Native HLS' &&
+              v.currentTime > 1.5
+            ) {
+              // Legacy Safari native HLS fallback: clamp live-edge snap back to start
+              v.currentTime = 0;
             }
+            syncBufferMetrics(v);
+          }}
+          onProgress={(e) => {
+            syncBufferMetrics(e.currentTarget);
+          }}
+          onCanPlay={(e) => {
+            syncBufferMetrics(e.currentTarget);
+          }}
+          onCanPlayThrough={(e) => {
+            const v = e.currentTarget;
+            if (gatePhaseRef.current) {
+              gatePhaseRef.current = null;
+              clearGateWatchdog();
+              setBuffering(false);
+              setBufferPct(100);
+              if (!userPausedRef.current && v.paused) {
+                void v.play().catch(() => {});
+              }
+            }
+            syncBufferMetrics(v);
           }}
           onPlay={() => {
             setPlaying(true);
@@ -928,6 +1174,8 @@ export function CinemaPlayer({
             wakeControls();
           }}
           onPause={() => {
+            // Do not treat internal rebuffer hysteresis pauses as user pauses.
+            if (gatePhaseRef.current === 'rebuffering') return;
             setPlaying(false);
             setControlsVisible(true);
             const v = videoRef.current;
@@ -939,19 +1187,40 @@ export function CinemaPlayer({
               );
             }
           }}
-          onWaiting={() => setBuffering(true)}
-          onPlaying={() => setBuffering(false)}
-          onCanPlay={() => setBuffering(false)}
+          onWaiting={(e) => {
+            const v = e.currentTarget;
+            if (userPausedRef.current || v.seeking) {
+              setBuffering(true);
+              return;
+            }
+            const ahead = syncBufferMetrics(v);
+            const s = sessionRef.current;
+            const totalDur = s?.durationSec || v.duration || duration || 0;
+            const absNow = (s?.startOffset || 0) + (v.currentTime || 0);
+            const remaining = totalDur > 0 ? totalDur - absNow : Infinity;
+            if (ahead < 0.75 && remaining > 2.5 && !hlsEndedRef.current) {
+              setStallCount((c) => c + 1);
+              if (!v.paused) {
+                v.pause();
+              }
+              armBufferGate('rebuffering', v);
+            } else {
+              setBuffering(true);
+            }
+          }}
+          onPlaying={(e) => {
+            gatePhaseRef.current = null;
+            clearGateWatchdog();
+            setPlaying(true);
+            setBuffering(false);
+            syncBufferMetrics(e.currentTarget);
+          }}
           onTimeUpdate={(e) => {
             const v = e.currentTarget;
             const s = sessionRef.current;
             const absTime = (s?.startOffset || 0) + (v.currentTime || 0);
             setCurrentTime(absTime);
-            if (v.buffered.length > 0) {
-              const end =
-                (s?.startOffset || 0) + v.buffered.end(v.buffered.length - 1);
-              setBufferedEnd(end);
-            }
+            syncBufferMetrics(v);
           }}
           onEnded={() => {
             setPlaying(false);
@@ -1122,7 +1391,8 @@ export function CinemaPlayer({
           <dl className="cp-stats-grid">
             <dt>Engine</dt>
             <dd>
-              {modeBadge} ({session.protocol.toUpperCase()})
+              {modeBadge}
+              {engineLabel ? ` · ${engineLabel}` : ''}
             </dd>
             <dt>Video</dt>
             <dd>
@@ -1133,7 +1403,11 @@ export function CinemaPlayer({
             <dt>Bitrate</dt>
             <dd>{formatBitrate(session.bitrate) || 'Auto'}</dd>
             <dt>Buffer</dt>
-            <dd>{Math.max(0, Math.round(bufferedEnd - currentTime))}s ahead</dd>
+            <dd>
+              {bufferAhead.toFixed(1)}s ahead
+              {stallCount > 0 ? ` · ${stallCount} stalls` : ''}
+              {recoveryCount > 0 ? ` · ${recoveryCount} recoveries` : ''}
+            </dd>
             {session.reasons.length > 0 && (
               <>
                 <dt>Decision</dt>
@@ -1151,6 +1425,11 @@ export function CinemaPlayer({
           session?.protocol !== 'external' && (
             <Glass variant="clear" className="cp-center-spinner">
               <GlisseSpinner size="lg" aria-label="Buffering video" />
+              {!loading && bufferPct > 0 && bufferPct < 100 && (
+                <span className="cp-buffer-status">
+                  Buffering {bufferPct}% · {bufferAhead.toFixed(1)}s
+                </span>
+              )}
             </Glass>
           )}
 
@@ -1312,22 +1591,17 @@ export function CinemaPlayer({
                   Math.round(displayTime),
                 )}
                 onValueChange={(val) => {
+                  scrubValueRef.current = val;
                   setScrubValue(val);
                   wakeControls();
                 }}
-                onPointerUp={() => {
-                  if (scrubValue !== null) {
-                    const target = scrubValue;
-                    setScrubValue(null);
-                    seekTo(target);
-                  }
-                }}
                 onKeyUp={(e) => {
                   if (
-                    scrubValue !== null &&
+                    scrubValueRef.current !== null &&
                     (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
                   ) {
-                    const target = scrubValue;
+                    const target = scrubValueRef.current;
+                    scrubValueRef.current = null;
                     setScrubValue(null);
                     seekTo(target);
                   }
