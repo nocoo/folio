@@ -3,7 +3,7 @@ import type { PageResult } from '../api/types';
 export const PAGE_SIZE = 100;
 export const MAX_PAGE_SIZE = 200;
 
-export type GridKind = 'gallery' | 'photo';
+export type GridKind = 'gallery' | 'photo' | 'cinema';
 
 const FALLBACK_COLUMNS = 5;
 
@@ -22,6 +22,13 @@ export function resolveGridColumns(
 
   if (kind === 'photo') {
     return Math.max(1, Math.floor((safeWidth + 12) / (180 + 12)));
+  }
+
+  if (kind === 'cinema') {
+    const isCompact = safeViewport > 0 && safeViewport <= 900;
+    const minWidth = isCompact ? 188 : 240;
+    const gap = isCompact ? 14 : 20;
+    return Math.max(1, Math.floor((safeWidth + gap) / (minWidth + gap)));
   }
 
   const isCompact = safeViewport > 0 && safeViewport <= 767;

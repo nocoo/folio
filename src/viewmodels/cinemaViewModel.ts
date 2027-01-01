@@ -216,3 +216,218 @@ export function formatSubtitleSummary(
   }
   return title.subtitleCount > 1 ? `${title.subtitleCount} subs` : 'Sub';
 }
+
+export type PosterPalette = {
+  id: string;
+  base: string;
+  deep: string;
+  glowA: string;
+  glowB: string;
+  accent: string;
+  ink: string;
+};
+
+export type PosterTheme = PosterPalette & {
+  glowAX: number;
+  glowAY: number;
+  glowBX: number;
+  glowBY: number;
+  beamAngle: number;
+};
+
+// 12 curated theatrical poster palettes (A24 / Criterion / Apple TV+ inspired)
+export const CINEMA_POSTER_PALETTES: readonly PosterPalette[] = [
+  {
+    id: 'midnight-amber',
+    base: '#0b1320',
+    deep: '#05080f',
+    glowA: 'rgba(217, 119, 6, 0.42)',
+    glowB: 'rgba(14, 116, 144, 0.38)',
+    accent: '#f5c06f',
+    ink: '#f8f5ef',
+  },
+  {
+    id: 'noir-crimson',
+    base: '#190b10',
+    deep: '#090406',
+    glowA: 'rgba(225, 29, 72, 0.42)',
+    glowB: 'rgba(120, 53, 15, 0.34)',
+    accent: '#fda4af',
+    ink: '#fcf5f6',
+  },
+  {
+    id: 'nordic-slate',
+    base: '#0d1721',
+    deep: '#060a10',
+    glowA: 'rgba(56, 189, 248, 0.34)',
+    glowB: 'rgba(99, 102, 241, 0.30)',
+    accent: '#93c5fd',
+    ink: '#f2f7fc',
+  },
+  {
+    id: 'emerald-velvet',
+    base: '#071815',
+    deep: '#040b0a',
+    glowA: 'rgba(16, 185, 129, 0.36)',
+    glowB: 'rgba(202, 138, 4, 0.28)',
+    accent: '#6ee7b7',
+    ink: '#f0faf6',
+  },
+  {
+    id: 'dune-terracotta',
+    base: '#1c110b',
+    deep: '#0b0704',
+    glowA: 'rgba(234, 88, 12, 0.42)',
+    glowB: 'rgba(180, 83, 9, 0.30)',
+    accent: '#fdba74',
+    ink: '#fdf7f0',
+  },
+  {
+    id: 'cyber-indigo',
+    base: '#100e24',
+    deep: '#070612',
+    glowA: 'rgba(129, 140, 248, 0.40)',
+    glowB: 'rgba(236, 72, 153, 0.30)',
+    accent: '#c7d2fe',
+    ink: '#f5f4ff',
+  },
+  {
+    id: 'plum-apricot',
+    base: '#1a0e1d',
+    deep: '#0a050c',
+    glowA: 'rgba(192, 38, 211, 0.34)',
+    glowB: 'rgba(251, 146, 60, 0.30)',
+    accent: '#f0abfc',
+    ink: '#fbf4fc',
+  },
+  {
+    id: 'deep-cobalt',
+    base: '#0a1428',
+    deep: '#040812',
+    glowA: 'rgba(37, 99, 235, 0.42)',
+    glowB: 'rgba(6, 182, 212, 0.32)',
+    accent: '#7dd3fc',
+    ink: '#f1f6fd',
+  },
+  {
+    id: 'olive-cinema',
+    base: '#14170c',
+    deep: '#080905',
+    glowA: 'rgba(132, 204, 22, 0.30)',
+    glowB: 'rgba(217, 119, 6, 0.34)',
+    accent: '#d9f99d',
+    ink: '#f8faf2',
+  },
+  {
+    id: 'burgundy-gold',
+    base: '#1d0d14',
+    deep: '#0b0508',
+    glowA: 'rgba(190, 24, 93, 0.38)',
+    glowB: 'rgba(234, 179, 8, 0.30)',
+    accent: '#fde047',
+    ink: '#fcf7f9',
+  },
+  {
+    id: 'glacier-teal',
+    base: '#09181f',
+    deep: '#040b0e',
+    glowA: 'rgba(20, 184, 166, 0.38)',
+    glowB: 'rgba(59, 130, 246, 0.28)',
+    accent: '#5eead4',
+    ink: '#f0fafa',
+  },
+  {
+    id: 'obsidian-champagne',
+    base: '#161412',
+    deep: '#090807',
+    glowA: 'rgba(214, 175, 116, 0.34)',
+    glowB: 'rgba(148, 163, 184, 0.26)',
+    accent: '#e7cfa6',
+    ink: '#faf8f5',
+  },
+];
+
+function hashSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function buildPosterTheme(seed: string): PosterTheme {
+  const h1 = hashSeed(seed || 'folio-cinema');
+  const h2 = hashSeed(`${seed}:light`);
+  const palette = CINEMA_POSTER_PALETTES[h1 % CINEMA_POSTER_PALETTES.length];
+  return {
+    ...palette,
+    glowAX: 16 + (h1 % 68),
+    glowAY: 10 + ((h1 >>> 8) % 34),
+    glowBX: 18 + (h2 % 64),
+    glowBY: 58 + ((h2 >>> 8) % 32),
+    beamAngle: 122 + ((h2 >>> 16) % 56),
+  };
+}
+
+export function extractPosterMonogram(
+  title: string,
+  originalTitle?: string | null,
+  year?: number | null,
+): string {
+  const cleaned = title.trim();
+  if (cleaned) {
+    const first = Array.from(cleaned)[0];
+    if (first && /[\u4e00-\u9fff]/.test(first)) return first;
+  }
+  const latinSource = (originalTitle || cleaned).trim();
+  const words = latinSource
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  }
+  if (words.length === 1) {
+    return words[0].slice(0, 2).toUpperCase();
+  }
+  return year ? String(year).slice(-2) : 'F';
+}
+
+export type EpisodeDisplay = {
+  code: string;
+  badge: string;
+  shortNumber: string;
+  zhLabel: string;
+  seasonLabel: string | null;
+};
+
+export function formatEpisodeDisplay(
+  seasonNumber: number | null,
+  episodeNumber: number | null,
+  partIndex = 0,
+): EpisodeDisplay {
+  const code = formatEpisodeCode(seasonNumber, episodeNumber, partIndex);
+  if (episodeNumber !== null) {
+    const shortNumber = String(episodeNumber).padStart(2, '0');
+    return {
+      code,
+      badge: `EP ${shortNumber}`,
+      shortNumber,
+      zhLabel: `第 ${episodeNumber} 集`,
+      seasonLabel:
+        seasonNumber !== null
+          ? `S${String(seasonNumber).padStart(2, '0')}`
+          : null,
+    };
+  }
+  const part = Math.max(1, partIndex);
+  const shortNumber = String(part).padStart(2, '0');
+  return {
+    code,
+    badge: `PT ${shortNumber}`,
+    shortNumber,
+    zhLabel: part > 1 ? `第 ${part} 部分` : '正片',
+    seasonLabel: null,
+  };
+}

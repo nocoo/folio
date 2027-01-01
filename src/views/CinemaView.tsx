@@ -143,7 +143,7 @@ export function CinemaView({
   const [sort, setSort] = useState(() => initial?.sort ?? 'title:asc');
   const [page, setPage] = useState(() => initial?.page ?? 1);
 
-  const grid = useGridPagination('gallery', {
+  const grid = useGridPagination('cinema', {
     initialPageSize: initial?.pageSize,
     onPageSizeChange: (prev, next) =>
       setPage((p) => remapPageForSize(p, prev, next)),

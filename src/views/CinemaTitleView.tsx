@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, useEffect, useMemo, useState } from 'react';
 import {
   Badge,
   Button,
@@ -11,6 +11,7 @@ import {
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import {
+  ArrowLeft,
   Calendar,
   Download,
   Film,
@@ -26,20 +27,17 @@ import {
 import { type Client, cinemaStreamUrl } from '../api/client';
 import type { CinemaItem, CinemaTitleDetailResponse } from '../api/types';
 import {
+  buildPosterTheme,
   computeProgressRatio,
   formatBytes,
   formatClock,
-  formatEpisodeCode,
+  formatEpisodeDisplay,
   formatTitleKindLabel,
   plural,
   resolveResumeCandidate,
 } from '../viewmodels';
-import {
-  CurationActions,
-  FolioPageHeader,
-  ModelSkeleton,
-  format,
-} from '../components/ui';
+import { CurationActions, ModelSkeleton, format } from '../components/ui';
+import { CinemaPoster } from '../components/cinema-ui';
 import { useCurationController } from '../components/curation-context';
 
 export function CinemaTitleView({
@@ -130,30 +128,48 @@ export function CinemaTitleView({
   if (!detail) return null;
 
   const { title, seasons, items } = detail;
+  const isEpisodic = title.kind === 'show' || seasons.length > 0;
   const primaryItem = resolveResumeCandidate(items);
+  const primaryEp = primaryItem
+    ? formatEpisodeDisplay(
+        primaryItem.seasonNumber,
+        primaryItem.episodeNumber,
+        primaryItem.partIndex,
+      )
+    : null;
   const resumeProgress =
     primaryItem?.progress &&
     !primaryItem.progress.completed &&
     primaryItem.progress.positionSec >= 10
       ? primaryItem.progress
       : null;
+
+  const heroTheme = buildPosterTheme(title.id || title.title);
+  const heroVars = {
+    '--poster-base': heroTheme.base,
+    '--poster-deep': heroTheme.deep,
+    '--poster-glow-a': heroTheme.glowA,
+    '--poster-glow-b': heroTheme.glowB,
+    '--poster-accent': heroTheme.accent,
+  } as CSSProperties;
+
   const stats = [
     {
-      label: 'Type',
+      label: 'Format',
       value: formatTitleKindLabel(title.kind),
       icon:
         title.kind === 'show' ? (
-          <Tv size={15} strokeWidth={1.6} aria-hidden="true" />
+          <Tv size={14} strokeWidth={1.6} aria-hidden="true" />
         ) : (
-          <Film size={15} strokeWidth={1.6} aria-hidden="true" />
+          <Film size={14} strokeWidth={1.6} aria-hidden="true" />
         ),
     },
     ...(title.year
       ? [
           {
-            label: 'Year',
+            label: 'Release',
             value: String(title.year),
-            icon: <Calendar size={15} strokeWidth={1.6} aria-hidden="true" />,
+            icon: <Calendar size={14} strokeWidth={1.6} aria-hidden="true" />,
           },
         ]
       : []),
@@ -162,36 +178,54 @@ export function CinemaTitleView({
           {
             label: 'Seasons',
             value: format(seasons.length),
-            icon: <Layers size={15} strokeWidth={1.6} aria-hidden="true" />,
+            icon: <Layers size={14} strokeWidth={1.6} aria-hidden="true" />,
           },
         ]
       : []),
     {
-      label: title.kind === 'show' ? 'Episodes' : 'Videos',
+      label: isEpisodic ? 'Episodes' : 'Videos',
       value: format(items.length),
-      icon: <Film size={15} strokeWidth={1.6} aria-hidden="true" />,
+      icon: <Film size={14} strokeWidth={1.6} aria-hidden="true" />,
     },
     {
       label: 'Subtitles',
       value: format(title.subtitleCount),
-      icon: <Subtitles size={15} strokeWidth={1.6} aria-hidden="true" />,
+      icon: <Subtitles size={14} strokeWidth={1.6} aria-hidden="true" />,
     },
     {
       label: 'Size',
       value: formatBytes(title.sizeBytes),
-      icon: <HardDrive size={15} strokeWidth={1.6} aria-hidden="true" />,
+      icon: <HardDrive size={14} strokeWidth={1.6} aria-hidden="true" />,
     },
   ];
 
-  const renderItemList = (list: CinemaItem[]) =>
+  const renderEpisodeGrid = (list: CinemaItem[]) =>
     list.length ? (
-      <div className="cinema-item-list">
+      <div
+        className={
+          isEpisodic
+            ? 'cinema-episode-grid'
+            : 'cinema-episode-grid cinema-edition-grid'
+        }
+      >
         {list.map((item) => {
-          const code = formatEpisodeCode(
+          const ep = formatEpisodeDisplay(
             item.seasonNumber,
             item.episodeNumber,
             item.partIndex,
           );
+          const epTheme = buildPosterTheme(`${title.id}:${item.id}`);
+          const thumbVars = {
+            '--poster-base': heroTheme.base,
+            '--poster-deep': heroTheme.deep,
+            '--poster-glow-a': heroTheme.glowA,
+            '--poster-glow-b': epTheme.glowB,
+            '--poster-accent': heroTheme.accent,
+            '--poster-ax': `${epTheme.glowAX}%`,
+            '--poster-ay': `${epTheme.glowAY}%`,
+            '--poster-bx': `${epTheme.glowBX}%`,
+            '--poster-by': `${epTheme.glowBY}%`,
+          } as CSSProperties;
           const progressPct = item.progress
             ? Math.round(
                 computeProgressRatio(
@@ -200,105 +234,154 @@ export function CinemaTitleView({
                 ) * 100,
               )
             : 0;
+          const isResumable = progressPct > 0 && !item.progress?.completed;
+          const headingLabel = isEpisodic
+            ? `${ep.zhLabel}${ep.seasonLabel ? ` · ${ep.code}` : ''}`
+            : item.partIndex > 0 && items.length > 1
+              ? `${ep.zhLabel} · ${ep.code}`
+              : '正片';
+
           return (
-            <LayerCard key={item.id} className="cinema-item-row">
-              <div className="cinema-item-main">
-                <span className="cinema-ep-code">{code}</span>
-                <div className="cinema-item-info">
-                  <div className="cinema-item-title-line">
-                    <strong className="cinema-item-title">{item.title}</strong>
-                    {item.airDate && (
-                      <span className="cinema-item-date">{item.airDate}</span>
-                    )}
-                    {item.progress?.completed ? (
-                      <Badge variant="soft">Watched</Badge>
-                    ) : progressPct > 0 ? (
-                      <span className="cinema-item-date">
-                        {formatClock(item.progress?.positionSec || 0)}
-                      </span>
-                    ) : null}
+            <LayerCard
+              key={item.id}
+              padding="none"
+              className="cinema-ep-card"
+              data-cinema-episode="true"
+            >
+              <button
+                type="button"
+                className="cinema-ep-thumb"
+                style={thumbVars}
+                aria-label={`Play ${headingLabel} ${item.title}`}
+                onClick={() => onPlayItem(item, items)}
+              >
+                <div className="cinema-ep-thumb-halo" aria-hidden="true" />
+                <span className="cinema-ep-thumb-watermark" aria-hidden="true">
+                  {ep.shortNumber}
+                </span>
+
+                <div className="cinema-ep-thumb-top">
+                  <span className="cinema-ep-pill-code">{ep.badge}</span>
+                  {item.resolution && (
+                    <span className="cinema-ep-pill-spec">
+                      {item.resolution}
+                    </span>
+                  )}
+                </div>
+
+                <span className="cinema-ep-play-orb" aria-hidden="true">
+                  <Play size={16} strokeWidth={2} fill="currentColor" />
+                </span>
+
+                <div className="cinema-ep-thumb-bottom">
+                  <span className="cinema-ep-thumb-zh">{ep.zhLabel}</span>
+                  {item.progress?.completed ? (
+                    <span className="cinema-ep-status-tag">已看</span>
+                  ) : isResumable ? (
+                    <span className="cinema-ep-status-tag">
+                      {formatClock(item.progress?.positionSec || 0)}
+                    </span>
+                  ) : null}
+                </div>
+
+                {isResumable && (
+                  <div
+                    className="cinema-ep-progress"
+                    aria-label={`Watched ${progressPct}%`}
+                  >
+                    <span style={{ width: `${progressPct}%` }} />
                   </div>
-                  <div className="cinema-item-file" title={item.filename}>
+                )}
+              </button>
+
+              <div className="cinema-ep-body">
+                <div className="cinema-ep-head">
+                  <div className="cinema-ep-kicker">
+                    <span className="cinema-ep-label">{headingLabel}</span>
+                    {item.airDate && (
+                      <span className="cinema-ep-date">{item.airDate}</span>
+                    )}
+                    <span className="cinema-ep-size">
+                      {formatBytes(item.sizeBytes)}
+                    </span>
+                  </div>
+                  <strong className="cinema-ep-title" title={item.title}>
+                    {item.title}
+                  </strong>
+                  <div className="cinema-ep-file" title={item.filename}>
                     {item.filename}
                   </div>
-                  {progressPct > 0 && !item.progress?.completed && (
-                    <div
-                      className="cinema-progress-track"
-                      aria-label={`Watched ${progressPct}%`}
-                    >
-                      <span style={{ width: `${progressPct}%` }} />
-                    </div>
+                </div>
+
+                <div className="cinema-ep-specs">
+                  {item.container && (
+                    <Badge variant="outline">
+                      {item.container.toUpperCase()}
+                    </Badge>
                   )}
-                  <div className="cinema-item-badges">
-                    {item.container && (
-                      <Badge variant="outline">
-                        {item.container.toUpperCase()}
-                      </Badge>
-                    )}
-                    {item.resolution && (
-                      <Badge variant="soft">{item.resolution}</Badge>
-                    )}
-                    {item.hdrTag && (
-                      <Badge variant="outline">{item.hdrTag}</Badge>
-                    )}
-                    {item.videoCodec && (
-                      <Badge variant="outline">{item.videoCodec}</Badge>
-                    )}
-                    {item.audioCodec && (
-                      <Badge variant="outline">{item.audioCodec}</Badge>
-                    )}
-                    {item.subtitles.map((sub) => (
-                      <Badge
-                        key={sub.id}
-                        variant="outline"
-                        className="cinema-sub-badge"
-                        title={sub.filename}
-                      >
-                        <Subtitles
-                          size={11}
-                          strokeWidth={1.6}
-                          aria-hidden="true"
-                        />
-                        {sub.format.toUpperCase()}
-                        {sub.lang ? ` · ${sub.lang}` : ''}
-                      </Badge>
-                    ))}
+                  {item.hdrTag && (
+                    <Badge variant="outline">{item.hdrTag}</Badge>
+                  )}
+                  {item.videoCodec && (
+                    <Badge variant="outline">{item.videoCodec}</Badge>
+                  )}
+                  {item.audioCodec && (
+                    <Badge variant="outline">{item.audioCodec}</Badge>
+                  )}
+                  {item.subtitles.map((sub) => (
+                    <Badge
+                      key={sub.id}
+                      variant="outline"
+                      className="cinema-sub-badge"
+                      title={sub.filename}
+                    >
+                      <Subtitles
+                        size={11}
+                        strokeWidth={1.6}
+                        aria-hidden="true"
+                      />
+                      {sub.format.toUpperCase()}
+                      {sub.lang ? ` · ${sub.lang}` : ''}
+                    </Badge>
+                  ))}
+                </div>
+
+                <div className="cinema-ep-actions">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    icon={
+                      <Play size={13} strokeWidth={1.8} aria-hidden="true" />
+                    }
+                    onClick={() => onPlayItem(item, items)}
+                  >
+                    {isResumable ? 'Resume' : 'Play'}
+                  </Button>
+                  <Button asChild size="sm" variant="outline">
+                    <a
+                      href={cinemaStreamUrl(item.id, true)}
+                      download
+                      aria-label={`Download ${item.filename}`}
+                    >
+                      <Download
+                        size={13}
+                        strokeWidth={1.7}
+                        aria-hidden="true"
+                      />
+                      Download
+                    </a>
+                  </Button>
+                  <div className="cinema-ep-curation">
+                    <CurationActions
+                      kind="media_item"
+                      id={item.id}
+                      title={item.title}
+                      liked={item.liked}
+                      marked={item.marked}
+                    />
                   </div>
                 </div>
-              </div>
-
-              <div className="cinema-item-actions">
-                <span className="cinema-item-size">
-                  {formatBytes(item.sizeBytes)}
-                </span>
-                <CurationActions
-                  kind="media_item"
-                  id={item.id}
-                  title={item.title}
-                  liked={item.liked}
-                  marked={item.marked}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  icon={<Play size={14} strokeWidth={1.6} aria-hidden="true" />}
-                  onClick={() => onPlayItem(item, items)}
-                >
-                  {progressPct > 0 && !item.progress?.completed
-                    ? 'Resume'
-                    : 'Play'}
-                </Button>
-                <Button asChild size="sm" variant="outline">
-                  <a
-                    href={cinemaStreamUrl(item.id, true)}
-                    download
-                    aria-label={`Download ${item.filename}`}
-                  >
-                    <Download size={14} strokeWidth={1.6} aria-hidden="true" />
-                    Download
-                  </a>
-                </Button>
               </div>
             </LayerCard>
           );
@@ -313,96 +396,137 @@ export function CinemaTitleView({
     );
 
   return (
-    <div className="page-stack view-enter">
-      <FolioPageHeader
-        title={title.title}
-        description={
-          title.originalTitle
-            ? `${title.originalTitle}${title.year ? ` · ${title.year}` : ''}`
-            : title.year
-              ? `${title.seriesName} · ${title.year}`
-              : title.seriesName
-        }
-        onBack={onBack}
-        backLabel={backLabel}
-        actions={
-          <div className="cinema-header-actions">
-            {primaryItem && (
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                icon={<Play size={14} strokeWidth={1.8} aria-hidden="true" />}
-                onClick={() => onPlayItem(primaryItem, items)}
-              >
-                {resumeProgress
-                  ? `Resume ${formatClock(resumeProgress.positionSec)}`
-                  : 'Play'}
-              </Button>
-            )}
-            <CurationActions
-              kind="title"
-              id={title.id}
-              title={title.title}
-              liked={title.liked}
-              marked={title.marked}
-              variant="outline"
-            />
-          </div>
-        }
-      />
-
-      <LayerCard className="cinema-overview-card">
-        <dl className="profile-stats">
-          {stats.map((stat) => (
-            <div key={stat.label} className="profile-stat">
-              <span className="profile-stat-icon" aria-hidden="true">
-                {stat.icon}
-              </span>
-              <div className="profile-stat-body">
-                <dt className="profile-stat-label">{stat.label}</dt>
-                <dd className="profile-stat-value">{stat.value}</dd>
-              </div>
-            </div>
-          ))}
-        </dl>
-
-        <div className="cinema-overview-tags">
-          {title.resolution && <Badge variant="soft">{title.resolution}</Badge>}
-          {title.hdrTag && <Badge variant="outline">{title.hdrTag}</Badge>}
-          {title.containers.map((c) => (
-            <Badge key={c} variant="outline">
-              {c.toUpperCase()}
-            </Badge>
-          ))}
-          {title.videoCodecTag && (
-            <Badge variant="outline">{title.videoCodecTag}</Badge>
-          )}
-          {title.audioTag && <Badge variant="outline">{title.audioTag}</Badge>}
-          {title.genres.map((g) => (
-            <Badge key={g} variant="outline">
-              {g}
-            </Badge>
-          ))}
+    <div className="page-stack view-enter cinema-detail-page">
+      {onBack && (
+        <div className="cinema-detail-topbar">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="cinema-back-btn"
+            icon={<ArrowLeft size={15} strokeWidth={1.7} aria-hidden="true" />}
+            onClick={onBack}
+          >
+            {backLabel || 'Back'}
+          </Button>
+          <span className="cinema-detail-crumb">{title.seriesName}</span>
         </div>
+      )}
 
-        {title.overview && (
-          <p className="cinema-overview-plot">{title.overview}</p>
-        )}
+      <LayerCard padding="none" className="cinema-hero" style={heroVars}>
+        <div className="cinema-hero-ambient" aria-hidden="true" />
 
-        <div className="cinema-folder-path">
-          <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
-          <code>{title.relDir}</code>
+        <div className="cinema-hero-inner">
+          <div className="cinema-hero-poster-col">
+            <CinemaPoster item={title} size="hero" />
+          </div>
+
+          <div className="cinema-hero-meta-col">
+            <div className="cinema-hero-eyebrow">
+              <span>{formatTitleKindLabel(title.kind).toUpperCase()}</span>
+              {title.year && <span>{title.year}</span>}
+              {title.resolution && (
+                <span className="cinema-hero-spec">{title.resolution}</span>
+              )}
+              {title.hdrTag && (
+                <span className="cinema-hero-spec">{title.hdrTag}</span>
+              )}
+              {title.containers.map((c) => (
+                <span key={c} className="cinema-hero-spec">
+                  {c.toUpperCase()}
+                </span>
+              ))}
+            </div>
+
+            <h1 className="cinema-hero-title">{title.title}</h1>
+            {title.originalTitle && (
+              <p className="cinema-hero-original">{title.originalTitle}</p>
+            )}
+
+            <div className="cinema-hero-cta">
+              {primaryItem && (
+                <Button
+                  type="button"
+                  variant="default"
+                  size="md"
+                  icon={
+                    <Play
+                      size={15}
+                      strokeWidth={2}
+                      fill="currentColor"
+                      aria-hidden="true"
+                    />
+                  }
+                  onClick={() => onPlayItem(primaryItem, items)}
+                >
+                  {resumeProgress
+                    ? `Resume ${isEpisodic && primaryEp ? `${primaryEp.code} · ` : ''}${formatClock(resumeProgress.positionSec)}`
+                    : isEpisodic && primaryEp
+                      ? `Play ${primaryEp.code}`
+                      : 'Play'}
+                </Button>
+              )}
+              <CurationActions
+                kind="title"
+                id={title.id}
+                title={title.title}
+                liked={title.liked}
+                marked={title.marked}
+                variant="outline"
+              />
+            </div>
+
+            {title.overview && (
+              <p className="cinema-hero-plot">{title.overview}</p>
+            )}
+
+            <dl className="cinema-hero-stats">
+              {stats.map((stat) => (
+                <div key={stat.label} className="cinema-hero-stat">
+                  <span className="cinema-hero-stat-icon" aria-hidden="true">
+                    {stat.icon}
+                  </span>
+                  <div className="cinema-hero-stat-body">
+                    <dt>{stat.label}</dt>
+                    <dd>{stat.value}</dd>
+                  </div>
+                </div>
+              ))}
+            </dl>
+
+            {(title.videoCodecTag ||
+              title.audioTag ||
+              title.genres.length > 0) && (
+              <div className="cinema-overview-tags">
+                {title.videoCodecTag && (
+                  <Badge variant="outline">{title.videoCodecTag}</Badge>
+                )}
+                {title.audioTag && (
+                  <Badge variant="outline">{title.audioTag}</Badge>
+                )}
+                {title.genres.map((g) => (
+                  <Badge key={g} variant="soft">
+                    {g}
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            <div className="cinema-folder-path">
+              <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
+              <code>{title.relDir}</code>
+            </div>
+          </div>
         </div>
       </LayerCard>
 
       {seasons.length > 0 ? (
         <Tabs value={seasonTab} onValueChange={setSeasonTab}>
-          <div className="tabs-toolbar">
+          <div className="tabs-toolbar cinema-seasons-bar">
             <TabsList>
               {seasons.map((s) => (
                 <TabsTrigger key={s.id} value={s.id}>
-                  {s.title} <Badge>{s.itemCount}</Badge>
+                  {s.title} <Badge>{s.itemCount} 集</Badge>
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -437,17 +561,19 @@ export function CinemaTitleView({
 
           {seasons.map((s) => (
             <TabsContent key={s.id} value={s.id}>
-              {seasonTab === s.id && renderItemList(itemsForView)}
+              {seasonTab === s.id && renderEpisodeGrid(itemsForView)}
             </TabsContent>
           ))}
         </Tabs>
       ) : (
         <section className="gallery-section">
-          {items.length > 6 && (
-            <div className="tabs-toolbar">
-              <span className="cinema-list-heading">
-                {plural(itemsForView.length, 'video')}
-              </span>
+          <div className="tabs-toolbar cinema-seasons-bar">
+            <span className="cinema-list-heading">
+              {items.length > 1
+                ? `${plural(itemsForView.length, 'edition')} · 共 ${itemsForView.length} 个文件`
+                : '正片版本'}
+            </span>
+            {items.length > 6 && (
               <div className="search-field cinema-item-search">
                 <Search
                   size={15}
@@ -457,7 +583,7 @@ export function CinemaTitleView({
                 />
                 <Input
                   type="search"
-                  aria-label="Filter files"
+                  aria-label="Filter videos"
                   placeholder="Filter videos…"
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
@@ -474,9 +600,9 @@ export function CinemaTitleView({
                   </Button>
                 )}
               </div>
-            </div>
-          )}
-          {renderItemList(itemsForView)}
+            )}
+          </div>
+          {renderEpisodeGrid(itemsForView)}
         </section>
       )}
     </div>

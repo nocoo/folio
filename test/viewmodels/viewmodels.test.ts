@@ -20,6 +20,7 @@ import type {
 import {
   ALBUM_SORTS,
   ALBUM_SORT_FIELDS,
+  CINEMA_POSTER_PALETTES,
   CINEMA_SORT_FIELDS,
   CINEMA_TV_SORT_FIELDS,
   CURATION_TABS,
@@ -41,6 +42,7 @@ import {
   authViewModel,
   buildContainerOptions,
   buildKindOptions,
+  buildPosterTheme,
   buildResolutionOptions,
   cinemaSortFields,
   clampSubtitleOffset,
@@ -61,6 +63,7 @@ import {
   emptyCurationSummary,
   emptyPage,
   emptySearchResponse,
+  extractPosterMonogram,
   filterMultiOptions,
   findActiveCues,
   firstNonEmptyCurationTab,
@@ -69,6 +72,7 @@ import {
   formatBytes,
   formatClock,
   formatEpisodeCode,
+  formatEpisodeDisplay,
   formatMultiTriggerLabel,
   formatPlaybackModeBadge,
   formatRemainingClock,
@@ -1722,4 +1726,58 @@ Hello World
     ])?.id,
   ).toBe('e2');
   expect(resolveResumeCandidate([mockItem('e1')])?.id).toBe('e1');
+});
+
+test('cinema poster themes, monograms, episode display, and cinema grid columns', () => {
+  expect(CINEMA_POSTER_PALETTES.length).toBeGreaterThanOrEqual(10);
+  const t1 = buildPosterTheme('title-dark-knight');
+  const t2 = buildPosterTheme('title-dark-knight');
+  const t3 = buildPosterTheme('');
+  expect(t1).toEqual(t2);
+  expect(t1.glowAX).toBeGreaterThanOrEqual(16);
+  expect(t1.glowAY).toBeGreaterThanOrEqual(10);
+  expect(t3.id).toBeTruthy();
+
+  expect(
+    extractPosterMonogram('蝙蝠侠：黑暗骑士', 'The Dark Knight', 2008),
+  ).toBe('蝙');
+  expect(extractPosterMonogram('The Dark Knight', null, 2008)).toBe('TD');
+  expect(extractPosterMonogram('Dune', null, 2024)).toBe('DU');
+  expect(extractPosterMonogram('   ', null, 1994)).toBe('94');
+  expect(extractPosterMonogram('   ', null, null)).toBe('F');
+
+  expect(formatEpisodeDisplay(1, 3, 0)).toEqual({
+    code: 'S01E03',
+    badge: 'EP 03',
+    shortNumber: '03',
+    zhLabel: '第 3 集',
+    seasonLabel: 'S01',
+  });
+  expect(formatEpisodeDisplay(null, 5, 0)).toEqual({
+    code: 'E05',
+    badge: 'EP 05',
+    shortNumber: '05',
+    zhLabel: '第 5 集',
+    seasonLabel: null,
+  });
+  expect(formatEpisodeDisplay(null, null, 2)).toEqual({
+    code: '#02',
+    badge: 'PT 02',
+    shortNumber: '02',
+    zhLabel: '第 2 部分',
+    seasonLabel: null,
+  });
+  expect(formatEpisodeDisplay(null, null, 0)).toEqual({
+    code: '#01',
+    badge: 'PT 01',
+    shortNumber: '01',
+    zhLabel: '正片',
+    seasonLabel: null,
+  });
+
+  // Cinema grid shows fewer columns per row than gallery at desktop widths
+  expect(resolveGridColumns(1140, 1440, 'cinema')).toBe(4);
+  expect(resolveGridColumns(1140, 1440, 'gallery')).toBe(5);
+  expect(resolveGridColumns(600, 720, 'cinema')).toBe(3);
+  expect(resolveGridColumns(360, 390, 'cinema')).toBe(2);
 });

@@ -1,6 +1,5 @@
-import { useState } from 'react';
+import { type CSSProperties, useState } from 'react';
 import {
-  Badge,
   Button,
   Input,
   LayerCard,
@@ -9,7 +8,6 @@ import {
   PopoverTrigger,
 } from '@nocoo/basalt';
 import {
-  Calendar,
   ChevronDown,
   Clapperboard,
   Film,
@@ -22,6 +20,8 @@ import type { CinemaTitle } from '../api/types';
 import {
   YEAR_PRESETS,
   type YearRange,
+  buildPosterTheme,
+  extractPosterMonogram,
   formatBytes,
   formatSubtitleSummary,
   formatTitleKindLabel,
@@ -162,6 +162,127 @@ export function YearRangeFilter({
   );
 }
 
+export function CinemaPoster({
+  item,
+  size = 'card',
+  showBilling = true,
+  className = '',
+}: {
+  item: Pick<
+    CinemaTitle,
+    | 'id'
+    | 'title'
+    | 'originalTitle'
+    | 'year'
+    | 'kind'
+    | 'resolution'
+    | 'hdrTag'
+    | 'primaryContainer'
+    | 'seasonCount'
+    | 'itemCount'
+    | 'seriesName'
+  >;
+  size?: 'card' | 'hero';
+  showBilling?: boolean;
+  className?: string;
+}) {
+  const theme = buildPosterTheme(item.id || item.title);
+  const monogram = extractPosterMonogram(
+    item.title,
+    item.originalTitle,
+    item.year,
+  );
+  const posterVars = {
+    '--poster-base': theme.base,
+    '--poster-deep': theme.deep,
+    '--poster-glow-a': theme.glowA,
+    '--poster-glow-b': theme.glowB,
+    '--poster-accent': theme.accent,
+    '--poster-ink': theme.ink,
+    '--poster-ax': `${theme.glowAX}%`,
+    '--poster-ay': `${theme.glowAY}%`,
+    '--poster-bx': `${theme.glowBX}%`,
+    '--poster-by': `${theme.glowBY}%`,
+    '--poster-beam-angle': `${theme.beamAngle}deg`,
+  } as CSSProperties;
+
+  const kickerParts = [
+    item.resolution,
+    item.hdrTag,
+    item.primaryContainer ? item.primaryContainer.toUpperCase() : null,
+  ].filter(Boolean);
+
+  const billingLabel =
+    item.kind === 'show'
+      ? `${item.seasonCount > 0 ? `${item.seasonCount} ${item.seasonCount === 1 ? 'SEASON' : 'SEASONS'} · ` : ''}${item.itemCount} ${item.itemCount === 1 ? 'EPISODE' : 'EPISODES'}`
+      : item.kind === 'collection'
+        ? `COLLECTION · ${item.itemCount} TITLES`
+        : 'FEATURE PRESENTATION';
+
+  return (
+    <div
+      className={`cinema-poster cinema-poster-${size}${className ? ` ${className}` : ''}`}
+      style={posterVars}
+      data-poster-palette={theme.id}
+    >
+      <div className="cinema-poster-halo" aria-hidden="true" />
+      <div className="cinema-poster-beam" aria-hidden="true" />
+      <div className="cinema-poster-grain" aria-hidden="true" />
+      <span className="cinema-poster-watermark" aria-hidden="true">
+        {monogram}
+      </span>
+
+      <div className="cinema-poster-top">
+        <div className="cinema-poster-specs">
+          {kickerParts.length > 0 ? (
+            kickerParts.map((part) => (
+              <span key={part} className="cinema-poster-spec-chip">
+                {part}
+              </span>
+            ))
+          ) : (
+            <span className="cinema-poster-spec-chip">
+              {formatTitleKindLabel(item.kind).toUpperCase()}
+            </span>
+          )}
+        </div>
+        {item.year && <span className="cinema-poster-year">{item.year}</span>}
+      </div>
+
+      <div className="cinema-poster-center">
+        <span className="cinema-poster-eyebrow">
+          {item.kind === 'show'
+            ? 'TELEVISION SERIES'
+            : item.kind === 'collection'
+              ? 'CURATED EDITION'
+              : 'THEATRICAL EDITION'}
+        </span>
+        {size === 'card' ? (
+          <h2 className="cinema-poster-title" title={item.title}>
+            {item.title}
+          </h2>
+        ) : (
+          <div className="cinema-poster-title" title={item.title}>
+            {item.title}
+          </div>
+        )}
+        {item.originalTitle && (
+          <p className="cinema-poster-subtitle" title={item.originalTitle}>
+            {item.originalTitle}
+          </p>
+        )}
+      </div>
+
+      {showBilling && (
+        <div className="cinema-poster-billing">
+          <span className="cinema-poster-rule" aria-hidden="true" />
+          <span className="cinema-poster-credits">{billingLabel}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CinemaCard({
   item,
   showSeries = false,
@@ -174,25 +295,23 @@ export function CinemaCard({
   const subLabel = formatSubtitleSummary(item);
   const kindIcon =
     item.kind === 'show' ? (
-      <Tv size={13} strokeWidth={1.6} aria-hidden="true" />
+      <Tv size={12} strokeWidth={1.7} aria-hidden="true" />
     ) : item.kind === 'collection' ? (
-      <Layers size={13} strokeWidth={1.6} aria-hidden="true" />
+      <Layers size={12} strokeWidth={1.7} aria-hidden="true" />
     ) : (
-      <Film size={13} strokeWidth={1.6} aria-hidden="true" />
+      <Film size={12} strokeWidth={1.7} aria-hidden="true" />
     );
 
   const countLabel =
     item.kind === 'show'
-      ? `${plural(item.seasonCount, 'season')} · ${plural(item.itemCount, 'ep')}`
+      ? item.seasonCount > 0
+        ? `${item.seasonCount} 季 · ${item.itemCount} 集`
+        : `共 ${item.itemCount} 集`
       : item.kind === 'collection'
         ? plural(item.itemCount, 'video')
-        : formatTitleKindLabel(item.kind);
-
-  const subtitleLine = showSeries
-    ? item.originalTitle
-      ? `${item.seriesName} · ${item.originalTitle}`
-      : item.seriesName
-    : item.originalTitle || undefined;
+        : showSeries
+          ? item.seriesName
+          : formatTitleKindLabel(item.kind);
 
   return (
     <LayerCard
@@ -202,38 +321,15 @@ export function CinemaCard({
       data-cinema-kind={item.kind}
       data-resolution={item.resolution || undefined}
     >
-      <div className="cinema-card-top">
-        <div className="cinema-card-kicker">
-          {item.year ? (
-            <span className="cinema-year-tag">
-              <Calendar size={11} strokeWidth={1.7} aria-hidden="true" />
-              {item.year}
-            </span>
-          ) : (
-            <span className="cinema-kind-tag">
-              {kindIcon}
-              {formatTitleKindLabel(item.kind)}
-            </span>
-          )}
-          {item.resolution && (
-            <Badge
-              variant={item.resolution === '4K' ? 'soft' : 'outline'}
-              className="cinema-spec-badge"
-            >
-              {item.resolution}
-            </Badge>
-          )}
-          {item.hdrTag && (
-            <Badge variant="outline" className="cinema-spec-badge">
-              {item.hdrTag}
-            </Badge>
-          )}
-          {item.primaryContainer && (
-            <span className="cinema-format-tag">
-              {item.primaryContainer.toUpperCase()}
-            </span>
-          )}
-        </div>
+      <div className="cinema-card-poster-wrap">
+        <button
+          type="button"
+          className="cinema-card-trigger"
+          aria-label={`Open ${item.title}`}
+          onClick={onOpen}
+        >
+          <CinemaPoster item={item} size="card" />
+        </button>
 
         <div className="cinema-card-actions">
           <CurationActions
@@ -247,35 +343,19 @@ export function CinemaCard({
         </div>
       </div>
 
-      <button
-        type="button"
-        className="cinema-card-trigger"
-        aria-label={`Open ${item.title}`}
-        onClick={onOpen}
-      >
-        <h2 className="cinema-card-title" title={item.title}>
-          {item.title}
-        </h2>
-        {subtitleLine && (
-          <p className="cinema-card-subtitle" title={subtitleLine}>
-            {subtitleLine}
-          </p>
-        )}
-      </button>
-
       <LayerCard.Footer className="cinema-card-footer">
         <div className="cinema-card-meta">
-          <span className="cinema-meta-item">
+          <span className="cinema-meta-item cinema-meta-primary">
             {item.year ? (
               kindIcon
             ) : (
-              <Clapperboard size={12} strokeWidth={1.6} aria-hidden="true" />
+              <Clapperboard size={12} strokeWidth={1.7} aria-hidden="true" />
             )}
             {countLabel}
           </span>
           {subLabel && (
             <span className="cinema-meta-item cinema-sub-pill">
-              <Subtitles size={12} strokeWidth={1.6} aria-hidden="true" />
+              <Subtitles size={11} strokeWidth={1.7} aria-hidden="true" />
               {subLabel}
             </span>
           )}
