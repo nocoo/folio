@@ -1,6 +1,7 @@
 /* Folio Stage — cinema video player. Same stage, glass and dock vocabulary as the image viewer. */
 (() => {
   const {
+    notify,
     $,
     $$,
     icon,
@@ -94,11 +95,6 @@
   </header>
 
   <div class="center" id="center"></div>
-
-  <div class="resume glass strong" id="resume" hidden role="status">
-    <span id="resumeText"></span><span class="bar"><span></span></span>
-    <button class="pill-btn" id="startOver">${icon('rotate-ccw')}Start over</button>
-  </div>
 
   <aside class="upnext glass strong" id="upnext" hidden aria-label="Up next">
     <div class="art" id="unArt"><div class="ring"><svg viewBox="0 0 34 34"><circle class="bg" cx="17" cy="17" r="14"/><circle class="fg" id="unRing" cx="17" cy="17" r="14"/></svg><b class="num" id="unSec"></b></div></div>
@@ -771,28 +767,15 @@
   window.__demo = demo;
 
   /* ───── Resume ───── */
-  let resumeTimer;
   function showResume(t) {
-    const r = $('#resume');
-    $('#resumeText').textContent = `Resumed at ${formatClock(t)}`;
-    r.classList.remove('out');
-    r.hidden = false;
-    const bar = $('.bar span', r);
-    bar.style.animation = 'none';
-    void bar.offsetWidth;
-    bar.style.animation = '';
-    clearTimeout(resumeTimer);
-    resumeTimer = setTimeout(hideResume, 6000);
+    notify(stage, {
+      id: 'resume',
+      ico: 'rotate-ccw',
+      text: `Resumed at ${formatClock(t)}`,
+      duration: 6000,
+      action: { label: 'Start over', onClick: () => (video.currentTime = 0) },
+    });
   }
-  function hideResume() {
-    const r = $('#resume');
-    r.classList.add('out');
-    setTimeout(() => (r.hidden = true), 320);
-  }
-  $('#startOver').onclick = () => {
-    video.currentTime = 0;
-    hideResume();
-  };
 
   /* ───── Ambient light from the live frame ───── */
   const amb = $('.ambient canvas', stage);

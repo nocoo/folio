@@ -212,65 +212,6 @@
   }
 }
 
-/* Resume banner */
-.resume {
-  position: absolute;
-  z-index: 12;
-  left: 50%;
-  top: calc(var(--safe-top) + var(--gutter) + 4px);
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 44px;
-  padding: 0 7px 0 16px;
-  border-radius: 999px;
-  font-size: 13px;
-  animation: toast-in 600ms var(--ease) both;
-}
-.resume[hidden] {
-  display: none;
-}
-.resume.out {
-  animation: toast-out 320ms var(--ease-soft) both;
-}
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translate(-50%, -12px) scale(0.96);
-    filter: blur(6px);
-  }
-}
-@keyframes toast-out {
-  to {
-    opacity: 0;
-    transform: translate(-50%, -8px);
-    filter: blur(4px);
-  }
-}
-.resume .bar {
-  width: 48px;
-  height: 3px;
-  border-radius: 3px;
-  background: rgb(255 255 255 / 0.16);
-  overflow: hidden;
-}
-.resume .bar span {
-  display: block;
-  height: 100%;
-  background: var(--plume);
-  transform-origin: 0 50%;
-  animation: drain 6s linear both;
-}
-@keyframes drain {
-  from {
-    transform: scaleX(1);
-  }
-  to {
-    transform: scaleX(0);
-  }
-}
-
 /* Up next */
 .upnext {
   position: absolute;
@@ -364,9 +305,6 @@
 }
 
 @media (max-width: 760px) {
-  .resume {
-    top: calc(var(--safe-top) + var(--gutter) + 62px);
-  }
   #back10,
   #fwd10 {
     display: none;

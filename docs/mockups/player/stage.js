@@ -139,13 +139,39 @@ function feedback(center, ico, text, meter) {
   setTimeout(() => el.remove(), 950);
 }
 
-function toast(stage, text, ico = 'check') {
-  $$('.toast', stage).forEach((t) => t.remove());
-  const t = h(
-    `<div class="toast glass strong" role="status">${icon(ico)}<span>${text}</span></div>`,
+/* One notice lane for every transient message: centred under the top bar, newest on top. */
+function notify(stage, { id, text, ico = 'check', action, duration = 2600 }) {
+  let lane = stage.querySelector('.notices');
+  if (!lane) {
+    lane = h('<div class="notices" role="status" aria-live="polite"></div>');
+    stage.append(lane);
+  }
+  if (id) lane.querySelector(`[data-id="${id}"]`)?.remove();
+  const n = h(
+    `<div class="notice glass strong ${action ? 'has-action' : ''}" ${id ? `data-id="${id}"` : ''}>${icon(ico)}<span>${text}</span>${
+      action
+        ? `<span class="drain" style="--d:${duration}ms"><span></span></span><button class="pill-btn">${action.ico ? icon(action.ico) : ''}${action.label}</button>`
+        : ''
+    }</div>`,
   );
-  stage.append(t);
-  setTimeout(() => t.remove(), 2700);
+  let gone = false;
+  const dismiss = () => {
+    if (gone) return;
+    gone = true;
+    n.classList.add('out');
+    setTimeout(() => n.remove(), 280);
+  };
+  n.querySelector('button')?.addEventListener('click', () => {
+    action.onClick();
+    dismiss();
+  });
+  lane.prepend(n);
+  while (lane.children.length > 3) lane.lastElementChild.remove();
+  setTimeout(dismiss, duration);
+  return { dismiss };
+}
+function toast(stage, text, ico = 'check') {
+  return notify(stage, { text, ico });
 }
 
 /* Popover menus anchored to a control. build(menuEl, close) fills content. */
@@ -351,6 +377,7 @@ function boot(stage) {
 }
 
 window.FolioStage = {
+  notify,
   $,
   $$,
   icon,
