@@ -11,6 +11,7 @@ import {
 } from './series/index.mjs';
 
 export const hash = hashId;
+export const ARCHIVE_ID_FILENAME = '.folio-archive-id';
 
 export const ignore = (name) =>
   name.startsWith('._') || name === '.DS_Store' || name === '@eaDir';
@@ -20,43 +21,135 @@ function isContained(baseReal, targetReal) {
   return targetReal === baseReal || targetReal.startsWith(prefix);
 }
 
-async function containedDir(baseReal, absDir) {
+function isAbsentOrNonTargetError(error) {
+  return !!error && ['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code);
+}
+
+async function readArchiveId(baseReal) {
   try {
-    const real = await fs.realpath(absDir);
+    const markerPath = path.join(baseReal, ARCHIVE_ID_FILENAME);
+    const real = await fs.realpath(markerPath);
     if (!isContained(baseReal, real)) return null;
-    const stat = await fs.stat(real);
-    return stat.isDirectory() ? real : null;
-  } catch {
-    return null;
+    const text = (await fs.readFile(real, 'utf8')).trim();
+    return text || null;
+  } catch (error) {
+    if (isAbsentOrNonTargetError(error)) return null;
+    throw error;
   }
 }
 
-async function containedFileStat(baseReal, absFile) {
+export async function verifyArchiveRoot({
+  repo,
+  mediaRoot,
+  persistedMediaRoot = null,
+  indexedRoot = null,
+  indexedArchiveId = null,
+}) {
+  const root = mediaRoot || repo.getSetting('mediaRoot');
+  let baseReal;
+  try {
+    baseReal = await fs.realpath(root);
+    const rootStat = await fs.stat(baseReal);
+    if (!rootStat.isDirectory()) {
+      throw Object.assign(new Error(`Media root is not a directory: ${root}`), {
+        status: 503,
+      });
+    }
+    await fs.readdir(baseReal);
+  } catch (error) {
+    if (error.status) throw error;
+    throw Object.assign(new Error(`Media root is unavailable: ${root}`), {
+      status: 503,
+      cause: error,
+    });
+  }
+
+  const expectedIndexed =
+    indexedRoot !== null ? indexedRoot : repo.getMeta('indexed_root');
+  const expectedArchiveId =
+    indexedArchiveId !== null
+      ? indexedArchiveId
+      : repo.getMeta('indexed_archive_id');
+  const configuredRoot =
+    persistedMediaRoot !== null
+      ? persistedMediaRoot
+      : repo.getSetting('mediaRoot');
+  const configuredReal = configuredRoot
+    ? await fs.realpath(configuredRoot).catch(() => null)
+    : null;
+  const currentArchiveId = await readArchiveId(baseReal);
+
+  if (expectedIndexed && baseReal !== expectedIndexed) {
+    const explicitRootSwitch = !!configuredReal && baseReal === configuredReal;
+    const sameArchiveIdentity =
+      !!expectedArchiveId &&
+      !!currentArchiveId &&
+      currentArchiveId === expectedArchiveId;
+    if (!explicitRootSwitch && !sameArchiveIdentity) {
+      throw Object.assign(
+        new Error(
+          `Media root "${baseReal}" does not match indexed archive root "${expectedIndexed}". Switch archives explicitly via config mediaRoot, use an isolated --data-dir, or mount an archive with matching ${ARCHIVE_ID_FILENAME}.`,
+        ),
+        { status: 409 },
+      );
+    }
+  }
+
+  return {
+    baseReal,
+    archiveId: currentArchiveId,
+    preserveIndexedRoot:
+      !!expectedIndexed &&
+      baseReal !== expectedIndexed &&
+      !(!!configuredReal && baseReal === configuredReal),
+  };
+}
+
+async function containedDirDetailed(baseReal, absDir) {
+  try {
+    const real = await fs.realpath(absDir);
+    if (!isContained(baseReal, real)) return { ok: false, reason: 'outside' };
+    const stat = await fs.stat(real);
+    return stat.isDirectory()
+      ? { ok: true, path: real }
+      : { ok: false, reason: 'not-dir' };
+  } catch (error) {
+    if (isAbsentOrNonTargetError(error)) {
+      return { ok: false, reason: 'missing' };
+    }
+    return { ok: false, reason: 'io', error };
+  }
+}
+
+async function containedFileStatDetailed(baseReal, absFile) {
   try {
     const real = await fs.realpath(absFile);
-    if (!isContained(baseReal, real)) return null;
+    if (!isContained(baseReal, real)) return { ok: false, reason: 'outside' };
     const stat = await fs.stat(real);
     return stat.isFile()
       ? {
+          ok: true,
           realPath: real,
           sizeBytes: stat.size,
           mtimeMs: Math.floor(stat.mtimeMs),
         }
-      : null;
-  } catch {
-    return null;
+      : { ok: false, reason: 'not-file' };
+  } catch (error) {
+    if (isAbsentOrNonTargetError(error)) {
+      return { ok: false, reason: 'missing' };
+    }
+    return { ok: false, reason: 'io', error };
   }
 }
 
-export async function resolveSource(root, source) {
-  const baseReal = await fs.realpath(root).catch(() => null);
-  if (!baseReal) return null;
-  const entries = await fs
-    .readdir(baseReal, { withFileTypes: true })
-    .catch((error) => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
+async function resolveSourceDetailed(baseReal, source) {
+  let entries;
+  try {
+    entries = await fs.readdir(baseReal, { withFileTypes: true });
+  } catch (error) {
+    if (isAbsentOrNonTargetError(error)) return { status: 'missing' };
+    return { status: 'io', error };
+  }
   const candidates = entries.filter(
     (entry) => entry.isDirectory() || entry.isSymbolicLink(),
   );
@@ -68,10 +161,19 @@ export async function resolveSource(root, source) {
         entry.name.toLocaleLowerCase('en-US') ===
         source.dir.toLocaleLowerCase('en-US'),
     );
-  if (!matching) return null;
+  if (!matching) return { status: 'missing' };
   const full = path.join(baseReal, matching.name);
-  const safe = await containedDir(baseReal, full);
-  return safe ? { name: matching.name, path: safe } : null;
+  const res = await containedDirDetailed(baseReal, full);
+  if (res.ok) return { status: 'found', name: matching.name, path: res.path };
+  if (res.reason === 'io') return { status: 'io', error: res.error };
+  return { status: 'missing' };
+}
+
+export async function resolveSource(root, source) {
+  const baseReal = await fs.realpath(root).catch(() => null);
+  if (!baseReal) return null;
+  const res = await resolveSourceDetailed(baseReal, source);
+  return res.status === 'found' ? { name: res.name, path: res.path } : null;
 }
 
 export async function safePath(root, relative) {
@@ -95,10 +197,21 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
   const albums = [];
   const videos = [];
   const unparsed = [];
+  const readErrors = [];
+  const failedAlbumPaths = new Set();
+  const failedVideoPaths = new Set();
 
   for (const source of adapter.sources) {
-    const located = await resolveSource(baseReal, source);
-    if (!located) {
+    const located = await resolveSourceDetailed(baseReal, source);
+    if (located.status !== 'found') {
+      if (located.status === 'io') {
+        readErrors.push({
+          seriesId: adapter.id,
+          path: source.dir,
+          code: located.error?.code || 'EIO',
+          message: located.error?.message || 'Read error',
+        });
+      }
       sourceStatus.push({ dir: source.dir, found: false });
       continue;
     }
@@ -106,7 +219,15 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
     let entries;
     try {
       entries = await fs.readdir(located.path, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (!isAbsentOrNonTargetError(error)) {
+        readErrors.push({
+          seriesId: adapter.id,
+          path: located.name,
+          code: error?.code || 'EIO',
+          message: error?.message || 'Read error',
+        });
+      }
       sourceStatus.push({ dir: source.dir, found: false });
       continue;
     }
@@ -124,11 +245,23 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
 
       if (source.kind === 'video') {
         if (!validVideo(entry.name)) continue;
-        const stat = await containedFileStat(
+        const relPath = path.posix.join(located.name, entry.name);
+        const statRes = await containedFileStatDetailed(
           baseReal,
           path.join(located.path, entry.name),
         );
-        if (!stat) continue;
+        if (!statRes.ok) {
+          if (statRes.reason === 'io') {
+            failedVideoPaths.add(relPath);
+            readErrors.push({
+              seriesId: adapter.id,
+              path: relPath,
+              code: statRes.error?.code || 'EIO',
+              message: statRes.error?.message || 'Read error',
+            });
+          }
+          continue;
+        }
         const parsed = adapter.parseVideoFile(source, entry.name);
         if (!parsed) {
           unparsed.push({
@@ -138,10 +271,10 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
           });
           continue;
         }
-        const relPath = path.posix.join(located.name, entry.name);
         videos.push({
           id: videoIdFor(adapter.id, relPath),
           seriesId: adapter.id,
+          sourceDir: source.dir,
           parsed,
           group: source.group,
           name: entry.name,
@@ -149,17 +282,30 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
           number: parsed.number ?? null,
           date: parsed.date || null,
           relPath,
-          sizeBytes: stat.sizeBytes,
-          mtimeMs: stat.mtimeMs,
+          sizeBytes: statRes.sizeBytes,
+          mtimeMs: statRes.mtimeMs,
         });
         continue;
       }
 
-      const fullAlbumDir = await containedDir(
+      const relPath = path.posix.join(located.name, entry.name);
+      const dirRes = await containedDirDetailed(
         baseReal,
         path.join(located.path, entry.name),
       );
-      if (!fullAlbumDir) continue;
+      if (!dirRes.ok) {
+        if (dirRes.reason === 'io') {
+          failedAlbumPaths.add(relPath);
+          readErrors.push({
+            seriesId: adapter.id,
+            path: relPath,
+            code: dirRes.error?.code || 'EIO',
+            message: dirRes.error?.message || 'Read error',
+          });
+        }
+        continue;
+      }
+      const fullAlbumDir = dirRes.path;
       const parsed = adapter.parsePhotoSet(source, entry.name);
       if (!parsed) {
         unparsed.push({
@@ -173,26 +319,58 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
       let children;
       try {
         children = await fs.readdir(fullAlbumDir, { withFileTypes: true });
-      } catch {
+      } catch (error) {
+        if (!isAbsentOrNonTargetError(error)) {
+          failedAlbumPaths.add(relPath);
+          readErrors.push({
+            seriesId: adapter.id,
+            path: relPath,
+            code: error?.code || 'EIO',
+            message: error?.message || 'Read error',
+          });
+        }
         continue;
       }
 
+      let albumHadIoError = false;
       const fileEntries = (
         await Promise.all(
           children.map(async (child) => {
             if (!validImage(child.name)) return null;
-            const stat = await containedFileStat(
+            const statRes = await containedFileStatDetailed(
               baseReal,
               path.join(fullAlbumDir, child.name),
             );
-            return stat ? { filename: child.name, ...stat } : null;
+            if (!statRes.ok) {
+              if (statRes.reason === 'io') {
+                albumHadIoError = true;
+                readErrors.push({
+                  seriesId: adapter.id,
+                  path: path.posix.join(relPath, child.name),
+                  code: statRes.error?.code || 'EIO',
+                  message: statRes.error?.message || 'Read error',
+                });
+              }
+              return null;
+            }
+            return {
+              filename: child.name,
+              realPath: statRes.realPath,
+              sizeBytes: statRes.sizeBytes,
+              mtimeMs: statRes.mtimeMs,
+            };
           }),
         )
       ).filter(Boolean);
 
+      if (albumHadIoError) {
+        // Preserve existing album and image rows instead of treating unreadable files as deleted.
+        failedAlbumPaths.add(relPath);
+        continue;
+      }
+
       const orderedNames = orderImages(fileEntries.map((f) => f.filename));
       const statMap = new Map(fileEntries.map((f) => [f.filename, f]));
-      const relPath = path.posix.join(located.name, entry.name);
       const id = albumIdFor(adapter.id, relPath);
       const coverName = chooseCover(orderedNames);
       const coverIndex = coverName ? orderedNames.indexOf(coverName) : 0;
@@ -249,6 +427,7 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
       albums.push({
         id,
         seriesId: adapter.id,
+        sourceDir: source.dir,
         parsed,
         group: source.group,
         kind: source.kind,
@@ -265,7 +444,16 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
     }
   }
 
-  return { sourceStatus, readableSources, albums, videos, unparsed };
+  return {
+    sourceStatus,
+    readableSources,
+    albums,
+    videos,
+    unparsed,
+    readErrors,
+    failedAlbumPaths,
+    failedVideoPaths,
+  };
 }
 
 function albumChanged(existing, next, modelId, existingImages) {
@@ -279,6 +467,7 @@ function albumChanged(existing, next, modelId, existingImages) {
     (existing.issue_number ?? null) !== next.number ||
     (existing.release_date ?? null) !== next.date ||
     !!existing.is_free !== next.free ||
+    (existing.source_dir ?? null) !== next.sourceDir ||
     (existing.cover_image_id ?? null) !== next.coverImageId ||
     existing.cover_index !== next.coverIndex ||
     existing.image_count !== next.images.length
@@ -301,14 +490,20 @@ function albumChanged(existing, next, modelId, existingImages) {
   return false;
 }
 
+function sourceOwnerDir(row) {
+  return (
+    row.source_dir ||
+    String(row.rel_path || '').split('/')[0] ||
+    ''
+  ).toLocaleLowerCase('en-US');
+}
+
 export async function scan({
   repo,
   mediaRoot,
   seriesId = null,
   readDimensions = null,
 }) {
-  const root = mediaRoot || repo.getSetting('mediaRoot');
-
   // Validate requested series before starting a scan run.
   if (seriesId) {
     const targetSeries = repo.getSeries(seriesId);
@@ -324,36 +519,22 @@ export async function scan({
     }
   }
 
-  // Fail fast if mediaRoot is unmounted or unreadable instead of wiping the archive.
-  let baseReal;
-  try {
-    baseReal = await fs.realpath(root);
-    const rootStat = await fs.stat(baseReal);
-    if (!rootStat.isDirectory()) {
-      throw Object.assign(new Error(`Media root is not a directory: ${root}`), {
-        status: 503,
-      });
-    }
-    await fs.readdir(baseReal);
-  } catch (error) {
-    if (error.status) throw error;
-    throw Object.assign(new Error(`Media root is unavailable: ${root}`), {
-      status: 503,
-      cause: error,
-    });
-  }
+  // Capture consistent config, scan generations and archive binding in one read snapshot.
+  const plan = repo.getScanPlan(seriesId);
+  const { baseReal, archiveId, preserveIndexedRoot } = await verifyArchiveRoot({
+    repo,
+    mediaRoot: mediaRoot || plan.persistedMediaRoot,
+    persistedMediaRoot: plan.persistedMediaRoot,
+    indexedRoot: plan.indexedRoot,
+    indexedArchiveId: plan.indexedArchiveId,
+  });
 
   const runId = repo.recordScanStart();
 
   try {
-    const registry = repo.buildRegistry({}, { enabledOnly: true });
-    const targets = registry
+    const targets = plan.registry
       .list()
       .filter((a) => !seriesId || a.id === seriesId);
-
-    const startGens = new Map(
-      targets.map((a) => [a.id, repo.getSeriesScanGen(a.id)]),
-    );
 
     const diskSnapshots = [];
     for (const adapter of targets) {
@@ -375,16 +556,31 @@ export async function scan({
     let removedVideos = 0;
     let totalImages = 0;
     const unparsed = [];
+    const readErrors = [];
 
     const now = Date.now();
     repo.transaction(() => {
-      // Optimistic concurrency guard: abort if a newer scan committed for any target series.
+      // Optimistic concurrency guard: abort if series config, deletion, enabled state,
+      // mediaRoot, or another scan superseded our start snapshot.
+      if (
+        repo.getSetting('mediaRoot') !== plan.persistedMediaRoot ||
+        repo.getMeta('indexed_root') !== plan.indexedRoot
+      ) {
+        throw Object.assign(
+          new Error('Scan superseded by an archive root change'),
+          { status: 409 },
+        );
+      }
       for (const { adapter } of diskSnapshots) {
-        const currentGen = repo.getSeriesScanGen(adapter.id);
-        if (currentGen !== startGens.get(adapter.id)) {
+        const state = repo.getSeriesScanState(adapter.id);
+        if (
+          !state ||
+          !state.enabled ||
+          state.scanGen !== plan.gens.get(adapter.id)
+        ) {
           throw Object.assign(
             new Error(
-              `Scan superseded by a newer scan for series "${adapter.id}"`,
+              `Scan superseded by a configuration change or newer scan for series "${adapter.id}"`,
             ),
             { status: 409 },
           );
@@ -408,10 +604,10 @@ export async function scan({
       const upsertAlbum = repo.db.prepare(`
         INSERT INTO albums (
           id, series_id, model_id, group_name, kind, name, title,
-          issue_number, release_date, is_free, rel_path,
+          issue_number, release_date, is_free, source_dir, rel_path,
           cover_image_id, cover_index, image_count, present, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           model_id = excluded.model_id,
           group_name = excluded.group_name,
@@ -421,6 +617,7 @@ export async function scan({
           issue_number = excluded.issue_number,
           release_date = excluded.release_date,
           is_free = excluded.is_free,
+          source_dir = excluded.source_dir,
           rel_path = excluded.rel_path,
           cover_image_id = excluded.cover_image_id,
           cover_index = excluded.cover_index,
@@ -451,9 +648,9 @@ export async function scan({
       const upsertVideo = repo.db.prepare(`
         INSERT INTO videos (
           id, series_id, model_id, group_name, name, title,
-          issue_number, release_date, rel_path, size_bytes, mtime_ms, present, created_at, updated_at
+          issue_number, release_date, source_dir, rel_path, size_bytes, mtime_ms, present, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           model_id = excluded.model_id,
           group_name = excluded.group_name,
@@ -461,6 +658,7 @@ export async function scan({
           title = excluded.title,
           issue_number = excluded.issue_number,
           release_date = excluded.release_date,
+          source_dir = excluded.source_dir,
           rel_path = excluded.rel_path,
           size_bytes = excluded.size_bytes,
           mtime_ms = excluded.mtime_ms,
@@ -468,10 +666,14 @@ export async function scan({
           updated_at = excluded.updated_at
       `);
 
+      const perSeriesState = new Map();
+
+      // Pass 1: Retire obsolete/deleted rows across ALL target series before upserting,
+      // so path reassignments across series succeed regardless of iteration order.
       for (const { adapter, scanned } of diskSnapshots) {
         unparsed.push(...scanned.unparsed);
+        readErrors.push(...scanned.readErrors);
 
-        // Remember prior owners in this series so cross-series covers always refresh on removal.
         for (const r of repo.db
           .prepare(
             `SELECT DISTINCT model_id FROM albums WHERE series_id = ?
@@ -492,44 +694,89 @@ export async function scan({
             .all(adapter.id)
             .map((r) => [r.id, r]),
         );
-        const existingVideos = new Set(
+        const existingVideos = new Map(
           repo.db
-            .prepare('SELECT id FROM videos WHERE series_id = ?')
+            .prepare(
+              'SELECT id, source_dir, rel_path FROM videos WHERE series_id = ?',
+            )
             .all(adapter.id)
-            .map((r) => r.id),
+            .map((r) => [r.id, r]),
         );
+        perSeriesState.set(adapter.id, { existingAlbumMap, existingVideos });
 
-        // Only mark albums/videos from sources that were actually readable as candidates for removal.
+        const configuredPhotoDirs = new Set(
+          adapter.sources
+            .filter((s) => s.kind !== 'video')
+            .map((s) => s.dir.toLocaleLowerCase('en-US')),
+        );
+        const configuredVideoDirs = new Set(
+          adapter.sources
+            .filter((s) => s.kind === 'video')
+            .map((s) => s.dir.toLocaleLowerCase('en-US')),
+        );
+        const readablePhotoDirs = new Set(
+          scanned.readableSources
+            .filter((s) => s.kind !== 'video')
+            .map((s) => s.dir.toLocaleLowerCase('en-US')),
+        );
         const readablePhotoPrefixes = scanned.readableSources
           .filter((s) => s.kind !== 'video')
           .map((s) => `${s.locatedName}/`);
+        const readableVideoDirs = new Set(
+          scanned.readableSources
+            .filter((s) => s.kind === 'video')
+            .map((s) => s.dir.toLocaleLowerCase('en-US')),
+        );
         const readableVideoPrefixes = scanned.readableSources
           .filter((s) => s.kind === 'video')
           .map((s) => `${s.locatedName}/`);
 
-        const markAlbumAbsent = repo.db.prepare(
-          'UPDATE albums SET present = 0 WHERE id = ?',
-        );
+        const scannedAlbumIds = new Set(scanned.albums.map((a) => a.id));
+        const scannedVideoIds = new Set(scanned.videos.map((v) => v.id));
+
+        const delAlbum = repo.db.prepare('DELETE FROM albums WHERE id = ?');
         for (const [id, row] of existingAlbumMap) {
-          if (readablePhotoPrefixes.some((p) => row.rel_path.startsWith(p))) {
-            markAlbumAbsent.run(id);
-          }
-        }
-        const markVideoAbsent = repo.db.prepare(
-          'UPDATE videos SET present = 0 WHERE id = ?',
-        );
-        for (const row of repo.db
-          .prepare('SELECT id, rel_path FROM videos WHERE series_id = ?')
-          .all(adapter.id)) {
-          if (readableVideoPrefixes.some((p) => row.rel_path.startsWith(p))) {
-            markVideoAbsent.run(row.id);
+          if (scannedAlbumIds.has(id)) continue;
+          const owner = sourceOwnerDir(row);
+          const detached = !configuredPhotoDirs.has(owner);
+          const inReadable =
+            readablePhotoDirs.has(owner) ||
+            readablePhotoPrefixes.some((p) => row.rel_path.startsWith(p));
+          if (
+            detached ||
+            (inReadable && !scanned.failedAlbumPaths.has(row.rel_path))
+          ) {
+            removedAlbums += Number(delAlbum.run(id).changes);
           }
         }
 
-        const existingImgStmt = repo.db.prepare(
-          'SELECT id, idx, size_bytes, mtime_ms FROM images WHERE album_id = ? ORDER BY idx ASC',
+        const delVideo = repo.db.prepare('DELETE FROM videos WHERE id = ?');
+        for (const [id, row] of existingVideos) {
+          if (scannedVideoIds.has(id)) continue;
+          const owner = sourceOwnerDir(row);
+          const detached = !configuredVideoDirs.has(owner);
+          const inReadable =
+            readableVideoDirs.has(owner) ||
+            readableVideoPrefixes.some((p) => row.rel_path.startsWith(p));
+          if (
+            detached ||
+            (inReadable && !scanned.failedVideoPaths.has(row.rel_path))
+          ) {
+            removedVideos += Number(delVideo.run(id).changes);
+          }
+        }
+      }
+
+      // Pass 2: Upsert current albums, images and videos across all target series.
+      const existingImgStmt = repo.db.prepare(
+        'SELECT id, idx, size_bytes, mtime_ms FROM images WHERE album_id = ? ORDER BY idx ASC',
+      );
+      const delImg = repo.db.prepare('DELETE FROM images WHERE id = ?');
+
+      for (const { adapter, scanned } of diskSnapshots) {
+        const { existingAlbumMap, existingVideos } = perSeriesState.get(
+          adapter.id,
         );
-        const delImg = repo.db.prepare('DELETE FROM images WHERE id = ?');
 
         for (const album of scanned.albums) {
           const model = repo.ensureModel(album.parsed);
@@ -552,6 +799,7 @@ export async function scan({
             album.number,
             album.date,
             album.free ? 1 : 0,
+            album.sourceDir,
             album.relPath,
             album.coverImageId,
             album.coverIndex,
@@ -594,6 +842,7 @@ export async function scan({
             video.title,
             video.number,
             video.date,
+            video.sourceDir,
             video.relPath,
             video.sizeBytes,
             video.mtimeMs,
@@ -602,19 +851,16 @@ export async function scan({
           );
         }
 
-        removedAlbums += Number(
-          repo.db
-            .prepare('DELETE FROM albums WHERE series_id = ? AND present = 0')
-            .run(adapter.id).changes,
-        );
-        removedVideos += Number(
-          repo.db
-            .prepare('DELETE FROM videos WHERE series_id = ? AND present = 0')
-            .run(adapter.id).changes,
-        );
-
         repo.bumpSeriesScanGen(adapter.id);
       }
+
+      // Bind archive identity after the transaction succeeds.
+      if (!preserveIndexedRoot) {
+        repo.setMeta('indexed_root', baseReal);
+      }
+      if (archiveId) repo.setMeta('indexed_archive_id', archiveId);
+      else if (!preserveIndexedRoot) repo.deleteMeta('indexed_archive_id');
+      repo.bumpIndexRevision();
 
       // Apply display-name updates and prune unmanaged empty models AFTER reconciling all target series.
       const updateName = repo.db.prepare(
@@ -636,6 +882,7 @@ export async function scan({
       }
     });
 
+    const incomplete = readErrors.length > 0;
     const summary = {
       seriesScanned: targets.map((a) => a.id),
       addedAlbums,
@@ -645,10 +892,17 @@ export async function scan({
       addedVideos,
       removedVideos,
       totalImages,
+      incomplete,
+      readErrorCount: readErrors.length,
+      readErrors: readErrors.slice(0, 50),
       unparsedCount: unparsed.length,
       unparsed: unparsed.slice(0, 50),
     };
-    const finished = repo.recordScanFinish(runId, 'ok', summary);
+    const finished = repo.recordScanFinish(
+      runId,
+      incomplete ? 'partial' : 'ok',
+      summary,
+    );
     return {
       ...finished,
       stats: repo.stats(),

@@ -16,6 +16,7 @@ import {
   plural,
 } from '../viewmodels';
 import { Choice, GalleryCard, Loading, PageBar } from '../components/ui';
+import { useCurationController } from '../components/curation-context';
 
 export function ModelsView({
   client,
@@ -32,6 +33,7 @@ export function ModelsView({
   onError: (e: unknown) => void;
   onScrollTop: () => void;
 }) {
+  const curationController = useCurationController();
   const [search, setSearch] = useState('');
   const [seriesFilter, setSeriesFilter] = useState('all');
   const [curationFilter, setCurationFilter] = useState('all');
@@ -51,6 +53,7 @@ export function ModelsView({
     let cancelled = false;
     setLoading(true);
     const parsedSort = parseSortValue(sort, { sort: 'albums', order: 'desc' });
+    const readGen = curationController?.beginRead() ?? 0;
     void client
       .models({
         q: search.trim() || undefined,
@@ -68,7 +71,13 @@ export function ModelsView({
         pageSize: PAGE_SIZE,
       })
       .then((res) => {
-        if (!cancelled) setResult(res);
+        if (!cancelled) {
+          curationController?.syncFromRead(
+            readGen,
+            res.items.map((m) => ({ type: 'model' as const, id: m.id })),
+          );
+          setResult(res);
+        }
       })
       .catch((err) => {
         if (!cancelled) onError(err);
@@ -88,6 +97,7 @@ export function ModelsView({
     sort,
     page,
     scanRevision,
+    curationController,
     onError,
   ]);
 

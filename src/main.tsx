@@ -190,6 +190,7 @@ function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const mobileTriggerRef = useRef<HTMLButtonElement>(null);
   const islandFrameRef = useRef<HTMLDivElement>(null);
+  const shellWrapRef = useRef<HTMLDivElement>(null);
 
   const [loadedModel, setLoadedModel] = useState<ModelDetailResponse | null>(
     null,
@@ -199,9 +200,20 @@ function App() {
   const [lightbox, setLightbox] = useState<LightboxSession | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanRevision, setScanRevision] = useState(0);
-  const lastFinishedAtRef = useRef<string | null>(null);
+  const archiveSyncRef = useRef<{
+    initialized: boolean;
+    ready: boolean;
+    revision: number;
+    finishedAt: string | null;
+  }>({ initialized: false, ready: false, revision: 0, finishedAt: null });
   const [grid, setGrid] = useState(albumColumns(4, window.innerWidth));
   const [fallback, setFallback] = useState(false);
+
+  useEffect(() => {
+    const el = shellWrapRef.current as
+      (HTMLDivElement & { inert?: boolean }) | null;
+    if (el) el.inert = !!lightbox;
+  }, [lightbox]);
 
   const curationSummary = useCurationSummary();
 
@@ -218,18 +230,24 @@ function App() {
     archiveViewModel(client, (value) => {
       setArchiveData(value);
       setScanning(!!value.scanning);
+      const rev = value.stats?.indexRevision ?? 0;
       const finished = value.stats?.lastScan?.finishedAt ?? null;
-      if (finished && finished !== lastFinishedAtRef.current) {
-        const hadPrev = lastFinishedAtRef.current !== null;
-        lastFinishedAtRef.current = finished;
-        if (hadPrev) {
-          curationController.reconcileFromServer(value.stats?.curations);
-          setScanRevision((r) => r + 1);
-        } else if (value.stats?.curations) {
-          curationController.setSummary(value.stats.curations);
-        }
-      } else if (value.stats?.curations) {
+      const prev = archiveSyncRef.current;
+      const becameReady = !prev.ready && !!value.ready;
+      const revChanged =
+        prev.initialized &&
+        (rev !== prev.revision || finished !== prev.finishedAt);
+      archiveSyncRef.current = {
+        initialized: true,
+        ready: !!value.ready,
+        revision: rev,
+        finishedAt: finished,
+      };
+      if (value.stats?.curations) {
         curationController.setSummary(value.stats.curations);
+      }
+      if (becameReady || revChanged) {
+        setScanRevision((r) => r + 1);
       }
     }),
   );
@@ -319,10 +337,18 @@ function App() {
     }
     let cancelled = false;
     if (album?.id !== route.id) setLoadingAlbum(true);
+    const readGen = curationController.beginRead();
     void albums
       .load(route.id)
       .then((value) => {
         if (cancelled) return;
+        curationController.syncFromRead(readGen, [
+          { type: 'album', id: value.id },
+          ...value.images.map((img) => ({
+            type: 'image' as const,
+            id: img.id,
+          })),
+        ]);
         loadedAlbumRevRef.current = scanRevision;
         setAlbum(value);
         const refreshedPhotos = albumToLightboxPhotos(value);
@@ -357,9 +383,7 @@ function App() {
     setScanning(true);
     void archive
       .scan()
-      .then((value) => {
-        curationController.reconcileFromServer(value.stats?.curations);
-        setScanRevision((r) => r + 1);
+      .then(() => {
         toast.success('Index updated');
       })
       .catch(handleError)
@@ -631,199 +655,209 @@ function App() {
 
   return (
     <>
-      <AppShell layout="workspace" className="folio-shell">
-        <AppSkipLink href="#main-content">Skip to content</AppSkipLink>
+      <div
+        ref={shellWrapRef}
+        aria-hidden={lightbox ? 'true' : undefined}
+        style={{ display: 'contents' }}
+      >
+        <AppShell layout="workspace" className="folio-shell">
+          <AppSkipLink href="#main-content">Skip to content</AppSkipLink>
 
-        {!isMobile ? (
-          <SidebarProvider
-            collapsed={collapsed}
-            onCollapsedChange={setCollapsed}
-            storageKey="folio-sidebar-collapsed"
-          >
-            {renderSidebar(false)}
-          </SidebarProvider>
-        ) : (
-          <SidebarDrawer
-            open={drawerOpen}
-            onOpenChange={setDrawerOpen}
-            id="folio-sidebar-drawer"
-            returnFocusRef={mobileTriggerRef}
-          >
-            {renderSidebar(true)}
-          </SidebarDrawer>
-        )}
+          {!isMobile ? (
+            <SidebarProvider
+              collapsed={collapsed}
+              onCollapsedChange={setCollapsed}
+              storageKey="folio-sidebar-collapsed"
+            >
+              {renderSidebar(false)}
+            </SidebarProvider>
+          ) : (
+            <SidebarDrawer
+              open={drawerOpen}
+              onOpenChange={setDrawerOpen}
+              id="folio-sidebar-drawer"
+              returnFocusRef={mobileTriggerRef}
+            >
+              {renderSidebar(true)}
+            </SidebarDrawer>
+          )}
 
-        <AppMain>
-          <AppHeader
-            titleAs="span"
-            leading={
-              isMobile ? (
-                <AppHeaderMenuButton
-                  ref={mobileTriggerRef}
-                  onClick={() => setDrawerOpen(true)}
-                  aria-controls="folio-sidebar-drawer"
-                />
-              ) : null
-            }
-            breadcrumbs={
-              !isMobile && ancestorTrail.length > 0 ? ancestorTrail : undefined
-            }
-            breadcrumbsLabel="Archive navigation"
-            title={currentTrail?.label}
-            actions={
-              <>
-                <HeaderAction
-                  label="Global search (⌘K)"
-                  onClick={() => setSearchOpen(true)}
-                >
-                  <Search size={16} strokeWidth={1.5} aria-hidden="true" />
-                </HeaderAction>
-                <HeaderAction label="Refresh index" onClick={scan}>
-                  <RefreshCw
-                    size={16}
-                    strokeWidth={1.5}
-                    className={scanning ? 'spin' : undefined}
-                    aria-hidden="true"
+          <AppMain>
+            <AppHeader
+              titleAs="span"
+              leading={
+                isMobile ? (
+                  <AppHeaderMenuButton
+                    ref={mobileTriggerRef}
+                    onClick={() => setDrawerOpen(true)}
+                    aria-controls="folio-sidebar-drawer"
                   />
-                </HeaderAction>
-                <ThemeToggle />
-              </>
-            }
-          />
+                ) : null
+              }
+              breadcrumbs={
+                !isMobile && ancestorTrail.length > 0
+                  ? ancestorTrail
+                  : undefined
+              }
+              breadcrumbsLabel="Archive navigation"
+              title={currentTrail?.label}
+              actions={
+                <>
+                  <HeaderAction
+                    label="Global search (⌘K)"
+                    onClick={() => setSearchOpen(true)}
+                  >
+                    <Search size={16} strokeWidth={1.5} aria-hidden="true" />
+                  </HeaderAction>
+                  <HeaderAction label="Refresh index" onClick={scan}>
+                    <RefreshCw
+                      size={16}
+                      strokeWidth={1.5}
+                      className={scanning ? 'spin' : undefined}
+                      aria-hidden="true"
+                    />
+                  </HeaderAction>
+                  <ThemeToggle />
+                </>
+              }
+            />
 
-          <div ref={islandFrameRef} className="island-frame">
-            <ContentIsland className="folio-island">
-              {route.page === 'series' ? (
-                <ArchiveView
-                  client={client}
-                  archive={archiveData}
-                  seriesId={route.id || defaultSeriesId}
-                  viewMode={route.view}
-                  scanRevision={scanRevision}
-                  onChangeViewMode={(view) =>
-                    navigate({
-                      page: 'series',
-                      id: route.id || defaultSeriesId,
-                      view,
-                    })
-                  }
-                  onOpenModel={openModel}
-                  onOpenAlbum={openAlbum}
-                  onScan={scan}
-                  onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
-                />
-              ) : route.page === 'models' ? (
-                <ModelsView
-                  client={client}
-                  archive={archiveData}
-                  scanRevision={scanRevision}
-                  onOpenModel={(m) => openModel(m)}
-                  onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
-                />
-              ) : route.page === 'model' ? (
-                <ModelView
-                  client={client}
-                  modelId={route.id}
-                  initialSeries={route.series}
-                  scanRevision={scanRevision}
-                  onChangeSeriesScope={(nextSeries) =>
-                    navigate({
-                      page: 'model',
-                      id: route.id,
-                      ...(nextSeries ? { series: nextSeries } : {}),
-                    })
-                  }
-                  onOpenAlbum={openAlbum}
-                  onOpenVideo={(v) => {
-                    setVideo(v);
-                    setFallback(false);
-                  }}
-                  onModelLoaded={setLoadedModel}
-                  onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
-                />
-              ) : route.page === 'album' ? (
-                loadingAlbum || !album || album.id !== route.id ? (
-                  <AlbumSkeleton columns={grid} />
+            <div ref={islandFrameRef} className="island-frame">
+              <ContentIsland className="folio-island">
+                {route.page === 'series' ? (
+                  <ArchiveView
+                    client={client}
+                    archive={archiveData}
+                    seriesId={route.id || defaultSeriesId}
+                    viewMode={route.view}
+                    scanRevision={scanRevision}
+                    onChangeViewMode={(view) =>
+                      navigate({
+                        page: 'series',
+                        id: route.id || defaultSeriesId,
+                        view,
+                      })
+                    }
+                    onOpenModel={openModel}
+                    onOpenAlbum={openAlbum}
+                    onScan={scan}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'models' ? (
+                  <ModelsView
+                    client={client}
+                    archive={archiveData}
+                    scanRevision={scanRevision}
+                    onOpenModel={(m) => openModel(m)}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'model' ? (
+                  <ModelView
+                    client={client}
+                    modelId={route.id}
+                    initialSeries={route.series}
+                    scanRevision={scanRevision}
+                    onChangeSeriesScope={(nextSeries) =>
+                      navigate({
+                        page: 'model',
+                        id: route.id,
+                        ...(nextSeries ? { series: nextSeries } : {}),
+                      })
+                    }
+                    onOpenAlbum={openAlbum}
+                    onOpenVideo={(v) => {
+                      setVideo(v);
+                      setFallback(false);
+                    }}
+                    onModelLoaded={setLoadedModel}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'album' ? (
+                  loadingAlbum || !album || album.id !== route.id ? (
+                    <AlbumSkeleton columns={grid} />
+                  ) : (
+                    <AlbumView
+                      album={album}
+                      columns={grid}
+                      setColumns={setGrid}
+                      openLight={(idx) =>
+                        setLightbox({
+                          photos: albumToLightboxPhotos(album),
+                          index: idx,
+                          playing: false,
+                        })
+                      }
+                      startSlide={() =>
+                        setLightbox({
+                          photos: albumToLightboxPhotos(album),
+                          index: 0,
+                          playing: true,
+                        })
+                      }
+                    />
+                  )
+                ) : route.page === 'likes' || route.page === 'marks' ? (
+                  <CurationView
+                    key={route.page}
+                    action={route.page === 'likes' ? 'like' : 'mark'}
+                    client={client}
+                    scanRevision={scanRevision}
+                    onOpenSeries={(s) =>
+                      navigate({ page: 'series', id: s.id, view: 'models' })
+                    }
+                    onOpenModel={(m) => openModel(m)}
+                    onOpenAlbum={openAlbum}
+                    onOpenVideo={(v) => {
+                      setVideo(v);
+                      setFallback(false);
+                    }}
+                    onOpenImage={openImageList}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'search' ? (
+                  <SearchView
+                    client={client}
+                    query={route.q}
+                    initialType={route.type}
+                    scanRevision={scanRevision}
+                    onUpdateRoute={(q, type) =>
+                      navigate({ page: 'search', q, ...(type ? { type } : {}) })
+                    }
+                    onOpenSeries={(s) =>
+                      navigate({ page: 'series', id: s.id, view: 'models' })
+                    }
+                    onOpenModel={(m) => openModel(m)}
+                    onOpenAlbum={openAlbum}
+                    onOpenVideo={(v) => {
+                      setVideo(v);
+                      setFallback(false);
+                    }}
+                    onOpenImage={openImageList}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'settings' ? (
+                  <SettingsView
+                    settings={settings}
+                    data={archiveData}
+                    scanning={scanning}
+                    save={save}
+                    scan={scan}
+                    lock={lock}
+                  />
                 ) : (
-                  <AlbumView
-                    album={album}
-                    columns={grid}
-                    setColumns={setGrid}
-                    openLight={(idx) =>
-                      setLightbox({
-                        photos: albumToLightboxPhotos(album),
-                        index: idx,
-                        playing: false,
-                      })
-                    }
-                    startSlide={() =>
-                      setLightbox({
-                        photos: albumToLightboxPhotos(album),
-                        index: 0,
-                        playing: true,
-                      })
-                    }
-                  />
-                )
-              ) : route.page === 'likes' || route.page === 'marks' ? (
-                <CurationView
-                  key={route.page}
-                  action={route.page === 'likes' ? 'like' : 'mark'}
-                  client={client}
-                  onOpenSeries={(s) =>
-                    navigate({ page: 'series', id: s.id, view: 'models' })
-                  }
-                  onOpenModel={(m) => openModel(m)}
-                  onOpenAlbum={openAlbum}
-                  onOpenVideo={(v) => {
-                    setVideo(v);
-                    setFallback(false);
-                  }}
-                  onOpenImage={openImageList}
-                  onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
-                />
-              ) : route.page === 'search' ? (
-                <SearchView
-                  client={client}
-                  query={route.q}
-                  initialType={route.type}
-                  onUpdateRoute={(q, type) =>
-                    navigate({ page: 'search', q, ...(type ? { type } : {}) })
-                  }
-                  onOpenSeries={(s) =>
-                    navigate({ page: 'series', id: s.id, view: 'models' })
-                  }
-                  onOpenModel={(m) => openModel(m)}
-                  onOpenAlbum={openAlbum}
-                  onOpenVideo={(v) => {
-                    setVideo(v);
-                    setFallback(false);
-                  }}
-                  onOpenImage={openImageList}
-                  onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
-                />
-              ) : route.page === 'settings' ? (
-                <SettingsView
-                  settings={settings}
-                  data={archiveData}
-                  scanning={scanning}
-                  save={save}
-                  scan={scan}
-                  lock={lock}
-                />
-              ) : (
-                <Loading />
-              )}
-            </ContentIsland>
-            <ScrollTopFab containerRef={islandFrameRef} />
-          </div>
-        </AppMain>
-      </AppShell>
+                  <Loading />
+                )}
+              </ContentIsland>
+              <ScrollTopFab containerRef={islandFrameRef} />
+            </div>
+          </AppMain>
+        </AppShell>
+      </div>
 
       <GlobalSearch
         open={searchOpen}

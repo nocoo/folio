@@ -30,6 +30,9 @@ export function lightboxViewModel(initial = lightboxState()) {
     open(index = 0, playing = false) {
       return set({ index, playing, ...reset() });
     },
+    syncIndex(index: number) {
+      return set({ index });
+    },
     close() {
       return set({ index: null, playing: false, ...reset() });
     },

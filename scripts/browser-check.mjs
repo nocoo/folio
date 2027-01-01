@@ -190,8 +190,17 @@ try {
       await page
         .getByText(/View all .* results for “Clara”/)
         .waitFor({ timeout: 5000 });
+      // R2-10: Changing query immediately clears prior palette rows before next query settles
+      await searchBox.fill('Subject999DoesNotExist');
+      await page
+        .getByText(/View all .* results for “Clara”/)
+        .waitFor({ state: 'hidden', timeout: 3000 });
+      await searchBox.fill('Clara');
+      await page
+        .getByText(/View all .* results for “Clara”/)
+        .waitFor({ timeout: 5000 });
       await checkLayout(page, 'search-palette', width);
-      // #20 Navigate to full Search page and verify results render
+      // #20 & R2-09: Navigate to full Search page, verify results render and survive refresh
       await page.getByText(/View all .* results for “Clara”/).click();
       await page.getByRole('heading', { name: 'Search', level: 1 }).waitFor();
       await page.locator('.model-card').first().waitFor();
@@ -247,11 +256,35 @@ try {
     await page.locator('.masonry-tile').first().waitFor();
     await checkLayout(page, 'album', width);
 
+    // R2-11: On touch viewports (390px), first-use masonry curation button is directly clickable
+    if (width === 390) {
+      const firstTileLike = page
+        .locator('.masonry-tile')
+        .nth(2)
+        .locator('.photo-curation-overlay button.curation-like')
+        .first();
+      await firstTileLike.click();
+      assert.equal(await firstTileLike.getAttribute('aria-pressed'), 'true');
+      await firstTileLike.click();
+      assert.equal(await firstTileLike.getAttribute('aria-pressed'), 'false');
+    }
+
     await page
       .getByRole('button', { name: 'Open image 1', exact: true })
       .click();
     await page.getByRole('dialog', { name: 'Image viewer' }).waitFor();
     if (width === 1440) {
+      // R2-11: Immediate Shift+Tab from dialog container stays trapped inside the viewer
+      await page.keyboard.press('Shift+Tab');
+      const stayedInside = await page.evaluate(() => {
+        const dlg = document.querySelector('[role="dialog"]');
+        return !!dlg && dlg.contains(document.activeElement);
+      });
+      assert.equal(
+        stayedInside,
+        true,
+        'Shift+Tab on Lightbox open must stay inside dialog',
+      );
       await page.keyboard.press('l');
       await page.getByRole('button', { name: 'Unlike image' }).waitFor();
     }
@@ -293,6 +326,86 @@ try {
     );
     await context.close();
   }
+
+  // R2-06 & R2-08: Delayed cold scan auto-populates archive, and Lightbox stays pinned on 1.png across refresh
+  const coldDir = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-cold-'));
+  const coldMedia = path.join(coldDir, 'media');
+  const coldData = path.join(coldDir, 'data');
+  const coldAlbumDir = path.join(
+    coldMedia,
+    'Studio-Editorial',
+    'No.001 Cold Clara',
+  );
+  await fs.mkdir(coldAlbumDir, { recursive: true });
+  await fs.writeFile(path.join(coldAlbumDir, 'cover.png'), fixturePng(64));
+  await fs.writeFile(path.join(coldAlbumDir, '1.png'), fixturePng(64));
+  const coldServer = await createApp({
+    mediaRoot: coldMedia,
+    dataDir: coldData,
+    dist: path.join(root, 'dist'),
+    scanDelay: 400,
+    settings: { pinEnabled: false },
+  });
+  try {
+    await new Promise((resolve) => coldServer.listen(0, '127.0.0.1', resolve));
+    const coldUrl = `http://127.0.0.1:${coldServer.address().port}`;
+    const coldCtx = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: 'dark',
+    });
+    const coldPage = await coldCtx.newPage();
+    await coldPage.goto(coldUrl);
+    await coldPage.getByRole('heading', { name: 'Studio Archive' }).waitFor();
+    // Wait for cold scan to finish and populate model cards without manual refresh or reload
+    await coldPage
+      .locator('.model-card')
+      .filter({ hasText: 'Cold Clara' })
+      .waitFor({ timeout: 6000 });
+
+    // Open album -> trigger delayed scan after writing 0.png -> open Lightbox on 1.png BEFORE scan finishes
+    await coldPage
+      .locator('.model-card')
+      .filter({ hasText: 'Cold Clara' })
+      .locator('.card-media')
+      .click();
+    await coldPage.locator('.album-card .card-media').first().click();
+    await coldPage.locator('.masonry-tile').first().waitFor();
+    await fs.writeFile(path.join(coldAlbumDir, '0.png'), fixturePng(32));
+    // Trigger Refresh index (takes ~400ms), then immediately open Lightbox on 1.png (image 1)
+    await coldPage.getByRole('button', { name: 'Refresh index' }).click();
+    await coldPage
+      .getByRole('button', { name: 'Open image 1', exact: true })
+      .click();
+    await coldPage.getByRole('dialog', { name: 'Image viewer' }).waitFor();
+    assert.equal(
+      await coldPage.locator('.light-photo').getAttribute('alt'),
+      '1.png',
+    );
+    // Once the in-flight scan finishes, album now has 3 images (0.png, 1.png, cover.png) -> counter becomes 2 / 3
+    await coldPage.waitForFunction(
+      () =>
+        document.querySelector('.light-counter')?.textContent?.trim() ===
+        '2 / 3',
+      { timeout: 6000 },
+    );
+    assert.equal(
+      await coldPage.locator('.light-photo').getAttribute('alt'),
+      '1.png',
+      'Lightbox must stay pinned to 1.png after 0.png insertion',
+    );
+    // Pressing L must like 1.png's exact image ID, NOT 0.png
+    await coldPage.keyboard.press('l');
+    await coldPage.getByRole('button', { name: 'Unlike image' }).waitFor();
+    const likedImgs = coldServer.folio.repo.listCurations('like', 'image');
+    assert.equal(likedImgs.items.length, 1);
+    assert.equal(likedImgs.items[0].filename, '1.png');
+
+    await coldCtx.close();
+  } finally {
+    await new Promise((resolve) => coldServer.close(resolve));
+    await fs.rm(coldDir, { recursive: true, force: true });
+  }
+
   console.log(JSON.stringify({ screenshots, results }, null, 2));
 } finally {
   await browser.close();

@@ -8,12 +8,12 @@ node bin/folio.mjs <command> [subcommand] [args...] [options]
 
 ## Global Options
 
-| Flag                  | Default                                  | Description                                                                                             |
-| :-------------------- | :--------------------------------------- | :------------------------------------------------------------------------------------------------------ |
-| `--data-dir <path>`   | `$DATA_DIR` or `./data`                  | Directory holding `folio.db`                                                                            |
-| `--media-root <path>` | `$MEDIA_ROOT` or DB `settings.mediaRoot` | Command-scoped media root override for `status`, `scan`, and `--abs-path` (never mutates DB `settings`) |
-| `--json`              | `false`                                  | Emit compact single-line JSON to stdout                                                                 |
-| `-h`, `--help`        | —                                        | Print usage summary                                                                                     |
+| Flag                  | Default                                  | Description                                                                                                                                                                                                                                                                        |
+| :-------------------- | :--------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--data-dir <path>`   | `$DATA_DIR` or `./data`                  | Directory holding `folio.db`                                                                                                                                                                                                                                                       |
+| `--media-root <path>` | `$MEDIA_ROOT` or DB `settings.mediaRoot` | Command-scoped media root override (never mutates DB `settings`; `scan` and `--abs-path` verify archive identity against the indexed root unless switching `mediaRoot` via `config set`, using an isolated `--data-dir`, or mounting an archive with matching `.folio-archive-id`) |
+| `--json`              | `false`                                  | Emit compact single-line JSON to stdout                                                                                                                                                                                                                                            |
+| `-h`, `--help`        | —                                        | Print usage summary                                                                                                                                                                                                                                                                |
 
 ## Exit Codes
 
@@ -29,11 +29,11 @@ node bin/folio.mjs <command> [subcommand] [args...] [options]
 ### Status, Scan & Diagnostics
 
 - `folio status [--json]`
-  Returns `{ dbPath, mediaRoot, stats: { series, models, albums, videos, images, curations, lastScan } }`.
+  Returns `{ dbPath, mediaRoot, persistedMediaRoot, indexedRoot, stats: { series, models, albums, videos, images, curations, lastScan, indexRevision } }`.
 - `folio scan [--series <id>] [--dimensions] [--json]`
   Runs incremental scan against `MEDIA_ROOT`, updating `folio.db` via atomic `UPSERT` transactions while preserving `model_aliases`, `name_locked`, cached image dimensions, and `curations`.
-- `folio doctor [--prune-orphans] [--json]`
-  Reports `missingSources`, `orphanCurations`, `uncachedDimensions`, and `lastScan`. Pass `--prune-orphans` to delete orphan curation rows.
+- `folio doctor [--prune-orphans[=true|false]] [--json]`
+  Reports `missingSources`, `orphanCurations`, `uncachedDimensions`, and `lastScan`. Pass `--prune-orphans` (or `--prune-orphans=true`) to delete orphan curation rows; boolean flags only accept explicit `=true|false` values (not space-separated arguments).
 
 ### Global Search
 

@@ -23,6 +23,7 @@ export type CurationCounts = {
 export type CurationSummary = {
   likes: CurationCounts;
   marks: CurationCounts;
+  revision?: number;
 };
 
 export type SeriesSource = {
@@ -195,6 +196,7 @@ export type ArchiveStats = {
   images: number;
   curations: CurationSummary;
   lastScan: ScanRun | null;
+  indexRevision?: number;
 };
 
 export type SeriesPayload = {

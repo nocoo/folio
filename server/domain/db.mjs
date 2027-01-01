@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS archive_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token      TEXT PRIMARY KEY,
   expires_at INTEGER NOT NULL,
@@ -99,6 +104,7 @@ CREATE TABLE IF NOT EXISTS albums (
   issue_number   INTEGER,
   release_date   TEXT,
   is_free        INTEGER NOT NULL DEFAULT 0,
+  source_dir     TEXT,
   rel_path       TEXT NOT NULL UNIQUE,
   cover_image_id TEXT,
   cover_index    INTEGER NOT NULL DEFAULT 0,
@@ -117,6 +123,7 @@ CREATE TABLE IF NOT EXISTS videos (
   title        TEXT NOT NULL,
   issue_number INTEGER,
   release_date TEXT,
+  source_dir   TEXT,
   rel_path     TEXT NOT NULL UNIQUE,
   size_bytes   INTEGER,
   mtime_ms     INTEGER,
@@ -332,6 +339,8 @@ export function validateSettingsPatch(input) {
 }
 
 export class FolioRepository {
+  #txDepth = 0;
+
   constructor(dbPath, options = {}) {
     this.dbPath = dbPath;
     this.closed = false;
@@ -339,14 +348,17 @@ export class FolioRepository {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
+    // Set busy_timeout BEFORE journal_mode and schema writes so concurrent opens wait cleanly.
+    this.db.exec('PRAGMA busy_timeout = 5000;');
     if (dbPath !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL;');
     }
     this.db.exec('PRAGMA foreign_keys = ON;');
-    this.db.exec('PRAGMA busy_timeout = 5000;');
-    this.db.exec(DDL);
-    this.#ensureSchemaColumns();
-    this.db.exec(`PRAGMA user_version = ${schemaVersion};`);
+    this.transaction(() => {
+      this.db.exec(DDL);
+      this.#ensureSchemaColumns();
+      this.db.exec(`PRAGMA user_version = ${schemaVersion};`);
+    });
 
     this.#seedSettings(options.settings);
     if (options.seedDefaults !== false) {
@@ -355,12 +367,26 @@ export class FolioRepository {
   }
 
   #ensureSchemaColumns() {
-    const cols = this.db.prepare('PRAGMA table_info(series)').all();
-    if (!cols.some((c) => c.name === 'scan_gen')) {
+    const seriesCols = this.db.prepare('PRAGMA table_info(series)').all();
+    if (!seriesCols.some((c) => c.name === 'scan_gen')) {
       this.db.exec(
         'ALTER TABLE series ADD COLUMN scan_gen INTEGER NOT NULL DEFAULT 0;',
       );
     }
+    const albumCols = this.db.prepare('PRAGMA table_info(albums)').all();
+    if (!albumCols.some((c) => c.name === 'source_dir')) {
+      this.db.exec('ALTER TABLE albums ADD COLUMN source_dir TEXT;');
+    }
+    this.db.exec(
+      "UPDATE albums SET source_dir = substr(rel_path, 1, instr(rel_path, '/') - 1) WHERE source_dir IS NULL AND instr(rel_path, '/') > 0;",
+    );
+    const videoCols = this.db.prepare('PRAGMA table_info(videos)').all();
+    if (!videoCols.some((c) => c.name === 'source_dir')) {
+      this.db.exec('ALTER TABLE videos ADD COLUMN source_dir TEXT;');
+    }
+    this.db.exec(
+      "UPDATE videos SET source_dir = substr(rel_path, 1, instr(rel_path, '/') - 1) WHERE source_dir IS NULL AND instr(rel_path, '/') > 0;",
+    );
   }
 
   #seedSettings(overrides = {}) {
@@ -368,17 +394,19 @@ export class FolioRepository {
       'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
     );
     const merged = { ...DEFAULT_SETTINGS, ...(overrides || {}) };
-    for (const [key, value] of Object.entries(merged)) {
-      stmt.run(key, JSON.stringify(value));
-    }
+    this.transaction(() => {
+      for (const [key, value] of Object.entries(merged)) {
+        stmt.run(key, JSON.stringify(value));
+      }
+    });
   }
 
   #seedSeries(defaultsFile) {
-    const count = this.db.prepare('SELECT COUNT(*) AS c FROM series').get().c;
-    if (count > 0) return;
-    const raw = JSON.parse(fs.readFileSync(defaultsFile, 'utf8'));
-    const items = raw.series || [];
     this.transaction(() => {
+      const count = this.db.prepare('SELECT COUNT(*) AS c FROM series').get().c;
+      if (count > 0) return;
+      const raw = JSON.parse(fs.readFileSync(defaultsFile, 'utf8'));
+      const items = raw.series || [];
       items.forEach((item, idx) => {
         this.upsertSeries({ ...item, sortOrder: idx });
       });
@@ -392,15 +420,81 @@ export class FolioRepository {
   }
 
   transaction(fn) {
-    this.db.exec('BEGIN IMMEDIATE');
+    const depth = this.#txDepth;
+    if (depth === 0) {
+      this.db.exec('BEGIN IMMEDIATE');
+    } else {
+      this.db.exec(`SAVEPOINT sp_${depth}`);
+    }
+    this.#txDepth = depth + 1;
     try {
       const result = fn();
-      this.db.exec('COMMIT');
+      this.#txDepth = depth;
+      if (depth === 0) {
+        this.db.exec('COMMIT');
+      } else {
+        this.db.exec(`RELEASE SAVEPOINT sp_${depth}`);
+      }
       return result;
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      this.#txDepth = depth;
+      try {
+        if (depth === 0) {
+          this.db.exec('ROLLBACK');
+        } else {
+          this.db.exec(`ROLLBACK TO SAVEPOINT sp_${depth}`);
+          this.db.exec(`RELEASE SAVEPOINT sp_${depth}`);
+        }
+      } catch {
+        // Already rolled back by SQLite.
+      }
       throw error;
     }
+  }
+
+  // ── Archive Metadata & Revisions ─────────────────────────────────────────
+
+  getMeta(key) {
+    const row = this.db
+      .prepare('SELECT value FROM archive_meta WHERE key = ?')
+      .get(key);
+    return row ? row.value : null;
+  }
+
+  setMeta(key, value) {
+    if (value === null || value === undefined) {
+      this.deleteMeta(key);
+      return;
+    }
+    this.db
+      .prepare(
+        'INSERT INTO archive_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      )
+      .run(key, String(value));
+  }
+
+  deleteMeta(key) {
+    this.db.prepare('DELETE FROM archive_meta WHERE key = ?').run(key);
+  }
+
+  getIndexRevision() {
+    return Number(this.getMeta('index_revision') || 0);
+  }
+
+  bumpIndexRevision() {
+    const next = this.getIndexRevision() + 1;
+    this.setMeta('index_revision', String(next));
+    return next;
+  }
+
+  getCurationRevision() {
+    return Number(this.getMeta('curation_revision') || 0);
+  }
+
+  bumpCurationRevision() {
+    const next = this.getCurationRevision() + 1;
+    this.setMeta('curation_revision', String(next));
+    return next;
   }
 
   // ── Settings ─────────────────────────────────────────────────────────────
@@ -585,7 +679,7 @@ export class FolioRepository {
       .prepare(
         `SELECT id, started_at, finished_at, duration_ms, status, summary_json
          FROM scan_runs
-         WHERE status = 'ok' AND finished_at IS NOT NULL
+         WHERE status IN ('ok', 'partial') AND finished_at IS NOT NULL
          ORDER BY finished_at DESC, id DESC
          LIMIT 1`,
       )
@@ -597,7 +691,57 @@ export class FolioRepository {
     const row = this.db
       .prepare('SELECT scan_gen FROM series WHERE id = ?')
       .get(seriesId);
-    return row ? Number(row.scan_gen) : 0;
+    return row ? Number(row.scan_gen) : null;
+  }
+
+  getSeriesScanState(seriesId) {
+    const row = this.db
+      .prepare('SELECT enabled, scan_gen FROM series WHERE id = ?')
+      .get(seriesId);
+    return row
+      ? { enabled: !!row.enabled, scanGen: Number(row.scan_gen) }
+      : null;
+  }
+
+  getScanPlan(seriesId = null) {
+    // Capture series configs, generations and archive metadata from one read snapshot.
+    const capture = () => {
+      const rows = seriesId
+        ? this.db
+            .prepare('SELECT * FROM series WHERE id = ? AND enabled = 1')
+            .all(seriesId)
+        : this.db
+            .prepare(
+              'SELECT * FROM series WHERE enabled = 1 ORDER BY sort_order, name COLLATE NOCASE',
+            )
+            .all();
+      const gens = new Map();
+      const configs = rows.map((row) => {
+        gens.set(row.id, Number(row.scan_gen));
+        return this.#hydrateSeries(row);
+      });
+      return {
+        registry: SeriesRegistry.fromConfigs(configs),
+        gens,
+        persistedMediaRoot: this.getSetting('mediaRoot'),
+        indexedRoot: this.getMeta('indexed_root'),
+        indexedArchiveId: this.getMeta('indexed_archive_id'),
+      };
+    };
+    if (this.#txDepth > 0) return capture();
+    this.db.exec('BEGIN');
+    try {
+      const plan = capture();
+      this.db.exec('COMMIT');
+      return plan;
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw error;
+    }
   }
 
   bumpSeriesScanGen(seriesId) {
@@ -607,6 +751,70 @@ export class FolioRepository {
   }
 
   // ── Series & Sources ─────────────────────────────────────────────────────
+
+  #reconcileRemovedSeriesSources(seriesId) {
+    const configured = this.db
+      .prepare('SELECT dir, kind FROM series_sources WHERE series_id = ?')
+      .all(seriesId);
+    const photoDirs = new Set(
+      configured
+        .filter((s) => s.kind !== 'video')
+        .map((s) => s.dir.toLocaleLowerCase('en-US')),
+    );
+    const videoDirs = new Set(
+      configured
+        .filter((s) => s.kind === 'video')
+        .map((s) => s.dir.toLocaleLowerCase('en-US')),
+    );
+    const affectedModels = new Set();
+    let changed = false;
+
+    const delAlbum = this.db.prepare('DELETE FROM albums WHERE id = ?');
+    for (const row of this.db
+      .prepare(
+        'SELECT id, model_id, source_dir, rel_path FROM albums WHERE series_id = ?',
+      )
+      .all(seriesId)) {
+      const owner = (
+        row.source_dir ||
+        row.rel_path.split('/')[0] ||
+        ''
+      ).toLocaleLowerCase('en-US');
+      if (!photoDirs.has(owner)) {
+        delAlbum.run(row.id);
+        affectedModels.add(row.model_id);
+        changed = true;
+      }
+    }
+
+    const delVideo = this.db.prepare('DELETE FROM videos WHERE id = ?');
+    for (const row of this.db
+      .prepare(
+        'SELECT id, model_id, source_dir, rel_path FROM videos WHERE series_id = ?',
+      )
+      .all(seriesId)) {
+      const owner = (
+        row.source_dir ||
+        row.rel_path.split('/')[0] ||
+        ''
+      ).toLocaleLowerCase('en-US');
+      if (!videoDirs.has(owner)) {
+        delVideo.run(row.id);
+        affectedModels.add(row.model_id);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.pruneUnmanagedEmptyModels();
+      for (const modelId of affectedModels) {
+        if (this.db.prepare('SELECT 1 FROM models WHERE id = ?').get(modelId)) {
+          this.refreshModelCover(modelId);
+        }
+      }
+    }
+    return changed;
+  }
 
   upsertSeries(config) {
     let valid;
@@ -618,56 +826,66 @@ export class FolioRepository {
     } catch (error) {
       throw Object.assign(error, { status: 400 });
     }
-    const now = Date.now();
-    const existing = this.db
-      .prepare('SELECT sort_order FROM series WHERE id = ?')
-      .get(valid.id);
-    const sortOrder =
-      valid.sortOrder ??
-      existing?.sort_order ??
-      this.db.prepare('SELECT COUNT(*) AS c FROM series').get().c;
-    this.db
-      .prepare(
-        `INSERT INTO series (id, name, adapter, enabled, photo_pattern, video_pattern, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           name = excluded.name,
-           adapter = excluded.adapter,
-           enabled = excluded.enabled,
-           photo_pattern = excluded.photo_pattern,
-           video_pattern = excluded.video_pattern,
-           sort_order = excluded.sort_order,
-           updated_at = excluded.updated_at`,
-      )
-      .run(
-        valid.id,
-        valid.name,
-        valid.adapter || 'generic',
-        valid.enabled === false ? 0 : 1,
-        valid.photoPattern || null,
-        valid.videoPattern || null,
-        sortOrder,
-        now,
-        now,
-      );
-    if (Array.isArray(config.sources)) {
+    this.transaction(() => {
+      const now = Date.now();
+      const existing = this.db
+        .prepare('SELECT sort_order FROM series WHERE id = ?')
+        .get(valid.id);
+      const sortOrder =
+        valid.sortOrder ??
+        existing?.sort_order ??
+        this.db.prepare('SELECT COUNT(*) AS c FROM series').get().c;
       this.db
-        .prepare('DELETE FROM series_sources WHERE series_id = ?')
-        .run(valid.id);
-      const insertSrc = this.db.prepare(
-        'INSERT INTO series_sources (series_id, dir, kind, group_name, found, sort_order) VALUES (?, ?, ?, ?, ?, ?)',
-      );
-      config.sources.forEach((src, idx) => {
-        insertSrc.run(
+        .prepare(
+          `INSERT INTO series (id, name, adapter, enabled, photo_pattern, video_pattern, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             adapter = excluded.adapter,
+             enabled = excluded.enabled,
+             photo_pattern = excluded.photo_pattern,
+             video_pattern = excluded.video_pattern,
+             sort_order = excluded.sort_order,
+             scan_gen = series.scan_gen + 1,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
           valid.id,
-          src.dir,
-          src.kind,
-          src.group,
-          src.found ? 1 : 0,
-          idx,
+          valid.name,
+          valid.adapter || 'generic',
+          valid.enabled === false ? 0 : 1,
+          valid.photoPattern || null,
+          valid.videoPattern || null,
+          sortOrder,
+          now,
+          now,
         );
-      });
-    }
+      if (Array.isArray(config.sources)) {
+        this.db
+          .prepare('DELETE FROM series_sources WHERE series_id = ?')
+          .run(valid.id);
+        const insertSrc = this.db.prepare(
+          'INSERT INTO series_sources (series_id, dir, kind, group_name, found, sort_order) VALUES (?, ?, ?, ?, ?, ?)',
+        );
+        config.sources.forEach((src, idx) => {
+          insertSrc.run(
+            valid.id,
+            src.dir,
+            src.kind,
+            src.group,
+            src.found ? 1 : 0,
+            idx,
+          );
+        });
+        this.#reconcileRemovedSeriesSources(valid.id);
+      }
+      if (existing) {
+        for (const modelId of this.#seriesModelIds(valid.id)) {
+          this.refreshModelCover(modelId);
+        }
+        this.bumpIndexRevision();
+      }
+    });
     return this.getSeries(valid.id);
   }
 
@@ -685,7 +903,9 @@ export class FolioRepository {
   setSeriesEnabled(id, enabled) {
     this.transaction(() => {
       const info = this.db
-        .prepare('UPDATE series SET enabled = ?, updated_at = ? WHERE id = ?')
+        .prepare(
+          'UPDATE series SET enabled = ?, scan_gen = scan_gen + 1, updated_at = ? WHERE id = ?',
+        )
         .run(enabled ? 1 : 0, Date.now(), id);
       if (!info.changes)
         throw Object.assign(new Error(`Series not found: ${id}`), {
@@ -694,6 +914,7 @@ export class FolioRepository {
       for (const modelId of this.#seriesModelIds(id)) {
         this.refreshModelCover(modelId);
       }
+      this.bumpIndexRevision();
     });
     return this.getSeries(id);
   }
@@ -717,42 +938,54 @@ export class FolioRepository {
           this.refreshModelCover(modelId);
         }
       }
+      this.bumpIndexRevision();
+      this.bumpCurationRevision();
     });
     return { deleted: id };
   }
 
   addSeriesSource(seriesId, { dir, kind, group }) {
-    if (!this.db.prepare('SELECT 1 FROM series WHERE id = ?').get(seriesId)) {
-      throw Object.assign(new Error(`Series not found: ${seriesId}`), {
-        status: 404,
-      });
-    }
     if (!['photo', 'free', 'video'].includes(kind)) {
       throw Object.assign(new Error(`Invalid source kind: ${kind}`), {
         status: 400,
       });
     }
-    const order = this.db
-      .prepare('SELECT COUNT(*) AS c FROM series_sources WHERE series_id = ?')
-      .get(seriesId).c;
-    this.db
-      .prepare(
-        `INSERT INTO series_sources (series_id, dir, kind, group_name, found, sort_order)
-         VALUES (?, ?, ?, ?, 0, ?)
-         ON CONFLICT(series_id, dir) DO UPDATE SET kind = excluded.kind, group_name = excluded.group_name`,
-      )
-      .run(seriesId, dir, kind, group, order);
+    this.transaction(() => {
+      if (!this.db.prepare('SELECT 1 FROM series WHERE id = ?').get(seriesId)) {
+        throw Object.assign(new Error(`Series not found: ${seriesId}`), {
+          status: 404,
+        });
+      }
+      const order = this.db
+        .prepare('SELECT COUNT(*) AS c FROM series_sources WHERE series_id = ?')
+        .get(seriesId).c;
+      this.db
+        .prepare(
+          `INSERT INTO series_sources (series_id, dir, kind, group_name, found, sort_order)
+           VALUES (?, ?, ?, ?, 0, ?)
+           ON CONFLICT(series_id, dir) DO UPDATE SET kind = excluded.kind, group_name = excluded.group_name`,
+        )
+        .run(seriesId, dir, kind, group, order);
+      this.#reconcileRemovedSeriesSources(seriesId);
+      this.bumpSeriesScanGen(seriesId);
+      this.bumpIndexRevision();
+    });
     return this.getSeries(seriesId);
   }
 
   removeSeriesSource(seriesId, dir) {
-    const info = this.db
-      .prepare('DELETE FROM series_sources WHERE series_id = ? AND dir = ?')
-      .run(seriesId, dir);
-    if (!info.changes)
-      throw Object.assign(new Error(`Source not found: ${seriesId}/${dir}`), {
-        status: 404,
-      });
+    this.transaction(() => {
+      const info = this.db
+        .prepare('DELETE FROM series_sources WHERE series_id = ? AND dir = ?')
+        .run(seriesId, dir);
+      if (!info.changes)
+        throw Object.assign(new Error(`Source not found: ${seriesId}/${dir}`), {
+          status: 404,
+        });
+      this.#reconcileRemovedSeriesSources(seriesId);
+      this.bumpSeriesScanGen(seriesId);
+      this.bumpIndexRevision();
+    });
     return this.getSeries(seriesId);
   }
 
@@ -1359,6 +1592,7 @@ export class FolioRepository {
           )
           .run(norm.key, row.id, now);
       }
+      this.bumpIndexRevision();
     });
     return this.getModel(targetId);
   }
@@ -1462,6 +1696,8 @@ export class FolioRepository {
         .run(from.id);
       this.db.prepare('DELETE FROM models WHERE id = ?').run(from.id);
       this.refreshModelCover(into.id);
+      this.bumpIndexRevision();
+      this.bumpCurationRevision();
     });
     return { ...resultPlan, model: this.getModel(targetId) };
   }
@@ -2083,6 +2319,7 @@ export class FolioRepository {
           active: true,
         });
       }
+      if (results.length) this.bumpCurationRevision();
     });
     const summary = this.getCurationSummary();
     return results.map((r) => ({ ...r, summary }));
@@ -2109,6 +2346,7 @@ export class FolioRepository {
           active: false,
         });
       }
+      if (results.length) this.bumpCurationRevision();
     });
     const summary = this.getCurationSummary();
     return results.map((r) => ({ ...r, summary }));
@@ -2131,7 +2369,11 @@ export class FolioRepository {
       image: 0,
       total: 0,
     });
-    const out = { likes: empty(), marks: empty() };
+    const out = {
+      likes: empty(),
+      marks: empty(),
+      revision: this.getCurationRevision(),
+    };
     const rows = this.db
       .prepare(
         `SELECT c.action, c.entity_type, COUNT(*) AS c
@@ -2565,6 +2807,7 @@ export class FolioRepository {
       images: Number(albumStats.images),
       curations: this.getCurationSummary(),
       lastScan: this.lastScanRun(),
+      indexRevision: this.getIndexRevision(),
     };
   }
 
@@ -2609,6 +2852,7 @@ export class FolioRepository {
             .prepare(`DELETE FROM curations WHERE ${ORPHAN_CURATION_PREDICATE}`)
             .run().changes,
         );
+        if (pruned > 0) this.bumpCurationRevision();
       }
 
       report = {

@@ -24,7 +24,10 @@ import {
   parseSortValue,
   plural,
 } from '../viewmodels';
-import { useCurationSummary } from '../components/curation-context';
+import {
+  useCurationController,
+  useCurationSummary,
+} from '../components/curation-context';
 import {
   Choice,
   CurationActions,
@@ -44,6 +47,7 @@ const CURATION_SORTS = [
 export function CurationView({
   action,
   client,
+  scanRevision,
   onOpenSeries,
   onOpenModel,
   onOpenAlbum,
@@ -54,6 +58,7 @@ export function CurationView({
 }: {
   action: CurationAction;
   client: Client;
+  scanRevision: number;
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
@@ -62,8 +67,10 @@ export function CurationView({
   onError: (e: unknown) => void;
   onScrollTop: () => void;
 }) {
+  const curationController = useCurationController();
   const summary = useCurationSummary();
   const counts = action === 'like' ? summary.likes : summary.marks;
+  const summaryRevision = summary.revision ?? 0;
   const [tab, setTab] = useState<EntityType>(() =>
     firstNonEmptyCurationTab(counts),
   );
@@ -83,6 +90,7 @@ export function CurationView({
     let cancelled = false;
     setLoading(true);
     const parsed = parseSortValue(sort, { sort: 'recent', order: 'desc' });
+    const readGen = curationController?.beginRead() ?? 0;
     void client
       .curationList(action, tab, {
         sort: parsed.sort,
@@ -91,7 +99,16 @@ export function CurationView({
         pageSize: PAGE_SIZE,
       })
       .then((res) => {
-        if (!cancelled) setLoaded({ tab, data: res });
+        if (!cancelled) {
+          curationController?.syncFromRead(
+            readGen,
+            (res.items as Array<{ id: string }>).map((item) => ({
+              type: tab,
+              id: item.id,
+            })),
+          );
+          setLoaded({ tab, data: res });
+        }
       })
       .catch((err) => {
         if (!cancelled) onError(err);
@@ -102,7 +119,18 @@ export function CurationView({
     return () => {
       cancelled = true;
     };
-  }, [client, action, tab, sort, page, counts.total, onError]);
+  }, [
+    client,
+    action,
+    tab,
+    sort,
+    page,
+    counts.total,
+    summaryRevision,
+    scanRevision,
+    curationController,
+    onError,
+  ]);
 
   const result =
     loaded.tab === tab ? loaded.data : emptyPage<unknown>(PAGE_SIZE);

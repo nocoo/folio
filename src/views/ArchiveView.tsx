@@ -48,6 +48,7 @@ import {
   format,
   issue,
 } from '../components/ui';
+import { useCurationController } from '../components/curation-context';
 
 export function ArchiveView({
   client,
@@ -74,6 +75,7 @@ export function ArchiveView({
   onError: (e: unknown) => void;
   onScrollTop: () => void;
 }) {
+  const curationController = useCurationController();
   const [search, setSearch] = useState('');
   const [dimension, setDimension] = useState('all');
   const [curationFilter, setCurationFilter] = useState('all');
@@ -154,15 +156,24 @@ export function ArchiveView({
       pageSize: PAGE_SIZE,
     };
 
+    const readGen = curationController?.beginRead() ?? 0;
     const req =
       viewMode === 'albums'
         ? client.seriesAlbums(resolvedSeriesId, params).then((res) => {
             if (cancelled) return;
+            curationController?.syncFromRead(readGen, [
+              { type: 'series', id: res.series.id },
+              ...res.items.map((a) => ({ type: 'album' as const, id: a.id })),
+            ]);
             setSeriesDetail(res.series);
             setAlbumsPage(res);
           })
         : client.seriesModels(resolvedSeriesId, params).then((res) => {
             if (cancelled) return;
+            curationController?.syncFromRead(readGen, [
+              { type: 'series', id: res.series.id },
+              ...res.items.map((m) => ({ type: 'model' as const, id: m.id })),
+            ]);
             setSeriesDetail(res.series);
             setModelsPage(res);
           });
@@ -190,6 +201,7 @@ export function ArchiveView({
     albumSort,
     page,
     scanRevision,
+    curationController,
     onError,
   ]);
 

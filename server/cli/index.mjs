@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { DEFAULT_PAGE_SIZE, openRepository } from '../domain/db.mjs';
 import { ENTITY_TYPES } from '../domain/schema.mjs';
-import { safePath, scan } from '../domain/scanner.mjs';
+import { safePath, scan, verifyArchiveRoot } from '../domain/scanner.mjs';
 import { readImageDimensions } from '../http/dimensions.mjs';
 
 const BOOL_FLAGS = new Set([
@@ -45,6 +45,46 @@ const VALUE_FLAGS = new Set([
 ]);
 
 const GLOBAL_FLAGS = new Set(['data-dir', 'media-root', 'json', 'help']);
+const ALLOW_EMPTY_VALUE_FLAGS = new Set([
+  'photo-pattern',
+  'video-pattern',
+  'note',
+]);
+
+const COMMAND_ARITY = {
+  status: [1, 1],
+  scan: [1, 1],
+  doctor: [1, 1],
+  search: [2, Infinity],
+  'series:list': [2, 2],
+  'series:show': [3, 3],
+  'series:add': [3, 3],
+  'series:enable': [3, 3],
+  'series:disable': [3, 3],
+  'series:rm': [3, 3],
+  'series:source:add': [4, 4],
+  'series:source:rm': [4, 4],
+  'models:list': [2, 2],
+  'models:show': [3, 3],
+  'models:rename': [4, 4],
+  'models:merge': [4, 4],
+  'models:alias:list': [3, 4],
+  'models:alias:add': [5, 5],
+  'models:alias:rm': [4, 4],
+  'albums:list': [2, 2],
+  'albums:show': [3, 3],
+  'videos:list': [2, 2],
+  'images:list': [2, 2],
+  'like:list': [2, 3],
+  'like:add': [4, Infinity],
+  'like:rm': [4, Infinity],
+  'mark:list': [2, 3],
+  'mark:add': [4, Infinity],
+  'mark:rm': [4, Infinity],
+  'config:get': [2, 3],
+  'config:set': [4, 4],
+  'session:clear': [2, 2],
+};
 
 const COMMAND_FLAGS = {
   status: [],
@@ -141,10 +181,38 @@ function usageError(message) {
   return Object.assign(new Error(message), { exitCode: 2 });
 }
 
+function detectJsonFlag(argv) {
+  let wantsJson = false;
+  for (const token of argv) {
+    if (token === '--') break;
+    if (token === '--json' || token === '--json=true' || token === '--json=1') {
+      wantsJson = true;
+    } else if (token === '--json=false' || token === '--json=0') {
+      wantsJson = false;
+    }
+  }
+  return wantsJson;
+}
+
 function parseBoolValue(name, raw) {
   if (raw === 'true' || raw === '1') return true;
   if (raw === 'false' || raw === '0') return false;
   throw usageError(`Invalid boolean value for --${name}: ${raw}`);
+}
+
+function parseFlagValue(name, rawVal) {
+  if (!ALLOW_EMPTY_VALUE_FLAGS.has(name) && !String(rawVal).trim()) {
+    throw usageError(`Empty value for --${name}`);
+  }
+  return rawVal;
+}
+
+function parsePositiveInt(name, raw) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw usageError(`Invalid integer for --${name}: ${raw}`);
+  }
+  return n;
 }
 
 export function parseArgv(argv) {
@@ -170,7 +238,7 @@ export function parseArgv(argv) {
           continue;
         }
         if (VALUE_FLAGS.has(name)) {
-          flags[name] = rawVal;
+          flags[name] = parseFlagValue(name, rawVal);
           continue;
         }
         throw usageError(`Unknown option: --${name}`);
@@ -187,7 +255,7 @@ export function parseArgv(argv) {
       if (next === undefined || next.startsWith('--')) {
         throw usageError(`Missing value for --${name}`);
       }
-      flags[name] = next;
+      flags[name] = parseFlagValue(name, next);
       i++;
       continue;
     }
@@ -208,19 +276,32 @@ function resolveCommandKey(positionals) {
   return cmd;
 }
 
-function validateCommandFlags(key, flags) {
+function validateCommand(key, positionals, flags) {
   const allowed = COMMAND_FLAGS[key];
-  if (!allowed) return;
+  if (!allowed) {
+    throw usageError(`Unknown command: ${positionals.slice(0, 2).join(' ')}`);
+  }
+  const cmdLabel = key.replace(/:/g, ' ');
   const permitted = new Set([...GLOBAL_FLAGS, ...allowed]);
   for (const name of Object.keys(flags)) {
     if (!permitted.has(name)) {
-      throw usageError(
-        `Unsupported option --${name} for ${key.replace(/:/g, ' ')}`,
-      );
+      throw usageError(`Unsupported option --${name} for ${cmdLabel}`);
     }
   }
-  if (flags.enabled && flags.disabled) {
+  if (flags.enabled !== undefined && flags.disabled !== undefined) {
     throw usageError('Cannot pass both --enabled and --disabled');
+  }
+  if (flags.page !== undefined) parsePositiveInt('page', flags.page);
+  if (flags.limit !== undefined) parsePositiveInt('limit', flags.limit);
+  const [minPos, maxPos] = COMMAND_ARITY[key] || [1, Infinity];
+  if (positionals.length < minPos) {
+    throw usageError(`Missing required argument for ${cmdLabel}`);
+  }
+  if (positionals.length > maxPos) {
+    const extra = positionals[maxPos];
+    const hasBool = Object.keys(flags).some((name) => BOOL_FLAGS.has(name));
+    const hint = hasBool ? ' (pass boolean values as --flag=true|false)' : '';
+    throw usageError(`Unexpected argument "${extra}" for ${cmdLabel}${hint}`);
   }
 }
 
@@ -277,7 +358,7 @@ export async function runCli(
   try {
     parsed = parseArgv(argv);
   } catch (error) {
-    const wantsJson = argv.includes('--json');
+    const wantsJson = detectJsonFlag(argv);
     stderr(
       wantsJson
         ? JSON.stringify({
@@ -332,27 +413,25 @@ export async function runCli(
 
   const cmdKey = resolveCommandKey(positionals);
   try {
-    if (!COMMAND_FLAGS[cmdKey]) {
-      throw usageError(`Unknown command: ${positionals.slice(0, 2).join(' ')}`);
-    }
-    validateCommandFlags(cmdKey, flags);
+    validateCommand(cmdKey, positionals, flags);
   } catch (error) {
     return fail(error);
   }
 
-  const dataDir = path.resolve(
-    String(flags['data-dir'] || env.DATA_DIR || path.resolve('data')),
-  );
-  const dbPath = path.join(dataDir, 'folio.db');
-  const repo = openRepository(dbPath);
-  // Command-scoped media root override NEVER mutates persisted DB settings.
-  const effectiveMediaRoot = flags['media-root']
-    ? path.resolve(String(flags['media-root']))
-    : env.MEDIA_ROOT
-      ? path.resolve(String(env.MEDIA_ROOT))
-      : repo.getSetting('mediaRoot');
-
+  let repo = null;
   try {
+    const dataDir = path.resolve(
+      String(flags['data-dir'] || env.DATA_DIR || path.resolve('data')),
+    );
+    const dbPath = path.join(dataDir, 'folio.db');
+    repo = openRepository(dbPath);
+    // Command-scoped media root override NEVER mutates persisted DB settings.
+    const effectiveMediaRoot = flags['media-root']
+      ? path.resolve(String(flags['media-root']))
+      : env.MEDIA_ROOT
+        ? path.resolve(String(env.MEDIA_ROOT))
+        : repo.getSetting('mediaRoot');
+
     const sub = positionals[1];
 
     if (cmd === 'status') {
@@ -360,6 +439,7 @@ export async function runCli(
         dbPath,
         mediaRoot: effectiveMediaRoot,
         persistedMediaRoot: repo.getSetting('mediaRoot'),
+        indexedRoot: repo.getMeta('indexed_root'),
         stats: repo.stats(),
       });
       return 0;
@@ -415,11 +495,17 @@ export async function runCli(
         const id = requireArg(positionals[2], '<seriesId>');
         const name = requireArg(flags.name, '--name <name>');
         const existing = repo.getSeries(id);
+        const enabled =
+          flags.enabled !== undefined
+            ? Boolean(flags.enabled)
+            : flags.disabled !== undefined
+              ? !flags.disabled
+              : (existing?.enabled ?? true);
         const created = repo.upsertSeries({
           id,
           name: String(name),
           adapter: String(flags.adapter || existing?.adapter || 'generic'),
-          enabled: flags.disabled ? false : true,
+          enabled,
           photoPattern:
             flags['photo-pattern'] !== undefined
               ? String(flags['photo-pattern'])
@@ -622,9 +708,13 @@ export async function runCli(
           pageSize: Number(flags.limit || DEFAULT_PAGE_SIZE),
         });
         if (flags['abs-path']) {
+          const { baseReal } = await verifyArchiveRoot({
+            repo,
+            mediaRoot: effectiveMediaRoot,
+          });
           const resolvedItems = [];
           for (const img of result.items) {
-            const absPath = await safePath(effectiveMediaRoot, img.relPath);
+            const absPath = await safePath(baseReal, img.relPath);
             resolvedItems.push({ ...img, absPath });
           }
           result.items = resolvedItems;
@@ -725,6 +815,6 @@ export async function runCli(
   } catch (error) {
     return fail(error);
   } finally {
-    repo.close();
+    repo?.close();
   }
 }

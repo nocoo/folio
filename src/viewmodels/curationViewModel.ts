@@ -20,7 +20,11 @@ export function emptyCurationCounts(): CurationCounts {
 }
 
 export function emptyCurationSummary(): CurationSummary {
-  return { likes: emptyCurationCounts(), marks: emptyCurationCounts() };
+  return {
+    likes: emptyCurationCounts(),
+    marks: emptyCurationCounts(),
+    revision: 0,
+  };
 }
 
 export function curationKey(
@@ -38,6 +42,11 @@ export function firstNonEmptyCurationTab(counts: CurationCounts): EntityType {
   return 'model';
 }
 
+type OverrideEntry = {
+  value: boolean;
+  gen: number;
+};
+
 type KeyState = {
   desired: boolean;
   baseline: boolean;
@@ -50,13 +59,31 @@ export type CurationController = ReturnType<typeof curationViewModel>;
 export function curationViewModel(client: Client) {
   let summary = emptyCurationSummary();
   let summaryVersion = 0;
-  let appliedSummaryVersion = 0;
-  const overrides = new Map<string, boolean>();
+  let appliedLocalVersion = 0;
+  let appliedServerRevision = -1;
+  let mutationGen = 0;
+  let waveOverlapped = false;
+  let waveHadFailure = false;
+  const overrides = new Map<string, OverrideEntry>();
   const workers = new Map<string, KeyState>();
   const listeners = new Set<() => void>();
 
   const notify = () => {
     for (const fn of listeners) fn();
+  };
+
+  const applySummary = (next: CurationSummary, reqVersion: number): boolean => {
+    if (typeof next.revision === 'number') {
+      if (next.revision < appliedServerRevision) return false;
+      appliedServerRevision = next.revision;
+      appliedLocalVersion = Math.max(appliedLocalVersion, reqVersion);
+      summary = next;
+      return true;
+    }
+    if (reqVersion < appliedLocalVersion) return false;
+    appliedLocalVersion = reqVersion;
+    summary = next;
+    return true;
   };
 
   return {
@@ -69,31 +96,57 @@ export function curationViewModel(client: Client) {
         listeners.delete(fn);
       };
     },
+    beginRead() {
+      return mutationGen;
+    },
+    syncFromRead(
+      readStartGen: number,
+      entities?: ReadonlyArray<{ type: EntityType; id: string }>,
+    ) {
+      let changed = false;
+      if (entities) {
+        for (const entity of entities) {
+          for (const action of ['like', 'mark'] as const) {
+            const key = curationKey(action, entity.type, entity.id);
+            const entry = overrides.get(key);
+            if (entry && !workers.has(key) && entry.gen <= readStartGen) {
+              overrides.delete(key);
+              changed = true;
+            }
+          }
+        }
+      } else {
+        for (const [key, entry] of [...overrides.entries()]) {
+          if (!workers.has(key) && entry.gen <= readStartGen) {
+            overrides.delete(key);
+            changed = true;
+          }
+        }
+      }
+      if (changed) notify();
+    },
     setSummary(next: CurationSummary) {
       if (workers.size > 0) return;
-      summary = next;
-      appliedSummaryVersion = ++summaryVersion;
-      notify();
+      const reqVersion = ++summaryVersion;
+      if (applySummary(next, reqVersion)) notify();
     },
     async loadSummary() {
       const reqVersion = ++summaryVersion;
+      const startGen = mutationGen;
       const next = await client.curations();
-      if (reqVersion >= appliedSummaryVersion && workers.size === 0) {
-        summary = next;
-        appliedSummaryVersion = reqVersion;
-        notify();
+      if (startGen === mutationGen && workers.size === 0) {
+        if (applySummary(next, reqVersion)) notify();
       }
       return next;
     },
-    reconcileFromServer(nextSummary?: CurationSummary) {
-      // Clear settled overrides so fresh server reads reflect cross-device edits,
-      // while keeping active in-flight optimistic states intact.
-      for (const key of [...overrides.keys()]) {
-        if (!workers.has(key)) overrides.delete(key);
+    reconcileFromServer(nextSummary?: CurationSummary, readStartGen?: number) {
+      const cutoff = readStartGen ?? mutationGen;
+      for (const [key, entry] of [...overrides.entries()]) {
+        if (!workers.has(key) && entry.gen <= cutoff) overrides.delete(key);
       }
       if (nextSummary && workers.size === 0) {
-        summary = nextSummary;
-        appliedSummaryVersion = ++summaryVersion;
+        const reqVersion = ++summaryVersion;
+        applySummary(nextSummary, reqVersion);
       }
       notify();
     },
@@ -104,7 +157,8 @@ export function curationViewModel(client: Client) {
       serverValue = false,
     ) {
       const key = curationKey(action, entityType, entityId);
-      return overrides.has(key) ? (overrides.get(key) as boolean) : serverValue;
+      const entry = overrides.get(key);
+      return entry !== undefined ? entry.value : serverValue;
     },
     toggle(
       action: CurationAction,
@@ -113,17 +167,22 @@ export function curationViewModel(client: Client) {
       currentValue: boolean,
     ): Promise<CurationMutationResponse> {
       const key = curationKey(action, entityType, entityId);
-      const effectiveCurrent = overrides.has(key)
-        ? (overrides.get(key) as boolean)
-        : currentValue;
+      const existingOverride = overrides.get(key);
+      const effectiveCurrent =
+        existingOverride !== undefined ? existingOverride.value : currentValue;
       const nextDesired = !effectiveCurrent;
-      overrides.set(key, nextDesired);
+      const startGen = ++mutationGen;
+      overrides.set(key, { value: nextDesired, gen: startGen });
 
       const existing = workers.get(key);
       if (existing) {
         existing.desired = nextDesired;
         notify();
         return existing.promise;
+      }
+
+      if (workers.size > 0) {
+        waveOverlapped = true;
       }
 
       const state: KeyState = {
@@ -136,7 +195,7 @@ export function curationViewModel(client: Client) {
       notify();
 
       const run = (async () => {
-        let lastResponse: CurationMutationResponse | null = null;
+        let finalRes!: CurationMutationResponse;
         try {
           while (true) {
             const target = state.desired;
@@ -144,31 +203,47 @@ export function curationViewModel(client: Client) {
             const res = target
               ? await client.setCuration(action, entityType, entityId)
               : await client.removeCuration(action, entityType, entityId);
-            lastResponse = res;
+            finalRes = res;
             state.baseline = res.active;
-            if (reqVersion >= appliedSummaryVersion) {
-              summary = res.summary;
-              appliedSummaryVersion = reqVersion;
+            if (!waveOverlapped || typeof res.summary.revision === 'number') {
+              applySummary(res.summary, reqVersion);
             }
             if (state.desired === target) {
-              overrides.set(key, res.active);
+              const settleGen = ++mutationGen;
+              overrides.set(key, { value: res.active, gen: settleGen });
               notify();
-              return res;
+              break;
             }
           }
         } catch (error) {
-          overrides.set(key, state.baseline);
+          waveHadFailure = true;
+          const rollbackGen = ++mutationGen;
+          overrides.set(key, { value: state.baseline, gen: rollbackGen });
           notify();
           throw error;
         } finally {
           state.inFlight = false;
           workers.delete(key);
-          if (lastResponse && workers.size === 0) {
-            // Refresh authoritative summary if multiple keys raced in parallel.
-            summary = lastResponse.summary;
-            notify();
+          if (workers.size === 0) {
+            const shouldSync = waveOverlapped || waveHadFailure;
+            waveOverlapped = false;
+            waveHadFailure = false;
+            if (shouldSync) {
+              const syncGen = mutationGen;
+              const reqVersion = ++summaryVersion;
+              try {
+                const fresh = await client.curations();
+                if (syncGen === mutationGen && workers.size === 0) {
+                  applySummary(fresh, reqVersion);
+                  notify();
+                }
+              } catch {
+                // Keep last applied summary if authoritative refresh fails.
+              }
+            }
           }
         }
+        return finalRes as CurationMutationResponse;
       })();
 
       state.promise = run;

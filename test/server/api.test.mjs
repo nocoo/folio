@@ -570,7 +570,72 @@ test('public health omits private metadata, invalid JSON returns 400, imageId me
     ]);
     expect(r1.summary.seriesScanned).toEqual(['studio']);
     expect(r2.summary.seriesScanned).toEqual(['portfolio']);
+
+    // R2-12 Whitespace-only JSON body returns 400 and triggers zero side effects
+    const lastRunBefore = f.server.folio.repo.lastScanRun()?.id;
+    expect(
+      (
+        await fetch(`${f.url}/api/scan`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: '   ',
+        })
+      ).status,
+    ).toBe(400);
+    expect(f.server.folio.repo.lastScanRun()?.id).toBe(lastRunBefore);
+    expect(
+      (
+        await fetch(`${f.url}/api/curations/like/series/studio`, {
+          method: 'PUT',
+          headers: authHeaders,
+          body: '   ',
+        })
+      ).status,
+    ).toBe(400);
+    expect(f.server.folio.repo.getCurationSummary().likes.total).toBe(0);
+
+    // R2-15 Literal '*' series ID does not collide with full-scan queue scope in either order
+    f.server.folio.repo.upsertSeries({
+      id: '*',
+      name: 'Star Series',
+      adapter: 'generic',
+      enabled: true,
+      sources: [],
+    });
+    const [fullFirst, starSecond] = await Promise.all([
+      f.server.folio.refresh(null),
+      f.server.folio.refresh('*'),
+    ]);
+    expect(fullFirst.summary.seriesScanned).toContain('studio');
+    expect(fullFirst.summary.seriesScanned).toContain('*');
+    expect(starSecond.summary.seriesScanned).toEqual(['*']);
+
+    const [starFirst, fullSecond] = await Promise.all([
+      f.server.folio.refresh('*'),
+      f.server.folio.refresh(null),
+    ]);
+    expect(starFirst.summary.seriesScanned).toEqual(['*']);
+    expect(fullSecond.summary.seriesScanned).toContain('studio');
+    expect(fullSecond.summary.seriesScanned).toContain('*');
   } finally {
     await f.close();
+  }
+});
+
+test('closing server during a failing background scan produces zero unhandled rejections', async () => {
+  const f = await start();
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    // Queue a scan targeting a non-existent series so the queued scan rejects
+    const failing = f.server.folio.refresh('nonexistent-series-id');
+    const closePromise = f.close();
+    await expect(failing).rejects.toThrow('not found');
+    await closePromise;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
   }
 });

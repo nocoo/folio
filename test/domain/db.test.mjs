@@ -588,3 +588,273 @@ test('alias conflicts, batch curations, search accuracy, curation consistency an
     await f.cleanup();
   }
 });
+
+test('partial I/O errors preserve subtrees, source detach/reassign works cleanly, archive identity guards roots, config edits abort stale scans and concurrent upgrades serialize', async () => {
+  const f = await createMultiSeriesFixture();
+  try {
+    // R2-01: EIO at album, image and video levels preserves indexed rows & curations (0 orphans in doctor)
+    const studioAlb = f.repo
+      .listAlbums({ seriesId: 'studio' })
+      .items.find((a) => a.number === 101);
+    const likedImg = f.repo.getAlbum(studioAlb.id).images[0];
+    const studioVid = f.repo.listVideos({ seriesId: 'studio' }).items[0];
+    f.repo.setCuration('like', 'image', likedImg.id);
+    f.repo.setCuration('like', 'video', studioVid.id);
+
+    const origReaddir = fs.readdir;
+    const origStat = fs.stat;
+    try {
+      // Album directory readdir EIO
+      fs.readdir = async (p, opts) => {
+        if (String(p).endsWith('No.101 Clara Lin')) {
+          throw Object.assign(new Error('Input/output error'), { code: 'EIO' });
+        }
+        return origReaddir.call(fs, p, opts);
+      };
+      const albumIoRes = await scan({
+        repo: f.repo,
+        mediaRoot: f.media,
+        seriesId: 'studio',
+      });
+      expect(albumIoRes.status).toBe('partial');
+      expect(albumIoRes.summary.incomplete).toBe(true);
+      expect(albumIoRes.summary.removedAlbums).toBe(0);
+      expect(f.repo.getAlbum(studioAlb.id)).not.toBeNull();
+      expect(f.repo.getImage(likedImg.id)).not.toBeNull();
+      expect(f.repo.doctor().orphanCurations).toEqual([]);
+      fs.readdir = origReaddir;
+
+      // Single image stat EIO
+      fs.stat = async (p, opts) => {
+        if (String(p).endsWith(path.join('No.101 Clara Lin', '01.jpg'))) {
+          throw Object.assign(new Error('Input/output error'), { code: 'EIO' });
+        }
+        return origStat.call(fs, p, opts);
+      };
+      const imgIoRes = await scan({
+        repo: f.repo,
+        mediaRoot: f.media,
+        seriesId: 'studio',
+      });
+      expect(imgIoRes.status).toBe('partial');
+      expect(imgIoRes.summary.incomplete).toBe(true);
+      expect(f.repo.getImage(likedImg.id)).not.toBeNull();
+      expect(f.repo.doctor().orphanCurations).toEqual([]);
+
+      // Video stat EIO
+      fs.stat = async (p, opts) => {
+        if (String(p).endsWith('HD200 VideoOnly.mp4')) {
+          throw Object.assign(new Error('Input/output error'), { code: 'EIO' });
+        }
+        return origStat.call(fs, p, opts);
+      };
+      const vidIoRes = await scan({
+        repo: f.repo,
+        mediaRoot: f.media,
+        seriesId: 'studio',
+      });
+      expect(vidIoRes.status).toBe('partial');
+      expect(vidIoRes.summary.removedVideos).toBe(0);
+      expect(f.repo.getVideo(studioVid.id)).not.toBeNull();
+      expect(f.repo.doctor().orphanCurations).toEqual([]);
+    } finally {
+      fs.readdir = origReaddir;
+      fs.stat = origStat;
+    }
+
+    // R2-02: Removing a source retires its rows immediately and lets another series claim that directory cleanly
+    f.repo.removeSeriesSource('studio', 'Studio-Editorial');
+    expect(f.repo.getImage(likedImg.id)).toBeNull();
+    expect(
+      f.repo
+        .listAlbums({ seriesId: 'studio' })
+        .items.some((a) => a.path.startsWith('Studio-Editorial/')),
+    ).toBe(false);
+
+    // Reassign Studio-Editorial to portfolio -> scans with zero UNIQUE constraint collision
+    f.repo.addSeriesSource('portfolio', {
+      dir: 'Studio-Editorial',
+      kind: 'photo',
+      group: 'Editorial',
+    });
+    const reassignRes = await scan({ repo: f.repo, mediaRoot: f.media });
+    expect(reassignRes.status).toBe('ok');
+    expect(
+      f.repo
+        .listAlbums({ seriesId: 'portfolio' })
+        .items.some((a) => a.path.startsWith('Studio-Editorial/')),
+    ).toBe(true);
+
+    // Reassign back from portfolio to studio (reverse series order!) and also test kind change photo -> video -> photo
+    f.repo.removeSeriesSource('portfolio', 'Studio-Editorial');
+    f.repo.addSeriesSource('studio', {
+      dir: 'Studio-Editorial',
+      kind: 'photo',
+      group: 'Editorial',
+    });
+    await scan({ repo: f.repo, mediaRoot: f.media });
+    expect(
+      f.repo
+        .listAlbums({ seriesId: 'studio' })
+        .items.some((a) => a.path.startsWith('Studio-Editorial/')),
+    ).toBe(true);
+    // Changing kind from photo to video retires stale album rows cleanly
+    f.repo.addSeriesSource('studio', {
+      dir: 'Studio-Editorial',
+      kind: 'video',
+      group: 'Editorial',
+    });
+    expect(
+      f.repo
+        .listAlbums({ seriesId: 'studio' })
+        .items.some((a) => a.path.startsWith('Studio-Editorial/')),
+    ).toBe(false);
+    // Restore photo kind and rescan
+    f.repo.addSeriesSource('studio', {
+      dir: 'Studio-Editorial',
+      kind: 'photo',
+      group: 'Editorial',
+    });
+    await scan({ repo: f.repo, mediaRoot: f.media });
+
+    // R2-05: Mid-scan config mutation through a second connection aborts stale scan with 409
+    const repo2 = openRepository(f.dbPath);
+    try {
+      await fs.writeFile(
+        path.join(f.media, 'Portfolio-A', 'No.010 Clara Lin', '04-r2.jpg'),
+        '04',
+      );
+      let releasePause;
+      const gate = new Promise((resolve) => {
+        releasePause = resolve;
+      });
+      let hitPause;
+      const paused = new Promise((resolve) => {
+        hitPause = resolve;
+      });
+      const cfgScan = scan({
+        repo: f.repo,
+        mediaRoot: f.media,
+        seriesId: 'portfolio',
+        readDimensions: async () => {
+          hitPause();
+          await gate;
+          return [600, 800];
+        },
+      });
+      await paused;
+      repo2.addSeriesSource('portfolio', {
+        dir: 'Portfolio-A',
+        kind: 'photo',
+        group: 'RenamedGroup',
+      });
+      releasePause();
+      await expect(cfgScan).rejects.toThrow('superseded');
+      // Fresh scan commits the updated group cleanly
+      await scan({ repo: f.repo, mediaRoot: f.media, seriesId: 'portfolio' });
+      expect(f.repo.listAlbums({ seriesId: 'portfolio' }).items[0].group).toBe(
+        'RenamedGroup',
+      );
+    } finally {
+      repo2.close();
+    }
+
+    // R2-03: Archive root binding rejects mismatched temporary scan roots (both differing & identical relative paths)
+    const altRootDiff = path.join(f.temp, 'alt-root-diff');
+    await fs.mkdir(path.join(altRootDiff, 'Studio-Editorial', 'No.999 Bob'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(altRootDiff, 'Studio-Editorial', 'No.999 Bob', '01.jpg'),
+      'bob',
+    );
+    await expect(
+      scan({ repo: f.repo, mediaRoot: altRootDiff }),
+    ).rejects.toThrow('does not match indexed archive root');
+    // Original archive intact
+    expect(f.repo.getModel('clara lin')).not.toBeNull();
+    expect(f.repo.getModel('bob')).toBeNull();
+
+    const altRootSameName = path.join(f.temp, 'alt-root-same');
+    await fs.mkdir(
+      path.join(altRootSameName, 'Studio-Editorial', 'No.101 Clara Lin'),
+      { recursive: true },
+    );
+    await fs.writeFile(
+      path.join(
+        altRootSameName,
+        'Studio-Editorial',
+        'No.101 Clara Lin',
+        '01.jpg',
+      ),
+      'impostor-bytes',
+    );
+    await expect(
+      scan({ repo: f.repo, mediaRoot: altRootSameName }),
+    ).rejects.toThrow('does not match indexed archive root');
+
+    // Verified alternate mount via matching read-only .folio-archive-id succeeds and keeps primary indexed_root
+    await fs.writeFile(
+      path.join(f.media, '.folio-archive-id'),
+      'archive-uuid-1\n',
+    );
+    await scan({ repo: f.repo, mediaRoot: f.media });
+    const primaryIndexed = f.repo.getMeta('indexed_root');
+    await fs.writeFile(
+      path.join(altRootSameName, '.folio-archive-id'),
+      'archive-uuid-1\n',
+    );
+    const altMountRes = await scan({
+      repo: f.repo,
+      mediaRoot: altRootSameName,
+    });
+    expect(altMountRes.status).toBe('ok');
+    expect(f.repo.getMeta('indexed_root')).toBe(primaryIndexed);
+
+    // Explicit archive root switch via settings succeeds and rebinds indexed_root
+    f.repo.updateSettings({ mediaRoot: altRootDiff });
+    const switchedRes = await scan({ repo: f.repo, mediaRoot: altRootDiff });
+    expect(switchedRes.status).toBe('ok');
+    expect(f.repo.getMeta('indexed_root')).toBe(await fs.realpath(altRootDiff));
+    expect(f.repo.getModel('bob')).not.toBeNull();
+
+    // R2-14: Concurrent first opens serialize pre-upgrade schema migration safely
+    const legacyDbPath = path.join(f.temp, 'legacy-upgrade.db');
+    const { DatabaseSync } = await import('node:sqlite');
+    const rawDb = new DatabaseSync(legacyDbPath);
+    rawDb.exec(`
+      CREATE TABLE series (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, adapter TEXT NOT NULL DEFAULT 'generic',
+        enabled INTEGER NOT NULL DEFAULT 1, photo_pattern TEXT, video_pattern TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE albums (
+        id TEXT PRIMARY KEY, series_id TEXT NOT NULL, model_id TEXT NOT NULL,
+        group_name TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, title TEXT NOT NULL,
+        issue_number INTEGER, release_date TEXT, is_free INTEGER NOT NULL DEFAULT 0,
+        rel_path TEXT NOT NULL UNIQUE, cover_image_id TEXT, cover_index INTEGER NOT NULL DEFAULT 0,
+        image_count INTEGER NOT NULL DEFAULT 0, present INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE videos (
+        id TEXT PRIMARY KEY, series_id TEXT NOT NULL, model_id TEXT NOT NULL,
+        group_name TEXT NOT NULL, name TEXT NOT NULL, title TEXT NOT NULL,
+        issue_number INTEGER, release_date TEXT, rel_path TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER, mtime_ms INTEGER, present INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+    `);
+    rawDb.close();
+    const opened = await Promise.all([
+      Promise.resolve().then(() => openRepository(legacyDbPath)),
+      Promise.resolve().then(() => openRepository(legacyDbPath)),
+      Promise.resolve().then(() => openRepository(legacyDbPath)),
+    ]);
+    for (const r of opened) {
+      expect(r.getSeriesScanGen('studio')).toBe(0);
+      r.close();
+    }
+  } finally {
+    await f.cleanup();
+  }
+});

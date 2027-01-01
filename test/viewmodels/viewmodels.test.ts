@@ -400,6 +400,139 @@ test('server-backed 5-layer curation viewmodel handles optimistic toggle and err
     marks: emptyCurationSummary().marks,
   });
   expect(qvm.isActive('like', 'image', 'img2', true)).toBe(true);
+
+  // R2-07: Overlapping cross-key reverse response order triggers guarded authoritative summary sync
+  const overlapResolvers: Record<string, () => void> = {};
+  let authoritativeTotal = 2;
+  const overlapClient = createClient((url) => {
+    if (url === '/api/curations') {
+      return ok({
+        likes: {
+          series: 0,
+          model: 0,
+          album: 0,
+          video: 0,
+          image: authoritativeTotal,
+          total: authoritativeTotal,
+        },
+        marks: emptyCurationSummary().marks,
+      });
+    }
+    const id = url.endsWith('/imgA') ? 'imgA' : 'imgB';
+    const returnedTotal = id === 'imgB' ? 2 : 1;
+    return new Promise<Response>((resolve) => {
+      overlapResolvers[id] = () =>
+        resolve(
+          new Response(
+            JSON.stringify({
+              action: 'like',
+              entityType: 'image',
+              entityId: id,
+              active: true,
+              summary: {
+                likes: {
+                  series: 0,
+                  model: 0,
+                  album: 0,
+                  video: 0,
+                  image: returnedTotal,
+                  total: returnedTotal,
+                },
+                marks: emptyCurationSummary().marks,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+    });
+  });
+  const ovm = curationViewModel(overlapClient);
+  const pA = ovm.toggle('like', 'image', 'imgA', false);
+  const pB = ovm.toggle('like', 'image', 'imgB', false);
+  // B returns first (total 2), then A returns second (stale total 1)
+  overlapResolvers.imgB();
+  await pB;
+  overlapResolvers.imgA();
+  await pA;
+  expect(ovm.isActive('like', 'image', 'imgA', false)).toBe(true);
+  expect(ovm.isActive('like', 'image', 'imgB', false)).toBe(true);
+  expect(ovm.summary.likes.total).toBe(2);
+
+  // R2-07: Retiring settled overrides on fresh entity read reflects external Unlike,
+  // while preserving newer local mutations started after the read began.
+  const readAfterSettle = ovm.beginRead();
+  ovm.syncFromRead(readAfterSettle, [{ type: 'image', id: 'imgA' }]);
+  // Settled override for imgA retired, so fresh serverValue=false takes effect
+  expect(ovm.isActive('like', 'image', 'imgA', false)).toBe(false);
+  // imgB not included in that entity read, still active
+  expect(ovm.isActive('like', 'image', 'imgB', false)).toBe(true);
+
+  // Delayed failure on imgA while imgB succeeds reconciles summary cleanly
+  authoritativeTotal = 1;
+  const failResolvers: Record<string, () => void> = {};
+  const mixedClient = createClient((url) => {
+    if (url === '/api/curations') {
+      return ok({
+        likes: { series: 0, model: 0, album: 0, video: 0, image: 1, total: 1 },
+        marks: emptyCurationSummary().marks,
+        revision: 5,
+      });
+    }
+    const id = url.endsWith('/imgA') ? 'imgA' : 'imgB';
+    return new Promise<Response>((resolve) => {
+      failResolvers[id] = () =>
+        resolve(
+          id === 'imgA'
+            ? new Response(JSON.stringify({ error: 'Boom' }), {
+                status: 500,
+                headers: { 'Content-Type': 'application/json' },
+              })
+            : new Response(
+                JSON.stringify({
+                  action: 'like',
+                  entityType: 'image',
+                  entityId: 'imgB',
+                  active: true,
+                  summary: {
+                    likes: {
+                      series: 0,
+                      model: 0,
+                      album: 0,
+                      video: 0,
+                      image: 1,
+                      total: 1,
+                    },
+                    marks: emptyCurationSummary().marks,
+                    revision: 4,
+                  },
+                }),
+                {
+                  status: 200,
+                  headers: { 'Content-Type': 'application/json' },
+                },
+              ),
+        );
+    });
+  });
+  const mvm = curationViewModel(mixedClient);
+  const fA = mvm.toggle('like', 'image', 'imgA', false);
+  const fB = mvm.toggle('like', 'image', 'imgB', false);
+  failResolvers.imgB();
+  await fB;
+  failResolvers.imgA();
+  await expect(fA).rejects.toThrow('Boom');
+  expect(mvm.isActive('like', 'image', 'imgA', false)).toBe(false);
+  expect(mvm.isActive('like', 'image', 'imgB', false)).toBe(true);
+  expect(mvm.summary.likes.total).toBe(1);
+  expect(mvm.summary.revision).toBe(5);
+
+  // Stale read started BEFORE local toggle does NOT clobber the newer toggle
+  const staleReadGen = mvm.beginRead();
+  const newerToggle = mvm.toggle('like', 'image', 'imgB', true);
+  failResolvers.imgB();
+  await newerToggle;
+  mvm.syncFromRead(staleReadGen, [{ type: 'image', id: 'imgB' }]);
+  expect(mvm.isActive('like', 'image', 'imgB', false)).toBe(true);
 });
 
 test('global search viewmodel handles shortcuts, stale query cancellation and tabs', async () => {
@@ -643,6 +776,10 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
   lb.film();
   lb.interval(5);
   lb.swipe(200, 50, 3);
+  lb.open(0, true);
+  lb.syncIndex(2);
+  expect(lb.state.index).toBe(2);
+  expect(lb.state.playing).toBe(true);
   lb.open(0, true);
   for (let i = 0; i < 50; i++) lb.tick(3);
   expect(lb.state.index).toBe(1);

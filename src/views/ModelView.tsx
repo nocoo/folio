@@ -32,6 +32,7 @@ import {
   format,
   issue,
 } from '../components/ui';
+import { useCurationController } from '../components/curation-context';
 
 const dateOf = (item: { date?: string | null; title: string }) =>
   item.date || item.title.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0] || null;
@@ -59,6 +60,7 @@ export function ModelView({
   onError: (e: unknown) => void;
   onScrollTop: () => void;
 }) {
+  const curationController = useCurationController();
   const [detail, setDetail] = useState<ModelDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'albums' | 'videos'>('albums');
@@ -85,6 +87,7 @@ export function ModelView({
       sort: 'latest',
       order: 'desc',
     });
+    const readGen = curationController?.beginRead() ?? 0;
     void client
       .model(modelId, {
         series: initialSeries || undefined,
@@ -99,6 +102,17 @@ export function ModelView({
       })
       .then((res) => {
         if (cancelled) return;
+        curationController?.syncFromRead(readGen, [
+          { type: 'model', id: res.model.id },
+          ...res.albums.items.map((a) => ({
+            type: 'album' as const,
+            id: a.id,
+          })),
+          ...res.videos.items.map((v) => ({
+            type: 'video' as const,
+            id: v.id,
+          })),
+        ]);
         setDetail(res);
         onModelLoaded(res);
         if (res.albums.total === 0 && res.videos.total > 0) setTab('videos');
@@ -122,6 +136,7 @@ export function ModelView({
     albumPage,
     videoPage,
     scanRevision,
+    curationController,
     onModelLoaded,
     onError,
   ]);

@@ -356,6 +356,124 @@ test('folio CLI manages series, scanning, cross-series models, merge, curations,
     const jsonHelp = await invoke(['--help', '--json']);
     expect(jsonHelp.code).toBe(0);
     expect(Array.isArray(JSON.parse(jsonHelp.stdout).commands)).toBe(true);
+
+    // R2-04: Spaced boolean, empty scope, and --enabled=false handling
+    // Create a real orphan curation by liking an image then deleting its file and scanning
+    const tempImgId = albumDetail.images[0].id;
+    expect(
+      (await invoke(['like', 'add', 'image', tempImgId, ...common])).code,
+    ).toBe(0);
+    await fs.rm(
+      path.join(media, albumDetail.path, albumDetail.images[0].filename),
+    );
+    expect((await invoke(['scan', ...common])).code).toBe(0);
+    expect(
+      JSON.parse((await invoke(['doctor', ...common])).stdout).orphanCurations
+        .length,
+    ).toBe(1);
+    // `doctor --prune-orphans false` must exit 2 and MUST NOT prune the orphan!
+    const badPrune = await invoke([
+      'doctor',
+      '--prune-orphans',
+      'false',
+      ...common,
+    ]);
+    expect(badPrune.code).toBe(2);
+    expect(
+      JSON.parse((await invoke(['doctor', ...common])).stdout).orphanCurations
+        .length,
+    ).toBe(1);
+    // `doctor --prune-orphans=false` exits 0 and preserves orphan
+    expect(
+      (await invoke(['doctor', '--prune-orphans=false', ...common])).code,
+    ).toBe(0);
+    expect(
+      JSON.parse((await invoke(['doctor', ...common])).stdout).orphanCurations
+        .length,
+    ).toBe(1);
+    // `series add --enabled=false` creates a disabled series; combining --enabled & --disabled exits 2
+    const disabledAdd = await invoke([
+      'series',
+      'add',
+      'extra',
+      '--name',
+      'Extra',
+      '--enabled=false',
+      ...common,
+    ]);
+    expect(disabledAdd.code).toBe(0);
+    expect(JSON.parse(disabledAdd.stdout).enabled).toBe(false);
+    expect(
+      (
+        await invoke([
+          'series',
+          'add',
+          'extra2',
+          '--name',
+          'Extra2',
+          '--enabled=false',
+          '--disabled=false',
+          ...common,
+        ])
+      ).code,
+    ).toBe(2);
+    // `scan --series=` rejects empty scope without creating a scan run
+    const lastScanId = JSON.parse((await invoke(['status', ...common])).stdout)
+      .stats.lastScan.id;
+    const emptyScope = await invoke(['scan', '--series=', ...common]);
+    expect(emptyScope.code).toBe(2);
+    expect(
+      JSON.parse((await invoke(['status', ...common])).stdout).stats.lastScan
+        .id,
+    ).toBe(lastScanId);
+
+    // R2-03: CLI rejects temporary --media-root mismatch on populated DB (both differing & identical filenames)
+    const rogueRoot = path.join(temp, 'rogue-root');
+    await fs.mkdir(path.join(rogueRoot, 'Studio-Editorial', 'No.101 Clara'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(rogueRoot, 'Studio-Editorial', 'No.101 Clara', '01.png'),
+      fixturePng(32),
+    );
+    const rogueScan = await invoke([
+      'scan',
+      '--data-dir',
+      data,
+      '--media-root',
+      rogueRoot,
+      '--json',
+    ]);
+    expect(rogueScan.code).toBe(2);
+    const rogueAbs = await invoke([
+      'images',
+      'list',
+      '--abs-path',
+      '--data-dir',
+      data,
+      '--media-root',
+      rogueRoot,
+      '--json',
+    ]);
+    expect(rogueAbs.code).toBe(2);
+
+    // R2-13: Setup failures (e.g. --data-dir pointing at regular file) stay inside JSON error contract
+    const fileAsDir = path.join(temp, 'not-a-directory');
+    await fs.writeFile(fileAsDir, 'regular-file');
+    const badDirRes = await invoke([
+      'status',
+      '--data-dir',
+      fileAsDir,
+      '--json=true',
+    ]);
+    expect(badDirRes.code).toBe(1);
+    expect(badDirRes.stdout).toBe('');
+    expect(JSON.parse(badDirRes.stderr).exitCode).toBe(1);
+
+    const parseErrJson = await invoke(['status', '--bogus', '--json=true']);
+    expect(parseErrJson.code).toBe(2);
+    expect(parseErrJson.stdout).toBe('');
+    expect(JSON.parse(parseErrJson.stderr).exitCode).toBe(2);
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }

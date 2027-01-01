@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@nocoo/basalt';
 import {
   Bookmark,
@@ -20,6 +20,7 @@ import {
 import { fullById, thumbById } from '../api/client';
 import type { LightboxPhoto } from '../api/types';
 import {
+  type LightboxState,
   adjacentIndices,
   lightboxState,
   lightboxViewModel,
@@ -44,10 +45,17 @@ export function LightboxView({
   onClose: () => void;
   onOpenAlbum?: (albumId: string) => void;
 }) {
+  const initialIdx = Math.min(
+    Math.max(0, index),
+    Math.max(0, photos.length - 1),
+  );
   const [vm] = useState(() =>
     lightboxViewModel({ ...lightboxState(interval), film: false }),
   );
-  const [state, setState] = useState(() => vm.open(index, playing));
+  const [state, setState] = useState(() => vm.open(initialIdx, playing));
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => photos[initialIdx]?.id ?? null,
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [loadedSrc, setLoadedSrc] = useState('');
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(
@@ -58,23 +66,50 @@ export function LightboxView({
   const [idle, setIdle] = useState(false);
 
   const count = photos.length;
-  const current = Math.min(
+  const foundIdx = selectedId
+    ? photos.findIndex((p) => p.id === selectedId)
+    : -1;
+  const fallbackIdx = Math.min(
     Math.max(0, state.index ?? 0),
     Math.max(0, count - 1),
   );
-  const photo = photos[current];
-  const currentPhotoIdRef = useRef<string | null>(photo?.id ?? null);
-  currentPhotoIdRef.current = photo?.id ?? null;
+  const current = count === 0 ? -1 : foundIdx !== -1 ? foundIdx : fallbackIdx;
+  const photo = current >= 0 ? photos[current] : undefined;
 
-  // Keep selection anchored to the same stable image ID when photos refresh.
+  const applyNav = useCallback(
+    (next: LightboxState) => {
+      setState(next);
+      if (next.index !== null && photos[next.index]) {
+        setSelectedId(photos[next.index].id);
+      }
+    },
+    [photos],
+  );
+
+  // Reconcile numeric index or close when the incoming photos array changes.
   useEffect(() => {
-    const pinnedId = currentPhotoIdRef.current;
-    if (!pinnedId) return;
-    const nextIdx = photos.findIndex((p) => p.id === pinnedId);
-    if (nextIdx !== -1 && nextIdx !== current) {
-      setState(vm.open(nextIdx, state.playing));
+    if (count === 0) {
+      onClose();
+      return;
     }
-  }, [photos, current, state.playing, vm]);
+    if (foundIdx === -1 && photo) {
+      setSelectedId(photo.id);
+      setState(vm.open(current, state.playing));
+      return;
+    }
+    if (foundIdx !== -1 && state.index !== foundIdx) {
+      setState(vm.syncIndex(foundIdx));
+    }
+  }, [
+    count,
+    foundIdx,
+    current,
+    photo,
+    state.index,
+    state.playing,
+    vm,
+    onClose,
+  ]);
 
   const currentSrc = photo ? fullById(photo.id) : '';
   const isImageReady = loadedSrc === currentSrc;
@@ -96,6 +131,7 @@ export function LightboxView({
   }, []);
 
   useEffect(() => {
+    if (!photo) return;
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Tab') {
         const container = box.current;
@@ -105,13 +141,22 @@ export function LightboxView({
             'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
           ),
         ].filter((el) => el.offsetParent !== null);
-        if (!focusables.length) return;
+        if (!focusables.length) {
+          e.preventDefault();
+          return;
+        }
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || active === container || !container.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
+        if (e.shiftKey && active === first) {
           e.preventDefault();
           last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && active === last) {
           e.preventDefault();
           first.focus();
         }
@@ -137,17 +182,19 @@ export function LightboxView({
         const activeTag = (document.activeElement?.tagName || '').toUpperCase();
         if (activeTag === 'BUTTON' || activeTag === 'A') return;
         e.preventDefault();
-        setState(vm.key(e.key, count));
+        if (vm.state.index !== current) vm.syncIndex(current);
+        applyNav(vm.key(e.key, count));
         return;
       }
       if (['ArrowRight', 'ArrowLeft', '+', '=', '-'].includes(e.key)) {
         e.preventDefault();
-        setState(vm.key(e.key, count));
+        if (vm.state.index !== current) vm.syncIndex(current);
+        applyNav(vm.key(e.key, count));
       }
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [vm, count, onClose, toggleLike, toggleMark]);
+  }, [photo, vm, count, current, onClose, toggleLike, toggleMark, applyNav]);
 
   useEffect(() => {
     const node = box.current;
@@ -186,10 +233,13 @@ export function LightboxView({
   }, []);
 
   useEffect(() => {
-    if (!state.playing) return;
-    const id = setInterval(() => setState(vm.tick(count)), 100);
+    if (!state.playing || !photo) return;
+    const id = setInterval(() => {
+      if (vm.state.index !== current) vm.syncIndex(current);
+      applyNav(vm.tick(count));
+    }, 100);
     return () => clearInterval(id);
-  }, [state.playing, state.interval, count, vm]);
+  }, [state.playing, state.interval, count, current, photo, vm, applyNav]);
 
   useEffect(() => {
     for (const i of adjacentIndices(count, current)) {
@@ -243,10 +293,12 @@ export function LightboxView({
           touch.current = e.touches[0].clientX;
         }}
         onTouchEnd={(e) => {
-          if (touch.current !== null && state.zoom === 1)
-            setState(
+          if (touch.current !== null && state.zoom === 1) {
+            if (vm.state.index !== current) vm.syncIndex(current);
+            applyNav(
               vm.swipe(touch.current, e.changedTouches[0].clientX, count),
             );
+          }
           touch.current = null;
         }}
         onPointerDown={(e) => {
@@ -305,7 +357,10 @@ export function LightboxView({
               type="button"
               className="light-nav prev"
               aria-label="Previous image"
-              onClick={() => setState(vm.move(-1, count))}
+              onClick={() => {
+                if (vm.state.index !== current) vm.syncIndex(current);
+                applyNav(vm.move(-1, count));
+              }}
             >
               <ChevronLeft size={22} strokeWidth={1.75} aria-hidden="true" />
             </button>
@@ -313,7 +368,10 @@ export function LightboxView({
               type="button"
               className="light-nav next"
               aria-label="Next image"
-              onClick={() => setState(vm.move(1, count))}
+              onClick={() => {
+                if (vm.state.index !== current) vm.syncIndex(current);
+                applyNav(vm.move(1, count));
+              }}
             >
               <ChevronRight size={22} strokeWidth={1.75} aria-hidden="true" />
             </button>
@@ -546,7 +604,7 @@ export function LightboxView({
                 aria-label={`Image ${i + 1}`}
                 aria-current={i === current}
                 className={i === current ? 'film-thumb selected' : 'film-thumb'}
-                onClick={() => setState(vm.open(i, state.playing))}
+                onClick={() => applyNav(vm.open(i, state.playing))}
               >
                 <img loading="lazy" src={thumbById(item.id, 160)} alt="" />
               </button>

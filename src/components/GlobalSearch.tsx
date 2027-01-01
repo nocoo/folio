@@ -62,18 +62,21 @@ export function GlobalSearch({
   const [result, setResult] = useState<SearchResponse>(() =>
     emptySearchResponse(''),
   );
+  const [failed, setFailed] = useState(false);
   const reqIdRef = useRef(0);
 
   useEffect(() => {
     const reqId = ++reqIdRef.current;
     vm.cancel();
+    // Always clear stale rows immediately on open/close or query change.
+    setResult(emptySearchResponse(''));
+    setFailed(false);
     if (!open) {
       setLoading(false);
       return;
     }
     const trimmed = query.trim();
     if (!trimmed) {
-      setResult(emptySearchResponse(''));
       setLoading(false);
       return;
     }
@@ -87,7 +90,11 @@ export function GlobalSearch({
           }
         })
         .catch((err) => {
-          if (reqId === reqIdRef.current) onError(err);
+          if (reqId === reqIdRef.current) {
+            setResult(emptySearchResponse(''));
+            setFailed(true);
+            onError(err);
+          }
         })
         .finally(() => {
           if (reqId === reqIdRef.current) setLoading(false);
@@ -104,8 +111,11 @@ export function GlobalSearch({
     fn();
   };
 
-  const hasQuery = query.trim().length > 0;
-  const hasResults = result.counts.total > 0;
+  const trimmed = query.trim();
+  const hasQuery = trimmed.length > 0;
+  const matched =
+    open && hasQuery && !loading && !failed && result.query === trimmed;
+  const hasResults = matched && result.counts.total > 0;
 
   return (
     <CommandPalette
@@ -130,11 +140,13 @@ export function GlobalSearch({
               of Folio.
             </span>
           </div>
-        ) : !loading && !hasResults ? (
-          <CommandEmpty>No matches for “{query.trim()}”.</CommandEmpty>
+        ) : failed ? (
+          <CommandEmpty>Search failed for “{trimmed}”.</CommandEmpty>
+        ) : !loading && matched && !hasResults ? (
+          <CommandEmpty>No matches for “{trimmed}”.</CommandEmpty>
         ) : null}
 
-        {result.series.length > 0 && (
+        {matched && result.series.length > 0 && (
           <CommandGroup heading={`Series · ${result.counts.series}`}>
             {result.series.map((s) => (
               <CommandItem
@@ -155,7 +167,7 @@ export function GlobalSearch({
           </CommandGroup>
         )}
 
-        {result.models.length > 0 && (
+        {matched && result.models.length > 0 && (
           <CommandGroup heading={`Models · ${result.counts.model}`}>
             {result.models.map((m) => (
               <CommandItem
@@ -185,7 +197,7 @@ export function GlobalSearch({
           </CommandGroup>
         )}
 
-        {result.albums.length > 0 && (
+        {matched && result.albums.length > 0 && (
           <CommandGroup heading={`Albums · ${result.counts.album}`}>
             {result.albums.map((a) => (
               <CommandItem
@@ -214,7 +226,7 @@ export function GlobalSearch({
           </CommandGroup>
         )}
 
-        {result.videos.length > 0 && (
+        {matched && result.videos.length > 0 && (
           <CommandGroup heading={`Films · ${result.counts.video}`}>
             {result.videos.map((v) => (
               <CommandItem
@@ -235,7 +247,7 @@ export function GlobalSearch({
           </CommandGroup>
         )}
 
-        {result.images.length > 0 && (
+        {matched && result.images.length > 0 && (
           <CommandGroup heading={`Photos · ${result.counts.image}`}>
             {result.images.map((img) => (
               <CommandItem
@@ -265,18 +277,18 @@ export function GlobalSearch({
           </CommandGroup>
         )}
 
-        {hasQuery && hasResults && (
+        {matched && hasResults && (
           <>
             <CommandSeparator alwaysRender />
             <CommandGroup heading="Full search">
               <CommandItem
-                value={`view-all:${query.trim()}`}
-                onSelect={() => closeAnd(() => onViewAll(query.trim()))}
+                value={`view-all:${trimmed}`}
+                onSelect={() => closeAnd(() => onViewAll(trimmed))}
               >
                 <ArrowRight size={15} strokeWidth={1.5} aria-hidden="true" />
                 <span className="search-item-label">
                   View all {result.counts.total.toLocaleString('en-US')} results
-                  for “{query.trim()}”
+                  for “{trimmed}”
                 </span>
               </CommandItem>
             </CommandGroup>

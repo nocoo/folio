@@ -38,11 +38,13 @@ import {
   PageBar,
   issue,
 } from '../components/ui';
+import { useCurationController } from '../components/curation-context';
 
 export function SearchView({
   client,
   query,
   initialType,
+  scanRevision,
   onUpdateRoute,
   onOpenSeries,
   onOpenModel,
@@ -55,6 +57,7 @@ export function SearchView({
   client: Client;
   query: string;
   initialType?: EntityType;
+  scanRevision: number;
   onUpdateRoute: (q: string, type?: EntityType) => void;
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
@@ -64,6 +67,7 @@ export function SearchView({
   onError: (e: unknown) => void;
   onScrollTop: () => void;
 }) {
+  const curationController = useCurationController();
   const [vm] = useState(() => searchViewModel(client));
   const [input, setInput] = useState(query);
   const [tab, setTab] = useState<EntityType>(initialType || 'model');
@@ -91,10 +95,18 @@ export function SearchView({
     }
     let cancelled = false;
     setLoading(true);
+    const readGen = curationController?.beginRead() ?? 0;
     void vm
       .queryPage(clean, tab, page, PAGE_SIZE)
       .then((res) => {
         if (!cancelled && res) {
+          curationController?.syncFromRead(readGen, [
+            ...res.series.map((s) => ({ type: 'series' as const, id: s.id })),
+            ...res.models.map((m) => ({ type: 'model' as const, id: m.id })),
+            ...res.albums.map((a) => ({ type: 'album' as const, id: a.id })),
+            ...res.videos.map((v) => ({ type: 'video' as const, id: v.id })),
+            ...res.images.map((i) => ({ type: 'image' as const, id: i.id })),
+          ]);
           setResult(res);
           if (!initialType && res.counts[tab] === 0 && res.counts.total > 0) {
             const first = firstNonEmptySearchTab(res.counts);
@@ -111,7 +123,16 @@ export function SearchView({
     return () => {
       cancelled = true;
     };
-  }, [vm, query, tab, page, initialType, onError]);
+  }, [
+    vm,
+    query,
+    tab,
+    page,
+    initialType,
+    scanRevision,
+    curationController,
+    onError,
+  ]);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();

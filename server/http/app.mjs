@@ -96,11 +96,11 @@ async function body(req) {
       throw Object.assign(new Error('Request too large'), { status: 413 });
     chunks.push(buf);
   }
-  const text = Buffer.concat(chunks).toString('utf8').trim();
-  if (!text) return {};
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (raw.length === 0) return {};
   let parsed;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(raw);
   } catch {
     throw Object.assign(new Error('Invalid JSON body'), { status: 400 });
   }
@@ -145,6 +145,7 @@ export async function createApp(options = {}) {
   let closing = false;
   let activeScan = null;
   let scanQueue = Promise.resolve();
+  const FULL_SCAN_SCOPE = Symbol('full-scan');
   const pendingByScope = new Map();
 
   const sessionTtlMs = options.sessionTtlMs ?? SESSION_TTL_MS;
@@ -159,7 +160,7 @@ export async function createApp(options = {}) {
 
   function refresh(seriesId = null) {
     if (closing) return Promise.resolve(null);
-    const scope = seriesId || '*';
+    const scope = seriesId ?? FULL_SCAN_SCOPE;
     if (pendingByScope.has(scope)) return pendingByScope.get(scope);
 
     const run = scanQueue
@@ -633,8 +634,11 @@ export async function createApp(options = {}) {
         // Already closed.
       }
     };
-    if (activeScan || pendingByScope.size > 0) void scanQueue.finally(shutdown);
-    else shutdown();
+    if (activeScan || pendingByScope.size > 0) {
+      void scanQueue.then(shutdown, shutdown);
+    } else {
+      shutdown();
+    }
   });
 
   if (!repo.lastSuccessfulScan()) {
