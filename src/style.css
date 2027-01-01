@@ -2137,6 +2137,11 @@ textarea {
 /* ============================================================================
  * Theatrical Cinema Posters, Grid & Detail / TV Episode Experience
  * ============================================================================ */
+:root {
+  --cinema-display-font:
+    'Noto Serif SC', 'Iowan Old Style', 'Songti SC', Georgia, serif;
+}
+
 .cinema-grid {
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 20px;
@@ -2195,7 +2200,7 @@ textarea {
 
 .cinema-card-actions {
   position: absolute;
-  top: 11px;
+  top: 12px;
   right: 12px;
   z-index: 4;
   display: inline-flex;
@@ -2327,15 +2332,13 @@ textarea {
   top: 20%;
   z-index: 1;
   pointer-events: none;
-  font-family:
-    'Iowan Old Style', 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC',
-    Georgia, serif;
+  font-family: var(--cinema-display-font);
   font-size: clamp(92px, 11vw, 138px);
-  font-weight: 700;
+  font-weight: 900;
   line-height: 0.9;
   letter-spacing: -0.04em;
   color: var(--poster-accent, #f5c06f);
-  opacity: 0.1;
+  opacity: 0.11;
   mix-blend-mode: screen;
   user-select: none;
 }
@@ -2359,6 +2362,7 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  min-height: 28px;
   gap: 4px;
 }
 
@@ -2382,11 +2386,11 @@ textarea {
 .cinema-poster-year {
   display: inline-flex;
   align-items: center;
-  height: 22px;
+  height: 28px;
   font-family: var(--basalt-font-mono);
   font-size: 11px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 28px;
   letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
   color: var(--poster-accent, #f5c06f);
@@ -2416,13 +2420,11 @@ textarea {
 
 .cinema-poster-title {
   margin: 0;
-  font-family:
-    'Iowan Old Style', 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC',
-    Georgia, serif;
+  font-family: var(--cinema-display-font);
   font-size: clamp(19px, 1.7vw, 24px);
-  font-weight: 700;
-  line-height: 1.22;
-  letter-spacing: 0.01em;
+  font-weight: 900;
+  line-height: 1.24;
+  letter-spacing: 0.03em;
   color: var(--poster-ink, #fff);
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.65);
   display: -webkit-box;
@@ -2669,13 +2671,11 @@ textarea {
 
 .cinema-hero-title {
   margin: 0;
-  font-family:
-    'Iowan Old Style', 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC',
-    Georgia, serif;
+  font-family: var(--cinema-display-font);
   font-size: clamp(26px, 3vw, 36px);
-  font-weight: 700;
-  line-height: 1.18;
-  letter-spacing: -0.01em;
+  font-weight: 900;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
   color: hsl(var(--basalt-foreground));
 }
 
@@ -2869,9 +2869,9 @@ textarea {
   bottom: -10px;
   z-index: 0;
   pointer-events: none;
-  font-family: 'Iowan Old Style', 'Songti SC', 'Noto Serif SC', Georgia, serif;
+  font-family: var(--cinema-display-font);
   font-size: 74px;
-  font-weight: 700;
+  font-weight: 900;
   line-height: 0.85;
   color: var(--poster-accent, #f5c06f);
   opacity: 0.16;
@@ -2949,10 +2949,10 @@ textarea {
 }
 
 .cinema-ep-thumb-zh {
-  font-family: 'Iowan Old Style', 'Songti SC', 'Noto Serif SC', Georgia, serif;
+  font-family: var(--cinema-display-font);
   font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-weight: 900;
+  letter-spacing: 0.05em;
   color: #fff;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
 }

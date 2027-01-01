@@ -30,6 +30,7 @@
     "build:runtime": "node scripts/build-runtime.mjs"
   },
   "dependencies": {
+    "@fontsource/noto-serif-sc": "^5.3.2",
     "@nocoo/basalt": "3.10.0",
     "glisse": "^1.0.2",
     "hls.js": "^1.7.5",

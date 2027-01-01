@@ -62,6 +62,7 @@ import {
 } from '@nocoo/basalt/icons';
 import { AccentProvider } from '@nocoo/basalt/providers/accent';
 import '@nocoo/basalt/fonts.css';
+import '@fontsource/noto-serif-sc/900.css';
 import '@nocoo/basalt/styles/standalone';
 import './style.css';
 import { ApiError, createClient } from './api/client';
