@@ -170,6 +170,20 @@ test('cross-series models, series albums, sorting and 50/page pagination work vi
     expect(f.repo.listModels({ sort: 'images' }).items[0].name).toBe(
       'Clara Lin',
     );
+    const bySize = f.repo.listModels({ sort: 'size' });
+    expect(bySize.items[0].sizeBytes).toBeGreaterThan(0);
+    expect(bySize.items[0].sizeBytes).toBeGreaterThanOrEqual(
+      bySize.items[1].sizeBytes,
+    );
+    const claraAll = f.repo.getModel(cross.items[0].id);
+    const claraStudio = f.repo.getModel(cross.items[0].id, {
+      seriesId: 'studio',
+    });
+    expect(claraAll.sizeBytes).toBeGreaterThan(claraStudio.sizeBytes);
+    expect(claraStudio.sizeBytes).toBeGreaterThan(0);
+    expect(f.repo.stats().sizeBytes).toBeGreaterThanOrEqual(claraAll.sizeBytes);
+    const studioSeries = f.repo.getSeries('studio');
+    expect(studioSeries.sizeBytes).toBeGreaterThan(0);
     expect(f.repo.listModels({ sort: 'latest' }).items[0].latest).toBe(105);
     expect(f.repo.listModels({ sort: 'first' }).items[0].first).toBe(10);
     expect(f.repo.listModels({ letter: 'H' }).items.map((m) => m.name)).toEqual(
@@ -1048,8 +1062,9 @@ test('partial I/O errors preserve subtrees, source detach/reassign works cleanly
       const albumCols = verifyRepo.db
         .prepare('PRAGMA table_info(albums)')
         .all()
-        .filter((c) => c.name === 'source_dir');
-      expect(albumCols).toHaveLength(1);
+        .map((c) => c.name);
+      expect(albumCols.filter((n) => n === 'source_dir')).toHaveLength(1);
+      expect(albumCols.filter((n) => n === 'size_bytes')).toHaveLength(1);
     } finally {
       verifyRepo.close();
     }

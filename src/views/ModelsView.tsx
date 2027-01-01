@@ -3,7 +3,16 @@ import { Button, Input, Spinner } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { FilterChip } from '@nocoo/basalt/components/filter-bar';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
-import { Search, Users, X } from '@nocoo/basalt/icons';
+import {
+  Film,
+  FolderOpen,
+  HardDrive,
+  Image as ImageIcon,
+  Layers,
+  Search,
+  Users,
+  X,
+} from '@nocoo/basalt/icons';
 import type { Client } from '../api/client';
 import type { Model, PageResult, SeriesPayload } from '../api/types';
 import {
@@ -11,6 +20,7 @@ import {
   PAGE_SIZE,
   type PageStateCache,
   emptyPage,
+  formatBytes,
   issueRange,
   letters,
   parseSortValue,
@@ -23,6 +33,7 @@ import {
   Loading,
   MultiFilter,
   PageBar,
+  StatsStrip,
   format,
 } from '../components/ui';
 import { useCurationController } from '../components/curation-context';
@@ -216,19 +227,44 @@ export function ModelsView({
   };
 
   const summary = (
-    <span className="stats-strip">
-      {[
-        plural(archive.stats.models, 'model'),
-        plural(archive.stats.series, 'series'),
-        plural(archive.stats.albums, 'set'),
-        plural(archive.stats.images, 'frame'),
-      ].map((item, i) => (
-        <span key={item}>
-          {i > 0 && <i aria-hidden="true">·</i>}
-          {item}
-        </span>
-      ))}
-    </span>
+    <StatsStrip
+      items={[
+        {
+          key: 'models',
+          icon: <Users size={13} strokeWidth={1.6} />,
+          label: plural(archive.stats.models, 'model'),
+        },
+        {
+          key: 'series',
+          icon: <Layers size={13} strokeWidth={1.6} />,
+          label: plural(archive.stats.series, 'series'),
+        },
+        {
+          key: 'albums',
+          icon: <FolderOpen size={13} strokeWidth={1.6} />,
+          label: plural(archive.stats.albums, 'set'),
+        },
+        {
+          key: 'images',
+          icon: <ImageIcon size={13} strokeWidth={1.6} />,
+          label: plural(archive.stats.images, 'frame'),
+        },
+        ...(archive.stats.videos > 0
+          ? [
+              {
+                key: 'videos',
+                icon: <Film size={13} strokeWidth={1.6} />,
+                label: plural(archive.stats.videos, 'film'),
+              },
+            ]
+          : []),
+        {
+          key: 'size',
+          icon: <HardDrive size={13} strokeWidth={1.6} />,
+          label: formatBytes(archive.stats.sizeBytes),
+        },
+      ]}
+    />
   );
 
   return (

@@ -9,7 +9,14 @@ import {
   TabsTrigger,
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
-import { Film, Image as ImageIcon } from '@nocoo/basalt/icons';
+import {
+  Film,
+  FolderOpen,
+  HardDrive,
+  Hash,
+  Image as ImageIcon,
+  Layers,
+} from '@nocoo/basalt/icons';
 import type { Client } from '../api/client';
 import type { AlbumSummary, ModelDetailResponse, Video } from '../api/types';
 import {
@@ -18,6 +25,7 @@ import {
   type PageStateCache,
   VIDEO_SORTS,
   albumCaption,
+  formatBytes,
   issueRange,
   parseSortValue,
   plural,
@@ -240,18 +248,40 @@ export function ModelView({
       : 'albums';
   const multiGroup = model.groups.length > 1;
   const range = issueRange(model.first, model.latest);
-  const totalSeriesAlbums = model.seriesList.reduce(
-    (sum, s) => sum + s.albums,
+  const totalSeriesWorks = model.seriesList.reduce(
+    (sum, s) => sum + s.albums + s.videos,
     0,
   );
 
   const stats = [
-    { label: 'Sets', value: format(model.albumCount) },
-    { label: 'Films', value: format(model.videoCount) },
-    { label: 'Frames', value: format(model.imageCount) },
+    {
+      label: 'Sets',
+      value: format(model.albumCount),
+      icon: <FolderOpen size={15} strokeWidth={1.6} aria-hidden="true" />,
+    },
+    {
+      label: 'Films',
+      value: format(model.videoCount),
+      icon: <Film size={15} strokeWidth={1.6} aria-hidden="true" />,
+    },
+    {
+      label: 'Frames',
+      value: format(model.imageCount),
+      icon: <ImageIcon size={15} strokeWidth={1.6} aria-hidden="true" />,
+    },
     {
       label: multiSeries ? 'Series' : 'Issues',
       value: multiSeries ? format(model.seriesCount) : (range ?? '—'),
+      icon: multiSeries ? (
+        <Layers size={15} strokeWidth={1.6} aria-hidden="true" />
+      ) : (
+        <Hash size={15} strokeWidth={1.6} aria-hidden="true" />
+      ),
+    },
+    {
+      label: 'Size',
+      value: formatBytes(model.sizeBytes),
+      icon: <HardDrive size={15} strokeWidth={1.6} aria-hidden="true" />,
     },
   ];
 
@@ -282,14 +312,19 @@ export function ModelView({
             eager
           />
           <div className="profile-meta">
-            <div className="profile-stats">
+            <dl className="profile-stats">
               {stats.map((stat) => (
                 <div key={stat.label} className="profile-stat">
-                  <span className="profile-stat-label">{stat.label}</span>
-                  <span className="profile-stat-value">{stat.value}</span>
+                  <span className="profile-stat-icon" aria-hidden="true">
+                    {stat.icon}
+                  </span>
+                  <div className="profile-stat-body">
+                    <dt className="profile-stat-label">{stat.label}</dt>
+                    <dd className="profile-stat-value">{stat.value}</dd>
+                  </div>
                 </div>
               ))}
-            </div>
+            </dl>
             {multiSeries && (
               <div
                 className="series-scope-bar"
@@ -301,7 +336,7 @@ export function ModelView({
                   variant={!initialSeries ? 'secondary' : 'outline'}
                   onClick={() => onChangeSeriesScope(undefined)}
                 >
-                  All series ({format(totalSeriesAlbums)})
+                  All series ({format(totalSeriesWorks)})
                 </Button>
                 {model.seriesList.map((s) => (
                   <Button

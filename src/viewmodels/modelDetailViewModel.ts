@@ -10,6 +10,33 @@ export function modelDetailViewModel(client: Client) {
 export const plural = (count: number, word: string) =>
   `${count.toLocaleString('en-US')} ${count === 1 || word.endsWith('s') ? word : `${word}s`}`;
 
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (
+    bytes === null ||
+    bytes === undefined ||
+    !Number.isFinite(bytes) ||
+    bytes <= 0
+  ) {
+    return '0 B';
+  }
+  let value = Math.round(bytes);
+  if (value < 1024) return `${value} B`;
+  let unit = 0;
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const decimals = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  let rounded = Number(value.toFixed(decimals));
+  if (rounded >= 1024 && unit < BYTE_UNITS.length - 1) {
+    rounded = Number((rounded / 1024).toFixed(2));
+    unit += 1;
+  }
+  return `${rounded} ${BYTE_UNITS[unit]}`;
+}
+
 const pad = (value: number) => String(value).padStart(3, '0');
 
 export const issueRange = (first: number | null, latest: number | null) => {

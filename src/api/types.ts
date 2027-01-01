@@ -46,6 +46,7 @@ export type Series = {
   albums: number;
   images: number;
   videos: number;
+  sizeBytes?: number;
   cover: string | null;
   coverIndex: number;
   liked: boolean;
@@ -60,6 +61,7 @@ export type ModelSeriesStat = {
   albums: number;
   videos: number;
   images: number;
+  sizeBytes?: number;
 };
 
 export type Model = {
@@ -71,6 +73,7 @@ export type Model = {
   albumCount: number;
   videoCount: number;
   imageCount: number;
+  sizeBytes?: number;
   seriesCount: number;
   seriesList: ModelSeriesStat[];
   first: number | null;
@@ -104,6 +107,7 @@ export type AlbumSummary = {
   coverImageId?: string | null;
   coverIndex: number;
   count: number;
+  sizeBytes?: number;
   liked: boolean;
   marked: boolean;
   curatedAt?: number;
@@ -141,6 +145,7 @@ export type Video = {
   number: number | null;
   date?: string | null;
   path?: string;
+  sizeBytes?: number;
   liked?: boolean;
   marked?: boolean;
   curatedAt?: number;
@@ -203,6 +208,7 @@ export type ArchiveStats = {
   albums: number;
   videos: number;
   images: number;
+  sizeBytes?: number;
   curations: CurationSummary;
   lastScan: ScanRun | null;
   indexRevision?: number;

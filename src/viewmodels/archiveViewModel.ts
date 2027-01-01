@@ -23,6 +23,7 @@ export const SERIES_MODEL_SORTS: readonly SortOption[] = [
   { value: 'first:asc', label: 'Oldest issue', sort: 'first', order: 'asc' },
   { value: 'images:desc', label: 'Most frames', sort: 'images', order: 'desc' },
   { value: 'videos:desc', label: 'Most films', sort: 'videos', order: 'desc' },
+  { value: 'size:desc', label: 'Largest size', sort: 'size', order: 'desc' },
   { value: 'name:asc', label: 'Name A–Z', sort: 'name', order: 'asc' },
   { value: 'name:desc', label: 'Name Z–A', sort: 'name', order: 'desc' },
 ];
@@ -32,6 +33,7 @@ export const GLOBAL_MODEL_SORTS: readonly SortOption[] = [
   { value: 'series:desc', label: 'Most series', sort: 'series', order: 'desc' },
   { value: 'images:desc', label: 'Most frames', sort: 'images', order: 'desc' },
   { value: 'videos:desc', label: 'Most films', sort: 'videos', order: 'desc' },
+  { value: 'size:desc', label: 'Largest size', sort: 'size', order: 'desc' },
   {
     value: 'latest:desc',
     label: 'Latest issue',
@@ -96,6 +98,7 @@ export const emptyArchive = (): SeriesPayload => ({
     albums: 0,
     videos: 0,
     images: 0,
+    sizeBytes: 0,
     curations: emptyCurationSummary(),
     lastScan: null,
   },

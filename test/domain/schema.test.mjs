@@ -35,7 +35,7 @@ const image = { id: 'i', albumId: 'a', idx: 0, filename: 'cover.jpg' };
 const curation = { entityType: 'image', entityId: 'i', action: 'like' };
 
 test('schema accepts valid records across all four tiers and curations', () => {
-  expect(schemaVersion).toBe(4);
+  expect(schemaVersion).toBe(5);
   expect(SeriesConfig(series)).toBe(series);
   expect(ModelRecord(model)).toBe(model);
   expect(AlbumRecord(album)).toBe(album);

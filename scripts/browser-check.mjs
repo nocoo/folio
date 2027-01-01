@@ -135,6 +135,30 @@ try {
     await checkLayout(page, 'series-models', width);
 
     if (width === 1440) {
+      // Verify sidebar splits Models and Series into distinct groups (no Library group)
+      const sidebarGroups = await page.evaluate(() =>
+        [
+          ...document.querySelectorAll(
+            'aside [data-slot="sidebar-group-label"]',
+          ),
+        ].map((el) => el.textContent?.trim() || ''),
+      );
+      assert.equal(
+        sidebarGroups.some((g) => /^Models$/i.test(g)),
+        true,
+        `Expected standalone Models sidebar group, got ${JSON.stringify(sidebarGroups)}`,
+      );
+      assert.equal(
+        sidebarGroups.some((g) => /^Series(?:\s|\d|$)/i.test(g)),
+        true,
+        `Expected standalone Series sidebar group, got ${JSON.stringify(sidebarGroups)}`,
+      );
+      assert.equal(
+        sidebarGroups.some((g) => /^Library$/i.test(g)),
+        false,
+        `Library group should be split, got ${JSON.stringify(sidebarGroups)}`,
+      );
+
       // Verify 50/page pagination in By Model mode
       assert.equal(await page.locator('.model-card').count(), 50);
       await page.getByRole('button', { name: 'Next page' }).click();
@@ -183,11 +207,27 @@ try {
 
       // Open cross-series Models view
       await page
-        .getByRole('button', { name: /Models/ })
+        .getByRole('button', { name: /All Models/ })
         .first()
         .click();
       await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
       await page.locator('.model-card').first().waitFor();
+      const modelsStatsCheck = await page.evaluate(() => {
+        const strip = document.querySelector('.stats-strip');
+        return {
+          text: strip?.textContent || '',
+          icons: strip?.querySelectorAll('.stats-strip-icon svg').length || 0,
+        };
+      });
+      assert.match(
+        modelsStatsCheck.text,
+        /\b\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|TB)\b/,
+        `Models top stats should include storage size, got "${modelsStatsCheck.text}"`,
+      );
+      assert.ok(
+        modelsStatsCheck.icons >= 5,
+        `Models top stats should include decorative icons, got ${modelsStatsCheck.icons}`,
+      );
 
       // Verify Select popup fits longest option on a single line without wrapping/overflow
       await page.getByRole('combobox', { name: 'Sort models' }).click();
@@ -382,7 +422,7 @@ try {
       await checkLayout(page, 'models-light', width);
       await page.getByRole('button', { name: 'Switch to dark theme' }).click();
 
-      // Open Clara Lin from cross-series Models view -> verify multi-series scope chips
+      // Open Clara Lin from cross-series Models view -> verify multi-series scope chips & storage size stat with icons
       await page
         .locator('.model-card')
         .filter({ hasText: 'Clara Lin' })
@@ -390,6 +430,33 @@ try {
         .click();
       await page.getByRole('heading', { name: 'Clara Lin' }).waitFor();
       await page.getByRole('button', { name: /All series/ }).waitFor();
+      const profileStats = await page.evaluate(() =>
+        [...document.querySelectorAll('.profile-stat')].map((el) => ({
+          label:
+            el.querySelector('.profile-stat-label')?.textContent?.trim() || '',
+          value:
+            el.querySelector('.profile-stat-value')?.textContent?.trim() || '',
+          hasIcon: !!el.querySelector('.profile-stat-icon svg'),
+        })),
+      );
+      assert.equal(
+        profileStats.length,
+        5,
+        `Expected 5 profile stats including Size, got ${JSON.stringify(profileStats)}`,
+      );
+      assert.equal(
+        profileStats.every((s) => s.hasIcon),
+        true,
+        `Every profile stat should have a decorative icon: ${JSON.stringify(profileStats)}`,
+      );
+      const sizeStat = profileStats.find((s) => s.label === 'Size');
+      assert.ok(sizeStat, 'Profile stats must include Size');
+      assert.match(
+        sizeStat.value,
+        /^\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|TB)$/,
+        `Size stat should display formatted bytes, got "${sizeStat.value}"`,
+      );
+      await page.waitForTimeout(280);
       await checkLayout(page, 'model', width);
     } else {
       await page
@@ -398,6 +465,7 @@ try {
         .locator('.card-media')
         .click();
       await page.getByRole('heading', { name: 'Clara Lin' }).waitFor();
+      await page.waitForTimeout(280);
       await checkLayout(page, 'model', width);
     }
 

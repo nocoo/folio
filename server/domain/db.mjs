@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS albums (
   cover_image_id TEXT,
   cover_index    INTEGER NOT NULL DEFAULT 0,
   image_count    INTEGER NOT NULL DEFAULT 0,
+  size_bytes     INTEGER NOT NULL DEFAULT 0,
   present        INTEGER NOT NULL DEFAULT 1,
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL
@@ -408,6 +409,14 @@ export class FolioRepository {
     this.db.exec(
       "UPDATE albums SET source_dir = substr(rel_path, 1, instr(rel_path, '/') - 1) WHERE source_dir IS NULL AND instr(rel_path, '/') > 0;",
     );
+    if (!albumCols.some((c) => c.name === 'size_bytes')) {
+      this.db.exec(
+        'ALTER TABLE albums ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0;',
+      );
+      this.db.exec(
+        'UPDATE albums SET size_bytes = COALESCE((SELECT SUM(COALESCE(i.size_bytes, 0)) FROM images i WHERE i.album_id = albums.id), 0);',
+      );
+    }
     const videoCols = this.db.prepare('PRAGMA table_info(videos)').all();
     if (!videoCols.some((c) => c.name === 'source_dir')) {
       this.db.exec('ALTER TABLE videos ADD COLUMN source_dir TEXT;');
@@ -1159,13 +1168,16 @@ export class FolioRepository {
         `SELECT
            COUNT(*) AS albums,
            COALESCE(SUM(image_count), 0) AS images,
+           COALESCE(SUM(size_bytes), 0) AS album_bytes,
            COUNT(DISTINCT CASE WHEN is_free = 0 THEN model_id END) AS models
          FROM albums WHERE series_id = ? AND present = 1`,
       )
       .get(row.id);
     const videoStats = this.db
       .prepare(
-        'SELECT COUNT(*) AS videos FROM videos WHERE series_id = ? AND present = 1',
+        `SELECT COUNT(*) AS videos,
+                COALESCE(SUM(COALESCE(size_bytes, 0)), 0) AS video_bytes
+         FROM videos WHERE series_id = ? AND present = 1`,
       )
       .get(row.id);
     const videoOnlyModels = this.db
@@ -1224,6 +1236,8 @@ export class FolioRepository {
       albums: Number(albumStats.albums),
       images: Number(albumStats.images),
       videos: Number(videoStats.videos),
+      sizeBytes:
+        Number(albumStats.album_bytes) + Number(videoStats.video_bytes),
       cover: coverRow ? coverRow.id : null,
       coverIndex: coverRow ? coverRow.cover_index : 0,
       liked,
@@ -1363,7 +1377,9 @@ export class FolioRepository {
     const albumCounts = this.db
       .prepare(
         `SELECT a.model_id, a.series_id, s.name AS series_name,
-                COUNT(*) AS albums, COALESCE(SUM(a.image_count), 0) AS images
+                COUNT(*) AS albums,
+                COALESCE(SUM(a.image_count), 0) AS images,
+                COALESCE(SUM(a.size_bytes), 0) AS size_bytes
          FROM albums a
          JOIN series s ON s.id = a.series_id
          WHERE a.model_id IN (${ph}) AND a.present = 1 AND s.enabled = 1
@@ -1383,11 +1399,14 @@ export class FolioRepository {
         albums: Number(r.albums),
         videos: 0,
         images: Number(r.images),
+        sizeBytes: Number(r.size_bytes),
       });
     }
     const videoCounts = this.db
       .prepare(
-        `SELECT v.model_id, v.series_id, s.name AS series_name, COUNT(*) AS videos
+        `SELECT v.model_id, v.series_id, s.name AS series_name,
+                COUNT(*) AS videos,
+                COALESCE(SUM(COALESCE(v.size_bytes, 0)), 0) AS size_bytes
          FROM videos v
          JOIN series s ON s.id = v.series_id
          WHERE v.model_id IN (${ph}) AND v.present = 1 AND s.enabled = 1
@@ -1406,8 +1425,10 @@ export class FolioRepository {
         albums: 0,
         videos: 0,
         images: 0,
+        sizeBytes: 0,
       };
       prev.videos = Number(r.videos);
+      prev.sizeBytes = (prev.sizeBytes || 0) + Number(r.size_bytes);
       map.set(r.series_id, prev);
     }
 
@@ -1466,6 +1487,7 @@ export class FolioRepository {
         albumCount: Number(r.album_count),
         videoCount: Number(r.video_count),
         imageCount: Number(r.image_count),
+        sizeBytes: Number(r.size_bytes || 0),
         seriesCount: seriesList.length,
         seriesList,
         first: r.first_issue ?? null,
@@ -1519,6 +1541,7 @@ export class FolioRepository {
           COALESCE(a_agg.album_count, 0) AS album_count,
           COALESCE(a_agg.image_count, 0) AS image_count,
           COALESCE(v_agg.video_count, 0) AS video_count,
+          COALESCE(a_agg.album_bytes, 0) + COALESCE(v_agg.video_bytes, 0) AS size_bytes,
           a_agg.first_issue,
           a_agg.latest_issue,
           (
@@ -1537,6 +1560,7 @@ export class FolioRepository {
           SELECT a.model_id,
                  COUNT(*) AS album_count,
                  COALESCE(SUM(a.image_count), 0) AS image_count,
+                 COALESCE(SUM(a.size_bytes), 0) AS album_bytes,
                  MIN(a.issue_number) AS first_issue,
                  MAX(a.issue_number) AS latest_issue
           FROM albums a
@@ -1545,7 +1569,9 @@ export class FolioRepository {
           GROUP BY a.model_id
         ) a_agg ON a_agg.model_id = m.id
         LEFT JOIN (
-          SELECT v.model_id, COUNT(*) AS video_count
+          SELECT v.model_id,
+                 COUNT(*) AS video_count,
+                 COALESCE(SUM(COALESCE(v.size_bytes, 0)), 0) AS video_bytes
           FROM videos v
           JOIN series s ON s.id = v.series_id
           WHERE v.present = 1 AND s.enabled = 1 ${vScopeJoin}
@@ -1645,13 +1671,15 @@ export class FolioRepository {
           ? `series_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
           : sort === 'images'
             ? `image_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
-            : sort === 'videos'
-              ? `video_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
-              : sort === 'latest'
-                ? `(latest_issue IS NULL) ASC, latest_issue ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
-                : sort === 'first'
-                  ? `(first_issue IS NULL) ASC, first_issue ${dir('ASC')}, name COLLATE NOCASE ASC, id ASC`
-                  : `album_count ${dir('DESC')}, (latest_issue IS NULL) ASC, latest_issue DESC, name COLLATE NOCASE ASC, id ASC`;
+            : sort === 'size'
+              ? `size_bytes ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
+              : sort === 'videos'
+                ? `video_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
+                : sort === 'latest'
+                  ? `(latest_issue IS NULL) ASC, latest_issue ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
+                  : sort === 'first'
+                    ? `(first_issue IS NULL) ASC, first_issue ${dir('ASC')}, name COLLATE NOCASE ASC, id ASC`
+                    : `album_count ${dir('DESC')}, (latest_issue IS NULL) ASC, latest_issue DESC, name COLLATE NOCASE ASC, id ASC`;
 
     const total = this.db
       .prepare(`${cte} SELECT COUNT(*) AS c FROM model_stats ${whereClause}`)
@@ -1677,35 +1705,43 @@ export class FolioRepository {
   getModel(idOrKey, { seriesId = null } = {}) {
     const row = this.resolveModelRow(idOrKey);
     if (!row) return null;
-    const agg = this.db
+    const albumAgg = this.db
       .prepare(
-        `SELECT
-           (SELECT COUNT(*) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}) AS album_count,
-           (SELECT COALESCE(SUM(a.image_count), 0) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}) AS image_count,
-           (SELECT COUNT(*) FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = ? AND v.present = 1 AND s.enabled = 1 ${seriesId ? 'AND v.series_id = ?' : ''}) AS video_count,
-           (SELECT MIN(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}) AS first_issue,
-           (SELECT MAX(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}) AS latest_issue,
-           ${curationExistsSql('model', '?', 'like')} AS liked,
-           ${curationExistsSql('model', '?', 'mark')} AS marked`,
+        `SELECT COUNT(*) AS album_count,
+                COALESCE(SUM(a.image_count), 0) AS image_count,
+                COALESCE(SUM(a.size_bytes), 0) AS album_bytes,
+                MIN(a.issue_number) AS first_issue,
+                MAX(a.issue_number) AS latest_issue
+         FROM albums a
+         JOIN series s ON s.id = a.series_id
+         WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}`,
       )
-      .get(
-        ...(seriesId
-          ? [
-              row.id,
-              seriesId,
-              row.id,
-              seriesId,
-              row.id,
-              seriesId,
-              row.id,
-              seriesId,
-              row.id,
-              seriesId,
-              row.id,
-              row.id,
-            ]
-          : [row.id, row.id, row.id, row.id, row.id, row.id, row.id]),
-      );
+      .get(...(seriesId ? [row.id, seriesId] : [row.id]));
+    const videoAgg = this.db
+      .prepare(
+        `SELECT COUNT(*) AS video_count,
+                COALESCE(SUM(COALESCE(v.size_bytes, 0)), 0) AS video_bytes
+         FROM videos v
+         JOIN series s ON s.id = v.series_id
+         WHERE v.model_id = ? AND v.present = 1 AND s.enabled = 1 ${seriesId ? 'AND v.series_id = ?' : ''}`,
+      )
+      .get(...(seriesId ? [row.id, seriesId] : [row.id]));
+    const curationFlags = this.db
+      .prepare(
+        `SELECT ${curationExistsSql('model', '?', 'like')} AS liked,
+                ${curationExistsSql('model', '?', 'mark')} AS marked`,
+      )
+      .get(row.id, row.id);
+    const agg = {
+      album_count: albumAgg.album_count,
+      image_count: albumAgg.image_count,
+      video_count: videoAgg.video_count,
+      size_bytes: Number(albumAgg.album_bytes) + Number(videoAgg.video_bytes),
+      first_issue: albumAgg.first_issue,
+      latest_issue: albumAgg.latest_issue,
+      liked: curationFlags.liked,
+      marked: curationFlags.marked,
+    };
     const [card] = this.#hydrateModelCards([{ ...row, ...agg }], { seriesId });
     const aliases = this.db
       .prepare(
@@ -1969,6 +2005,7 @@ export class FolioRepository {
       coverImageId: r.cover_image_id ?? null,
       coverIndex: r.cover_index ?? 0,
       count: Number(r.image_count),
+      sizeBytes: Number(r.size_bytes || 0),
       liked: !!r.liked,
       marked: !!r.marked,
     };
@@ -2196,6 +2233,7 @@ export class FolioRepository {
       number: r.issue_number ?? null,
       date: r.release_date ?? null,
       path: r.rel_path,
+      sizeBytes: Number(r.size_bytes || 0),
       liked: !!r.liked,
       marked: !!r.marked,
     };
@@ -2632,6 +2670,8 @@ export class FolioRepository {
                   (SELECT COUNT(*) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS album_count,
                   (SELECT COALESCE(SUM(a.image_count), 0) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS image_count,
                   (SELECT COUNT(*) FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1) AS video_count,
+                  (COALESCE((SELECT SUM(a.size_bytes) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1), 0)
+                   + COALESCE((SELECT SUM(COALESCE(v.size_bytes, 0)) FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1), 0)) AS size_bytes,
                   (SELECT MIN(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS first_issue,
                   (SELECT MAX(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS latest_issue,
                   ${curationExistsSql('model', 'm.id', 'like')} AS liked,
@@ -2961,24 +3001,29 @@ export class FolioRepository {
         .get().c;
       const albumStats = this.db
         .prepare(
-          `SELECT COUNT(*) AS albums, COALESCE(SUM(a.image_count), 0) AS images
+          `SELECT COUNT(*) AS albums,
+                  COALESCE(SUM(a.image_count), 0) AS images,
+                  COALESCE(SUM(a.size_bytes), 0) AS album_bytes
            FROM albums a JOIN series s ON s.id = a.series_id
            WHERE a.present = 1 AND s.enabled = 1`,
         )
         .get();
-      const videoCount = this.db
+      const videoStats = this.db
         .prepare(
-          `SELECT COUNT(*) AS c
+          `SELECT COUNT(*) AS c,
+                  COALESCE(SUM(COALESCE(v.size_bytes, 0)), 0) AS video_bytes
            FROM videos v JOIN series s ON s.id = v.series_id
            WHERE v.present = 1 AND s.enabled = 1`,
         )
-        .get().c;
+        .get();
       return {
         series: Number(seriesCount),
         models: Number(modelCount),
         albums: Number(albumStats.albums),
-        videos: Number(videoCount),
+        videos: Number(videoStats.c),
         images: Number(albumStats.images),
+        sizeBytes:
+          Number(albumStats.album_bytes) + Number(videoStats.video_bytes),
         curations: this.getCurationSummary(),
         lastScan: this.lastScanRun(),
         indexRevision: this.getIndexRevision(),

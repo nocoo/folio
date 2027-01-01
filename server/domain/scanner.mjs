@@ -529,6 +529,10 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
         relPath,
         coverImageId,
         coverIndex,
+        sizeBytes: images.reduce(
+          (sum, img) => sum + (Number(img.sizeBytes) || 0),
+          0,
+        ),
         images,
       });
     }
@@ -560,7 +564,8 @@ function albumChanged(existing, next, modelId, existingImages) {
     (existing.source_dir ?? null) !== next.sourceDir ||
     (existing.cover_image_id ?? null) !== next.coverImageId ||
     existing.cover_index !== next.coverIndex ||
-    existing.image_count !== next.images.length
+    existing.image_count !== next.images.length ||
+    (existing.size_bytes ?? 0) !== next.sizeBytes
   ) {
     return true;
   }
@@ -718,9 +723,9 @@ export async function scan({
         INSERT INTO albums (
           id, series_id, model_id, group_name, kind, name, title,
           issue_number, release_date, is_free, source_dir, rel_path,
-          cover_image_id, cover_index, image_count, present, created_at, updated_at
+          cover_image_id, cover_index, image_count, size_bytes, present, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           model_id = excluded.model_id,
           group_name = excluded.group_name,
@@ -735,6 +740,7 @@ export async function scan({
           cover_image_id = excluded.cover_image_id,
           cover_index = excluded.cover_index,
           image_count = excluded.image_count,
+          size_bytes = excluded.size_bytes,
           present = 1,
           updated_at = excluded.updated_at
       `);
@@ -917,6 +923,7 @@ export async function scan({
             album.coverImageId,
             album.coverIndex,
             album.images.length,
+            album.sizeBytes,
             now,
             now,
           );

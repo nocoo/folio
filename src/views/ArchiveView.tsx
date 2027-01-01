@@ -12,7 +12,9 @@ import { Empty } from '@nocoo/basalt/components/empty';
 import { FilterChip } from '@nocoo/basalt/components/filter-bar';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import {
+  Film,
   FolderOpen,
+  HardDrive,
   Image as ImageIcon,
   Search,
   Users,
@@ -34,6 +36,7 @@ import {
   type SeriesViewMode,
   albumCaption,
   emptyPage,
+  formatBytes,
   issueRange,
   letters,
   parseSortValue,
@@ -48,6 +51,7 @@ import {
   Loading,
   MultiFilter,
   PageBar,
+  StatsStrip,
   format,
   issue,
 } from '../components/ui';
@@ -368,21 +372,41 @@ export function ArchiveView({
   };
 
   const summary = indexing ? (
-    <Skeleton height={14} width={240} />
+    <Skeleton height={14} width={280} />
   ) : (
-    <span className="stats-strip">
-      {[
-        plural(active?.models || 0, 'model'),
-        plural(active?.albums || 0, 'set'),
-        plural(active?.images || 0, 'frame'),
-        ...(active?.videos ? [plural(active.videos, 'film')] : []),
-      ].map((item, i) => (
-        <span key={item}>
-          {i > 0 && <i aria-hidden="true">·</i>}
-          {item}
-        </span>
-      ))}
-    </span>
+    <StatsStrip
+      items={[
+        {
+          key: 'models',
+          icon: <Users size={13} strokeWidth={1.6} />,
+          label: plural(active?.models || 0, 'model'),
+        },
+        {
+          key: 'albums',
+          icon: <FolderOpen size={13} strokeWidth={1.6} />,
+          label: plural(active?.albums || 0, 'set'),
+        },
+        {
+          key: 'images',
+          icon: <ImageIcon size={13} strokeWidth={1.6} />,
+          label: plural(active?.images || 0, 'frame'),
+        },
+        ...(active?.videos
+          ? [
+              {
+                key: 'videos',
+                icon: <Film size={13} strokeWidth={1.6} />,
+                label: plural(active.videos, 'film'),
+              },
+            ]
+          : []),
+        {
+          key: 'size',
+          icon: <HardDrive size={13} strokeWidth={1.6} />,
+          label: formatBytes(active?.sizeBytes),
+        },
+      ]}
+    />
   );
 
   return (

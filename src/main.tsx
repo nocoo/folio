@@ -836,10 +836,10 @@ function App() {
       </div>
 
       <SidebarNav aria-label="Studio navigation">
-        <SidebarGroup label="Library">
+        <SidebarGroup label="Models" collapsible={false}>
           <SidebarItem
             icon={<Users size={16} strokeWidth={1.5} aria-hidden="true" />}
-            label="Models"
+            label="All Models"
             count={archiveData.stats.models}
             active={
               route.page === 'models' ||
@@ -847,6 +847,9 @@ function App() {
             }
             onClick={() => navigate({ page: 'models' }, 'root')}
           />
+        </SidebarGroup>
+
+        <SidebarGroup label="Series" count={enabledSeries.length}>
           {enabledSeries.map((item) => (
             <SidebarItem
               key={item.id}

@@ -1,4 +1,4 @@
-export const schemaVersion = 4;
+export const schemaVersion = 5;
 
 export const ENTITY_TYPES = Object.freeze([
   'series',

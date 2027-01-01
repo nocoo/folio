@@ -234,10 +234,15 @@ test('series models/albums, cross-series models, curations, search and media rou
       await fetch(`${f.url}/api/models/${clara.id}`)
     ).json();
     expect(detailAll.albums.total).toBe(2);
+    expect(detailAll.model.sizeBytes).toBeGreaterThan(0);
     const detailStudio = await (
       await fetch(`${f.url}/api/models/${clara.id}?series=studio`)
     ).json();
     expect(detailStudio.albums.total).toBe(1);
+    expect(detailStudio.model.sizeBytes).toBeGreaterThan(0);
+    expect(detailAll.model.sizeBytes).toBeGreaterThan(
+      detailStudio.model.sizeBytes,
+    );
 
     // Album detail lazily reads and caches image dimensions into SQLite
     const album = await (

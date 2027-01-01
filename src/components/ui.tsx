@@ -58,6 +58,32 @@ function rememberLoadedCover(key: string) {
   }
 }
 
+export type StatStripItem = {
+  key: string;
+  icon?: React.ReactNode;
+  label: string;
+};
+
+export function StatsStrip({ items }: { items: readonly StatStripItem[] }) {
+  return (
+    <span className="stats-strip">
+      {items.map((item, i) => (
+        <span key={item.key} className="stats-strip-entry">
+          {i > 0 && <i aria-hidden="true">·</i>}
+          <span className="stats-strip-item">
+            {item.icon && (
+              <span className="stats-strip-icon" aria-hidden="true">
+                {item.icon}
+              </span>
+            )}
+            <span>{item.label}</span>
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function FolioPageHeader({
   onBack,
   backLabel = 'Back',
@@ -222,10 +248,13 @@ export function ModelSkeleton() {
         <div className="profile-layout">
           <Skeleton variant="block" className="profile-cover" />
           <div className="profile-stats">
-            {Array.from({ length: 4 }, (_, i) => (
+            {Array.from({ length: 5 }, (_, i) => (
               <div key={i} className="profile-stat">
-                <Skeleton height={11} width={40} />
-                <Skeleton height={20} width={56} />
+                <Skeleton width={32} height={32} />
+                <div className="profile-stat-body">
+                  <Skeleton height={11} width={40} />
+                  <Skeleton height={20} width={56} />
+                </div>
               </div>
             ))}
           </div>

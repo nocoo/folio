@@ -9,6 +9,7 @@ import {
   albumCaption,
   computeMasonryAspect,
   createImageLoadQueue,
+  formatBytes,
   plural,
 } from '../viewmodels';
 import { MasonryGrid } from '../components/MasonryGrid';
@@ -274,6 +275,7 @@ export function AlbumView({
               caption,
               album.date,
               plural(album.images.length, 'frame'),
+              album.sizeBytes ? formatBytes(album.sizeBytes) : null,
             ]
               .filter(Boolean)
               .map((part, i) => (

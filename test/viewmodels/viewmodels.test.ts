@@ -46,6 +46,7 @@ import {
   filterMultiOptions,
   firstNonEmptyCurationTab,
   firstNonEmptySearchTab,
+  formatBytes,
   formatMultiTriggerLabel,
   formatRoute,
   imagesToLightboxPhotos,
@@ -1237,4 +1238,22 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
     label: 'Back to Models',
   });
   expect(resolveFallbackBackRoute({ page: 'models' })).toBeNull();
+});
+
+test('formatBytes formats zero, invalid, byte, binary unit and rollover sizes cleanly', () => {
+  expect(formatBytes(0)).toBe('0 B');
+  expect(formatBytes(-12)).toBe('0 B');
+  expect(formatBytes(null)).toBe('0 B');
+  expect(formatBytes(undefined)).toBe('0 B');
+  expect(formatBytes(Number.NaN)).toBe('0 B');
+  expect(formatBytes(512)).toBe('512 B');
+  expect(formatBytes(1023.4)).toBe('1023 B');
+  expect(formatBytes(1023.6)).toBe('1 KB');
+  expect(formatBytes(1024)).toBe('1 KB');
+  expect(formatBytes(1536)).toBe('1.5 KB');
+  expect(formatBytes(25 * 1024 * 1024 + 614 * 1024)).toBe('25.6 MB');
+  expect(formatBytes(512 * 1024 * 1024)).toBe('512 MB');
+  expect(formatBytes(1024 * 1024 - 1)).toBe('1 MB');
+  expect(formatBytes(Math.round(1.42 * 1024 ** 3))).toBe('1.42 GB');
+  expect(formatBytes(2 * 1024 ** 4)).toBe('2 TB');
 });
