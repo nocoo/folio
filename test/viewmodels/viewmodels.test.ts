@@ -31,8 +31,10 @@ import {
   archiveViewModel,
   authViewModel,
   clearVisibleValues,
+  computeFabDodgeOffset,
   computeMasonryAspect,
   computeMasonryPositions,
+  computeScrollFade,
   createBrowserHistoryAdapter,
   createHistoryRouter,
   createImageLoadQueue,
@@ -1256,4 +1258,43 @@ test('formatBytes formats zero, invalid, byte, binary unit and rollover sizes cl
   expect(formatBytes(1024 * 1024 - 1)).toBe('1 MB');
   expect(formatBytes(Math.round(1.42 * 1024 ** 3))).toBe('1.42 GB');
   expect(formatBytes(2 * 1024 ** 4)).toBe('2 TB');
+});
+
+test('computeScrollFade and computeFabDodgeOffset handle edges and overlap cleanly', () => {
+  expect(computeScrollFade(0, 600, 800)).toEqual({ left: false, right: false });
+  expect(computeScrollFade(0, 900, 400)).toEqual({ left: false, right: true });
+  expect(computeScrollFade(200, 900, 400)).toEqual({ left: true, right: true });
+  expect(computeScrollFade(500, 900, 400)).toEqual({
+    left: true,
+    right: false,
+  });
+
+  const fab = { left: 1364, right: 1404, top: 824, bottom: 864 };
+  // Obstacle far away vertically -> no dodge
+  expect(
+    computeFabDodgeOffset(fab, {
+      left: 1180,
+      right: 1388,
+      top: 720,
+      bottom: 754,
+    }),
+  ).toBe(0);
+  // Obstacle to the left (no horizontal overlap) -> no dodge
+  expect(
+    computeFabDodgeOffset(fab, {
+      left: 100,
+      right: 400,
+      top: 820,
+      bottom: 854,
+    }),
+  ).toBe(0);
+  // Obstacle overlapping bottom-right pagination -> lifts FAB cleanly above obstacle
+  expect(
+    computeFabDodgeOffset(fab, {
+      left: 1180,
+      right: 1388,
+      top: 820,
+      bottom: 854,
+    }),
+  ).toBe(-56);
 });

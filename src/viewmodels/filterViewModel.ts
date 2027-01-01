@@ -60,3 +60,46 @@ export function formatMultiTriggerLabel(
   }
   return `${summaryLabel} (${selected.length})`;
 }
+
+export type ScrollFadeState = {
+  left: boolean;
+  right: boolean;
+};
+
+export function computeScrollFade(
+  scrollLeft: number,
+  scrollWidth: number,
+  clientWidth: number,
+  threshold = 2,
+): ScrollFadeState {
+  if (scrollWidth <= clientWidth + threshold) {
+    return { left: false, right: false };
+  }
+  return {
+    left: scrollLeft > threshold,
+    right: scrollLeft + clientWidth < scrollWidth - threshold,
+  };
+}
+
+export type RectBox = {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+};
+
+export function computeFabDodgeOffset(
+  fabRect: RectBox,
+  obstacleRect: RectBox,
+  gap = 12,
+): number {
+  const horizOverlap =
+    fabRect.left < obstacleRect.right + gap &&
+    fabRect.right > obstacleRect.left - gap;
+  if (!horizOverlap) return 0;
+  const vertOverlap =
+    fabRect.top < obstacleRect.bottom + gap &&
+    fabRect.bottom > obstacleRect.top - gap;
+  if (!vertOverlap) return 0;
+  return -Math.ceil(fabRect.bottom - obstacleRect.top + gap);
+}

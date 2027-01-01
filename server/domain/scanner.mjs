@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { albumIdFor, hashId, imageIdFor, videoIdFor } from './db.mjs';
+import { initialLetter, pinyinSortKey } from './pinyin.mjs';
 import {
   chooseCover,
   displayName,
@@ -369,6 +370,7 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
           group: source.group,
           name: entry.name,
           title: parsed.title || entry.name,
+          sortKey: pinyinSortKey(parsed.title || entry.name),
           number: parsed.number ?? null,
           date: parsed.date || null,
           relPath,
@@ -523,6 +525,8 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
         kind: source.kind,
         name: entry.name,
         title: parsed.title || entry.name,
+        initialLetter: initialLetter(parsed.title || entry.name),
+        sortKey: pinyinSortKey(parsed.title || entry.name),
         number: parsed.number ?? null,
         date: parsed.date || null,
         free: !!parsed.free,
@@ -558,6 +562,8 @@ function albumChanged(existing, next, modelId, existingImages) {
     existing.kind !== next.kind ||
     existing.name !== next.name ||
     existing.title !== next.title ||
+    (existing.initial_letter ?? '') !== next.initialLetter ||
+    (existing.sort_key ?? '') !== next.sortKey ||
     (existing.issue_number ?? null) !== next.number ||
     (existing.release_date ?? null) !== next.date ||
     !!existing.is_free !== next.free ||
@@ -722,16 +728,19 @@ export async function scan({
       const upsertAlbum = repo.db.prepare(`
         INSERT INTO albums (
           id, series_id, model_id, group_name, kind, name, title,
+          initial_letter, sort_key,
           issue_number, release_date, is_free, source_dir, rel_path,
           cover_image_id, cover_index, image_count, size_bytes, present, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           model_id = excluded.model_id,
           group_name = excluded.group_name,
           kind = excluded.kind,
           name = excluded.name,
           title = excluded.title,
+          initial_letter = excluded.initial_letter,
+          sort_key = excluded.sort_key,
           issue_number = excluded.issue_number,
           release_date = excluded.release_date,
           is_free = excluded.is_free,
@@ -766,15 +775,16 @@ export async function scan({
 
       const upsertVideo = repo.db.prepare(`
         INSERT INTO videos (
-          id, series_id, model_id, group_name, name, title,
+          id, series_id, model_id, group_name, name, title, sort_key,
           issue_number, release_date, source_dir, rel_path, size_bytes, mtime_ms, present, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           model_id = excluded.model_id,
           group_name = excluded.group_name,
           name = excluded.name,
           title = excluded.title,
+          sort_key = excluded.sort_key,
           issue_number = excluded.issue_number,
           release_date = excluded.release_date,
           source_dir = excluded.source_dir,
@@ -915,6 +925,8 @@ export async function scan({
             album.kind,
             album.name,
             album.title,
+            album.initialLetter,
+            album.sortKey,
             album.number,
             album.date,
             album.free ? 1 : 0,
@@ -960,6 +972,7 @@ export async function scan({
             video.group,
             video.name,
             video.title,
+            video.sortKey,
             video.number,
             video.date,
             video.sourceDir,
@@ -985,13 +998,21 @@ export async function scan({
 
       // Apply display-name updates and prune unmanaged empty models AFTER reconciling all target series.
       const updateName = repo.db.prepare(
-        'UPDATE models SET name = ?, updated_at = ? WHERE id = ? AND name_locked = 0',
+        'UPDATE models SET name = ?, initial_letter = ?, sort_key = ?, updated_at = ? WHERE id = ? AND name_locked = 0',
       );
       for (const [modelId, votes] of nameVotes) {
         const winner = [...votes.entries()].sort(
           (a, b) => b[1] - a[1] || naturalSort(a[0], b[0]),
         )[0]?.[0];
-        if (winner) updateName.run(winner, now, modelId);
+        if (winner) {
+          updateName.run(
+            winner,
+            initialLetter(winner),
+            pinyinSortKey(winner),
+            now,
+            modelId,
+          );
+        }
       }
 
       repo.pruneUnmanagedEmptyModels();

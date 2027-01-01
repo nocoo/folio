@@ -262,6 +262,8 @@ export function CurationView({
           </div>
         </div>
 
+        <PageBar placement="top" value={result} change={setPage} />
+
         <TabsContent value="series">
           {tab === 'series' &&
             (isTabLoading && !seriesItems.length ? (
@@ -439,6 +441,7 @@ export function CurationView({
       </Tabs>
 
       <PageBar
+        placement="bottom"
         value={result}
         change={(next) => {
           setPage(next);

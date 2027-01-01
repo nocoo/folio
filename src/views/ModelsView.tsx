@@ -22,11 +22,11 @@ import {
   emptyPage,
   formatBytes,
   issueRange,
-  letters,
   parseSortValue,
   plural,
 } from '../viewmodels';
 import {
+  AlphabetBar,
   Choice,
   FolioPageHeader,
   GalleryCard,
@@ -390,31 +390,7 @@ export function ModelsView({
               </div>
             )}
 
-            <div
-              className="alphabet"
-              role="group"
-              aria-label="Filter by letter"
-            >
-              <Button
-                variant={!letter ? 'secondary' : 'ghost'}
-                size="sm"
-                aria-pressed={!letter}
-                onClick={() => setLetter('')}
-              >
-                All
-              </Button>
-              {letters.map((l) => (
-                <Button
-                  key={l}
-                  size="sm"
-                  variant={letter === l ? 'secondary' : 'ghost'}
-                  aria-pressed={letter === l}
-                  onClick={() => setLetter(letter === l ? '' : l)}
-                >
-                  {l}
-                </Button>
-              ))}
-            </div>
+            <AlphabetBar value={letter} onChange={setLetter} />
           </div>
         }
       />
@@ -424,10 +400,25 @@ export function ModelsView({
           title={loading ? 'Models' : plural(result.total, 'model')}
           actions={
             archive.scanning && archive.ready ? (
-              <span className="scan-status" role="status">
-                <Spinner size="sm" /> Updating
-              </span>
-            ) : null
+              <div className="section-rule-actions">
+                <span className="scan-status" role="status">
+                  <Spinner size="sm" /> Updating
+                </span>
+                <PageBar
+                  placement="top"
+                  compact
+                  value={result}
+                  change={setPage}
+                />
+              </div>
+            ) : (
+              <PageBar
+                placement="top"
+                compact
+                value={result}
+                change={setPage}
+              />
+            )
           }
         />
 
@@ -478,6 +469,7 @@ export function ModelsView({
       </section>
 
       <PageBar
+        placement="bottom"
         value={result}
         change={(next) => {
           setPage(next);

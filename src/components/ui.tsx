@@ -38,9 +38,12 @@ import type { EntityType, PageResult } from '../api/types';
 import { thumb } from '../api/client';
 import {
   type MultiFilterOption,
+  type ScrollFadeState,
   clearVisibleValues,
+  computeScrollFade,
   filterMultiOptions,
   formatMultiTriggerLabel,
+  letters,
   selectVisibleValues,
   toggleMultiValue,
 } from '../viewmodels';
@@ -682,23 +685,126 @@ export function MultiFilter({
   );
 }
 
+export function AlphabetBar({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [fade, setFade] = useState<ScrollFadeState>({
+    left: false,
+    right: false,
+  });
+
+  useEffect(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    const sync = () => {
+      const next = computeScrollFade(
+        el.scrollLeft,
+        el.scrollWidth,
+        el.clientWidth,
+      );
+      setFade((prev) =>
+        prev.left === next.left && prev.right === next.right ? prev : next,
+      );
+    };
+    sync();
+    el.addEventListener('scroll', sync, { passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(sync);
+      ro.observe(el);
+    }
+    window.addEventListener('resize', sync, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', sync);
+      ro?.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, []);
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = trackRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 2) return;
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (
+      (e.deltaY > 0 && el.scrollLeft < maxScroll - 1) ||
+      (e.deltaY < 0 && el.scrollLeft > 1)
+    ) {
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    }
+  };
+
+  return (
+    <div
+      className="alphabet-wrap"
+      data-fade-left={fade.left ? 'true' : undefined}
+      data-fade-right={fade.right ? 'true' : undefined}
+    >
+      <div
+        ref={trackRef}
+        className="alphabet"
+        role="group"
+        aria-label="Filter by letter"
+        onWheel={handleWheel}
+      >
+        <Button
+          variant={!value ? 'secondary' : 'ghost'}
+          size="sm"
+          aria-pressed={!value}
+          onClick={() => onChange('')}
+        >
+          All
+        </Button>
+        {letters.map((l) => (
+          <Button
+            key={l}
+            size="sm"
+            variant={value === l ? 'secondary' : 'ghost'}
+            aria-pressed={value === l}
+            onClick={() => onChange(value === l ? '' : l)}
+          >
+            {l}
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function PageBar({
   value,
   change,
+  placement = 'bottom',
+  compact = false,
 }: {
   value: Pick<
     PageResult<unknown>,
     'page' | 'pages' | 'start' | 'end' | 'total'
   >;
   change: (page: number) => void;
+  placement?: 'top' | 'bottom';
+  compact?: boolean;
 }) {
   if (value.pages <= 1) return null;
+  const navLabel = placement === 'top' ? 'Top pagination' : 'Bottom pagination';
   return (
-    <div className="pagination-bar">
+    <div
+      className={`pagination-bar pagination-bar--${placement}${compact ? ' pagination-bar--compact' : ''}`}
+      data-pagination-placement={placement}
+    >
       <span aria-live="polite" className="pagination-summary">
-        Showing {value.start}–{value.end} of {format(value.total)}
+        {compact
+          ? `${value.start}–${value.end} / ${format(value.total)}`
+          : `Showing ${value.start}–${value.end} of ${format(value.total)}`}
       </span>
       <Pagination
+        aria-label={navLabel}
         page={value.page}
         pageCount={value.pages}
         onPageChange={change}

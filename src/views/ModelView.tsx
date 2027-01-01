@@ -407,6 +407,9 @@ export function ModelView({
         </div>
 
         <TabsContent value="albums">
+          {activeTab === 'albums' && (
+            <PageBar placement="top" value={albums} change={setAlbumPage} />
+          )}
           {activeTab === 'albums' &&
             (albums.items.length ? (
               <div className="album-grid">
@@ -451,6 +454,7 @@ export function ModelView({
             ))}
           {activeTab === 'albums' && (
             <PageBar
+              placement="bottom"
               value={albums}
               change={(next) => {
                 setAlbumPage(next);
@@ -461,6 +465,9 @@ export function ModelView({
         </TabsContent>
 
         <TabsContent value="videos">
+          {activeTab === 'videos' && (
+            <PageBar placement="top" value={videos} change={setVideoPage} />
+          )}
           {activeTab === 'videos' &&
             (videos.items.length ? (
               <div className="album-grid">
@@ -499,6 +506,7 @@ export function ModelView({
             ))}
           {activeTab === 'videos' && (
             <PageBar
+              placement="bottom"
               value={videos}
               change={(next) => {
                 setVideoPage(next);

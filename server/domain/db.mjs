@@ -13,6 +13,7 @@ import {
   SeriesRegistry,
   normalizeModel,
 } from './series/index.mjs';
+import { initialLetter, pinyinSortKey } from './pinyin.mjs';
 
 export const DEFAULT_PAGE_SIZE = 50;
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS series (
   id            TEXT PRIMARY KEY,
   name          TEXT NOT NULL,
+  sort_key      TEXT NOT NULL DEFAULT '',
   adapter       TEXT NOT NULL DEFAULT 'generic',
   enabled       INTEGER NOT NULL DEFAULT 1,
   photo_pattern TEXT,
@@ -96,6 +98,8 @@ CREATE TABLE IF NOT EXISTS models (
   id             TEXT PRIMARY KEY,
   canonical_key  TEXT NOT NULL UNIQUE,
   name           TEXT NOT NULL,
+  initial_letter TEXT NOT NULL DEFAULT '',
+  sort_key       TEXT NOT NULL DEFAULT '',
   name_locked    INTEGER NOT NULL DEFAULT 0,
   is_free        INTEGER NOT NULL DEFAULT 0,
   cover_album_id TEXT,
@@ -119,6 +123,8 @@ CREATE TABLE IF NOT EXISTS albums (
   kind           TEXT NOT NULL,
   name           TEXT NOT NULL,
   title          TEXT NOT NULL,
+  initial_letter TEXT NOT NULL DEFAULT '',
+  sort_key       TEXT NOT NULL DEFAULT '',
   issue_number   INTEGER,
   release_date   TEXT,
   is_free        INTEGER NOT NULL DEFAULT 0,
@@ -140,6 +146,7 @@ CREATE TABLE IF NOT EXISTS videos (
   group_name   TEXT NOT NULL,
   name         TEXT NOT NULL,
   title        TEXT NOT NULL,
+  sort_key     TEXT NOT NULL DEFAULT '',
   issue_number INTEGER,
   release_date TEXT,
   source_dir   TEXT,
@@ -402,6 +409,22 @@ export class FolioRepository {
         'ALTER TABLE series ADD COLUMN scan_gen INTEGER NOT NULL DEFAULT 0;',
       );
     }
+    if (!seriesCols.some((c) => c.name === 'sort_key')) {
+      this.db.exec(
+        "ALTER TABLE series ADD COLUMN sort_key TEXT NOT NULL DEFAULT '';",
+      );
+    }
+    const modelCols = this.db.prepare('PRAGMA table_info(models)').all();
+    if (!modelCols.some((c) => c.name === 'initial_letter')) {
+      this.db.exec(
+        "ALTER TABLE models ADD COLUMN initial_letter TEXT NOT NULL DEFAULT '';",
+      );
+    }
+    if (!modelCols.some((c) => c.name === 'sort_key')) {
+      this.db.exec(
+        "ALTER TABLE models ADD COLUMN sort_key TEXT NOT NULL DEFAULT '';",
+      );
+    }
     const albumCols = this.db.prepare('PRAGMA table_info(albums)').all();
     if (!albumCols.some((c) => c.name === 'source_dir')) {
       this.db.exec('ALTER TABLE albums ADD COLUMN source_dir TEXT;');
@@ -417,6 +440,16 @@ export class FolioRepository {
         'UPDATE albums SET size_bytes = COALESCE((SELECT SUM(COALESCE(i.size_bytes, 0)) FROM images i WHERE i.album_id = albums.id), 0);',
       );
     }
+    if (!albumCols.some((c) => c.name === 'initial_letter')) {
+      this.db.exec(
+        "ALTER TABLE albums ADD COLUMN initial_letter TEXT NOT NULL DEFAULT '';",
+      );
+    }
+    if (!albumCols.some((c) => c.name === 'sort_key')) {
+      this.db.exec(
+        "ALTER TABLE albums ADD COLUMN sort_key TEXT NOT NULL DEFAULT '';",
+      );
+    }
     const videoCols = this.db.prepare('PRAGMA table_info(videos)').all();
     if (!videoCols.some((c) => c.name === 'source_dir')) {
       this.db.exec('ALTER TABLE videos ADD COLUMN source_dir TEXT;');
@@ -424,6 +457,57 @@ export class FolioRepository {
     this.db.exec(
       "UPDATE videos SET source_dir = substr(rel_path, 1, instr(rel_path, '/') - 1) WHERE source_dir IS NULL AND instr(rel_path, '/') > 0;",
     );
+    if (!videoCols.some((c) => c.name === 'sort_key')) {
+      this.db.exec(
+        "ALTER TABLE videos ADD COLUMN sort_key TEXT NOT NULL DEFAULT '';",
+      );
+    }
+
+    this.#backfillPinyinKeys();
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_models_initial ON models(initial_letter);
+      CREATE INDEX IF NOT EXISTS idx_models_sort_key ON models(sort_key);
+      CREATE INDEX IF NOT EXISTS idx_albums_series_sort_key ON albums(series_id, sort_key);
+    `);
+  }
+
+  #backfillPinyinKeys() {
+    const updSeries = this.db.prepare(
+      'UPDATE series SET sort_key = ? WHERE id = ?',
+    );
+    for (const r of this.db
+      .prepare("SELECT id, name FROM series WHERE sort_key = '' AND name != ''")
+      .all()) {
+      updSeries.run(pinyinSortKey(r.name), r.id);
+    }
+    const updModel = this.db.prepare(
+      'UPDATE models SET initial_letter = ?, sort_key = ? WHERE id = ?',
+    );
+    for (const r of this.db
+      .prepare("SELECT id, name FROM models WHERE sort_key = '' AND name != ''")
+      .all()) {
+      updModel.run(initialLetter(r.name), pinyinSortKey(r.name), r.id);
+    }
+    const updAlbum = this.db.prepare(
+      'UPDATE albums SET initial_letter = ?, sort_key = ? WHERE id = ?',
+    );
+    for (const r of this.db
+      .prepare(
+        "SELECT id, title FROM albums WHERE sort_key = '' AND title != ''",
+      )
+      .all()) {
+      updAlbum.run(initialLetter(r.title), pinyinSortKey(r.title), r.id);
+    }
+    const updVideo = this.db.prepare(
+      'UPDATE videos SET sort_key = ? WHERE id = ?',
+    );
+    for (const r of this.db
+      .prepare(
+        "SELECT id, title FROM videos WHERE sort_key = '' AND title != ''",
+      )
+      .all()) {
+      updVideo.run(pinyinSortKey(r.title), r.id);
+    }
   }
 
   #seedSettings(overrides = {}) {
@@ -982,10 +1066,11 @@ export class FolioRepository {
         this.db.prepare('SELECT COUNT(*) AS c FROM series').get().c;
       this.db
         .prepare(
-          `INSERT INTO series (id, name, adapter, enabled, photo_pattern, video_pattern, sort_order, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO series (id, name, sort_key, adapter, enabled, photo_pattern, video_pattern, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
+             sort_key = excluded.sort_key,
              adapter = excluded.adapter,
              enabled = excluded.enabled,
              photo_pattern = excluded.photo_pattern,
@@ -997,6 +1082,7 @@ export class FolioRepository {
         .run(
           valid.id,
           valid.name,
+          pinyinSortKey(valid.name),
           valid.adapter || 'generic',
           valid.enabled === false ? 0 : 1,
           valid.photoPattern || null,
@@ -1319,10 +1405,19 @@ export class FolioRepository {
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO models (id, canonical_key, name, name_locked, is_free, created_at, updated_at)
-         VALUES (?, ?, ?, 0, ?, ?, ?)`,
+        `INSERT INTO models (id, canonical_key, name, initial_letter, sort_key, name_locked, is_free, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
       )
-      .run(id, norm.key, norm.name, parsed.free ? 1 : 0, now, now);
+      .run(
+        id,
+        norm.key,
+        norm.name,
+        initialLetter(norm.name),
+        pinyinSortKey(norm.name),
+        parsed.free ? 1 : 0,
+        now,
+        now,
+      );
     this.db
       .prepare(
         'INSERT OR IGNORE INTO model_aliases (alias_key, model_id, source, created_at) VALUES (?, ?, ?, ?)',
@@ -1534,6 +1629,8 @@ export class FolioRepository {
           m.id,
           m.canonical_key,
           m.name,
+          m.initial_letter,
+          m.sort_key,
           m.name_locked,
           m.is_free,
           m.cover_album_id,
@@ -1617,7 +1714,7 @@ export class FolioRepository {
     }
 
     if (letter) {
-      where.push('UPPER(SUBSTR(name, 1, 1)) = ?');
+      where.push('initial_letter = ?');
       params.push(letter.toUpperCase());
     }
 
@@ -1666,20 +1763,20 @@ export class FolioRepository {
       order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
     const orderBy =
       sort === 'name'
-        ? `name COLLATE NOCASE ${dir('ASC')}, id ASC`
+        ? `sort_key ${dir('ASC')}, id ASC`
         : sort === 'series'
-          ? `series_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
+          ? `series_count ${dir('DESC')}, album_count DESC, sort_key ASC, id ASC`
           : sort === 'images'
-            ? `image_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
+            ? `image_count ${dir('DESC')}, album_count DESC, sort_key ASC, id ASC`
             : sort === 'size'
-              ? `size_bytes ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
+              ? `size_bytes ${dir('DESC')}, album_count DESC, sort_key ASC, id ASC`
               : sort === 'videos'
-                ? `video_count ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
+                ? `video_count ${dir('DESC')}, album_count DESC, sort_key ASC, id ASC`
                 : sort === 'latest'
-                  ? `(latest_issue IS NULL) ASC, latest_issue ${dir('DESC')}, album_count DESC, name COLLATE NOCASE ASC, id ASC`
+                  ? `(latest_issue IS NULL) ASC, latest_issue ${dir('DESC')}, album_count DESC, sort_key ASC, id ASC`
                   : sort === 'first'
-                    ? `(first_issue IS NULL) ASC, first_issue ${dir('ASC')}, name COLLATE NOCASE ASC, id ASC`
-                    : `album_count ${dir('DESC')}, (latest_issue IS NULL) ASC, latest_issue DESC, name COLLATE NOCASE ASC, id ASC`;
+                    ? `(first_issue IS NULL) ASC, first_issue ${dir('ASC')}, sort_key ASC, id ASC`
+                    : `album_count ${dir('DESC')}, (latest_issue IS NULL) ASC, latest_issue DESC, sort_key ASC, id ASC`;
 
     const total = this.db
       .prepare(`${cte} SELECT COUNT(*) AS c FROM model_stats ${whereClause}`)
@@ -1779,9 +1876,9 @@ export class FolioRepository {
       const now = Date.now();
       this.db
         .prepare(
-          'UPDATE models SET name = ?, name_locked = 1, updated_at = ? WHERE id = ?',
+          'UPDATE models SET name = ?, initial_letter = ?, sort_key = ?, name_locked = 1, updated_at = ? WHERE id = ?',
         )
-        .run(clean, now, row.id);
+        .run(clean, initialLetter(clean), pinyinSortKey(clean), now, row.id);
       if (norm) {
         this.db
           .prepare(
@@ -2058,9 +2155,7 @@ export class FolioRepository {
       where.push('1 = 0');
     }
     if (letter) {
-      where.push(
-        '(UPPER(SUBSTR(m.name, 1, 1)) = ? OR UPPER(SUBSTR(a.title, 1, 1)) = ?)',
-      );
+      where.push('(m.initial_letter = ? OR a.initial_letter = ?)');
       params.push(letter.toUpperCase(), letter.toUpperCase());
     }
     if (liked) where.push(`${curationExistsSql('album', 'a.id', 'like')}`);
@@ -2094,18 +2189,18 @@ export class FolioRepository {
       order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
     const orderBy =
       sort === 'oldest'
-        ? `(a.issue_number IS NULL) ASC, a.issue_number ${dir('ASC')}, a.name COLLATE NOCASE ASC, a.id ASC`
+        ? `(a.issue_number IS NULL) ASC, a.issue_number ${dir('ASC')}, a.sort_key ASC, a.id ASC`
         : sort === 'name'
-          ? `a.title COLLATE NOCASE ${dir('ASC')}, a.name COLLATE NOCASE ASC, a.id ASC`
+          ? `a.sort_key ${dir('ASC')}, a.name COLLATE NOCASE ASC, a.id ASC`
           : sort === 'model'
-            ? `m.name COLLATE NOCASE ${dir('ASC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC, a.id ASC`
+            ? `m.sort_key ${dir('ASC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC, a.id ASC`
             : sort === 'count'
               ? `a.image_count ${dir('DESC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC, a.id ASC`
               : sort === 'date'
                 ? `(a.release_date IS NULL) ASC, a.release_date ${dir('DESC')}, (a.issue_number IS NULL) ASC, a.issue_number DESC, a.id ASC`
                 : sort === 'added'
                   ? `a.created_at ${dir('DESC')}, a.id ASC`
-                  : `(a.issue_number IS NULL) ASC, a.issue_number ${dir('DESC')}, a.name COLLATE NOCASE ASC, a.id ASC`;
+                  : `(a.issue_number IS NULL) ASC, a.issue_number ${dir('DESC')}, a.sort_key ASC, a.id ASC`;
 
     const total = this.db
       .prepare(`SELECT COUNT(*) AS c ${from}`)
@@ -2300,12 +2395,12 @@ export class FolioRepository {
       order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
     const orderBy =
       sort === 'oldest'
-        ? `(v.issue_number IS NULL) ASC, v.issue_number ${dir('ASC')}, v.name COLLATE NOCASE ASC, v.id ASC`
+        ? `(v.issue_number IS NULL) ASC, v.issue_number ${dir('ASC')}, v.sort_key ASC, v.id ASC`
         : sort === 'name'
-          ? `v.title COLLATE NOCASE ${dir('ASC')}, v.id ASC`
+          ? `v.sort_key ${dir('ASC')}, v.id ASC`
           : sort === 'model'
-            ? `m.name COLLATE NOCASE ${dir('ASC')}, (v.issue_number IS NULL) ASC, v.issue_number DESC, v.id ASC`
-            : `(v.issue_number IS NULL) ASC, v.issue_number ${dir('DESC')}, v.name COLLATE NOCASE ASC, v.id ASC`;
+            ? `m.sort_key ${dir('ASC')}, (v.issue_number IS NULL) ASC, v.issue_number DESC, v.id ASC`
+            : `(v.issue_number IS NULL) ASC, v.issue_number ${dir('DESC')}, v.sort_key ASC, v.id ASC`;
 
     const total = this.db
       .prepare(`SELECT COUNT(*) AS c ${from}`)
@@ -2626,7 +2721,7 @@ export class FolioRepository {
       const meta = pageMeta(Number(total), paging.page, paging.pageSize);
       const orderBy =
         sort === 'name'
-          ? `s.name COLLATE NOCASE ${dir('ASC')}, s.id ASC`
+          ? `s.sort_key ${dir('ASC')}, s.id ASC`
           : `c.created_at ${dir('DESC')}, s.sort_order ASC, s.id ASC`;
       const rows = this.db
         .prepare(
@@ -2662,8 +2757,8 @@ export class FolioRepository {
       const meta = pageMeta(Number(total), paging.page, paging.pageSize);
       const orderBy =
         sort === 'name'
-          ? `m.name COLLATE NOCASE ${dir('ASC')}, m.id ASC`
-          : `c.created_at ${dir('DESC')}, m.name COLLATE NOCASE ASC, m.id ASC`;
+          ? `m.sort_key ${dir('ASC')}, m.id ASC`
+          : `c.created_at ${dir('DESC')}, m.sort_key ASC, m.id ASC`;
       const rows = this.db
         .prepare(
           `SELECT m.*, c.created_at AS curated_at, c.note,
@@ -2711,7 +2806,7 @@ export class FolioRepository {
       const meta = pageMeta(Number(total), paging.page, paging.pageSize);
       const orderBy =
         sort === 'name'
-          ? `a.title COLLATE NOCASE ${dir('ASC')}, a.id ASC`
+          ? `a.sort_key ${dir('ASC')}, a.id ASC`
           : `c.created_at ${dir('DESC')}, a.id ASC`;
       const rows = this.db
         .prepare(
@@ -2756,7 +2851,7 @@ export class FolioRepository {
       const meta = pageMeta(Number(total), paging.page, paging.pageSize);
       const orderBy =
         sort === 'name'
-          ? `v.title COLLATE NOCASE ${dir('ASC')}, v.id ASC`
+          ? `v.sort_key ${dir('ASC')}, v.id ASC`
           : `c.created_at ${dir('DESC')}, v.id ASC`;
       const rows = this.db
         .prepare(

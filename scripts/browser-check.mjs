@@ -20,9 +20,15 @@ const media = path.join(fixture, 'media');
 const data = path.join(fixture, 'data');
 
 // 65 subjects in Studio-Editorial so 50/page pagination has 2 pages
+// Includes Chinese names to verify Pinyin letter filtering & interleaved A-Z sorting
+const chineseSubjects = ['安妮', '陈美玲', '林晚'];
 for (let i = 0; i < 65; i++) {
   const subject =
-    i === 0 ? 'Clara Lin' : `Subject${String(i).padStart(2, '0')}`;
+    i === 0
+      ? 'Clara Lin'
+      : i <= chineseSubjects.length
+        ? chineseSubjects[i - 1]
+        : `Subject${String(i).padStart(2, '0')}`;
   const album = path.join(
     media,
     'Studio-Editorial',
@@ -132,6 +138,58 @@ try {
     await page.getByRole('button', { name: 'Unlock', exact: true }).click();
     await page.getByRole('heading', { name: 'Studio Archive' }).waitFor();
     await page.locator('.model-card').first().waitFor();
+
+    // Verify single-line horizontally scrollable AlphabetBar with dual-edge fade (never wraps)
+    const alphaMetrics = await page.evaluate(() => {
+      const wrap = document.querySelector('.alphabet-wrap');
+      const track = document.querySelector('.alphabet');
+      const rect = track?.getBoundingClientRect();
+      return {
+        height: rect?.height ?? 0,
+        scrollWidth: track?.scrollWidth ?? 0,
+        clientWidth: track?.clientWidth ?? 0,
+        fadeLeft: wrap?.getAttribute('data-fade-left'),
+        fadeRight: wrap?.getAttribute('data-fade-right'),
+      };
+    });
+    assert.ok(
+      alphaMetrics.height > 0 && alphaMetrics.height <= 46,
+      `${width} AlphabetBar must stay single-line without wrapping (got ${alphaMetrics.height}px)`,
+    );
+    if (alphaMetrics.scrollWidth > alphaMetrics.clientWidth + 4) {
+      assert.equal(
+        alphaMetrics.fadeRight,
+        'true',
+        `${width} Overflowing AlphabetBar should fade right edge initially`,
+      );
+      const midFade = await page.evaluate(async () => {
+        const track = document.querySelector('.alphabet');
+        const wrap = document.querySelector('.alphabet-wrap');
+        if (!track) return null;
+        track.scrollLeft = Math.round(
+          (track.scrollWidth - track.clientWidth) / 2,
+        );
+        track.dispatchEvent(new Event('scroll'));
+        await new Promise((r) => setTimeout(r, 60));
+        return {
+          left: wrap?.getAttribute('data-fade-left'),
+          right: wrap?.getAttribute('data-fade-right'),
+        };
+      });
+      assert.deepEqual(
+        midFade,
+        { left: 'true', right: 'true' },
+        `${width} Mid-scrolled AlphabetBar must fade both left and right edges`,
+      );
+      await page.evaluate(() => {
+        const track = document.querySelector('.alphabet');
+        if (track) {
+          track.scrollLeft = 0;
+          track.dispatchEvent(new Event('scroll'));
+        }
+      });
+    }
+
     await checkLayout(page, 'series-models', width);
 
     if (width === 1440) {
@@ -159,13 +217,79 @@ try {
         `Library group should be split, got ${JSON.stringify(sidebarGroups)}`,
       );
 
-      // Verify 50/page pagination in By Model mode
+      // Verify 50/page pagination works from BOTH top and bottom bars, and FAB never covers bottom pagination
       assert.equal(await page.locator('.model-card').count(), 50);
-      await page.getByRole('button', { name: 'Next page' }).click();
+      const topPag = page.getByRole('navigation', { name: 'Top pagination' });
+      const bottomPag = page.getByRole('navigation', {
+        name: 'Bottom pagination',
+      });
+      await topPag.waitFor();
+      await bottomPag.waitFor();
+
+      // Scroll to bottom and verify ScrollTopFab does not overlap Bottom pagination
+      await page.evaluate(() => {
+        const island = document.querySelector('.folio-island');
+        if (island) island.scrollTop = island.scrollHeight;
+      });
+      await page.waitForTimeout(120);
+      const overlapCheck = await page.evaluate(() => {
+        const fab = document
+          .querySelector('.scroll-top-btn')
+          ?.getBoundingClientRect();
+        const pag = document
+          .querySelector('[aria-label="Bottom pagination"]')
+          ?.getBoundingClientRect();
+        if (!fab || !pag) return { ok: false, fab, pag };
+        const overlaps = !(
+          fab.right <= pag.left ||
+          fab.left >= pag.right ||
+          fab.bottom <= pag.top ||
+          fab.top >= pag.bottom
+        );
+        return { ok: !overlaps, fab, pag };
+      });
+      assert.equal(
+        overlapCheck.ok,
+        true,
+        `ScrollTopFab must not cover Bottom pagination: ${JSON.stringify(overlapCheck)}`,
+      );
+      await checkLayout(page, 'series-models-bottom', width);
+
+      // Navigate via Bottom pagination -> page 2 -> then back via Top pagination -> page 1
+      await bottomPag.getByRole('button', { name: 'Next page' }).click();
       await page.waitForFunction(
         () => document.querySelectorAll('.model-card').length === 15,
       );
-      await page.getByRole('button', { name: 'Previous page' }).click();
+      await topPag.getByRole('button', { name: 'Previous page' }).click();
+      await page.waitForFunction(
+        () => document.querySelectorAll('.model-card').length === 50,
+      );
+
+      // Verify Pinyin alphabet filtering (L -> 林晚, C -> 陈美玲 + Clara Lin)
+      await page
+        .getByRole('group', { name: 'Filter by letter' })
+        .getByRole('button', { name: 'L', exact: true })
+        .click();
+      await page.waitForFunction(() => {
+        const titles = [...document.querySelectorAll('.model-card h2')].map(
+          (h) => h.textContent?.trim(),
+        );
+        return titles.length === 1 && titles[0] === '林晚';
+      });
+      await page
+        .getByRole('group', { name: 'Filter by letter' })
+        .getByRole('button', { name: 'C', exact: true })
+        .click();
+      await page.waitForFunction(() => {
+        const titles = [...document.querySelectorAll('.model-card h2')].map(
+          (h) => h.textContent?.trim(),
+        );
+        return titles.includes('Clara Lin') && titles.includes('陈美玲');
+      });
+      await page
+        .getByRole('group', { name: 'Filter by letter' })
+        .getByRole('button', { name: 'All', exact: true })
+        .click();
       await page.waitForFunction(
         () => document.querySelectorAll('.model-card').length === 50,
       );

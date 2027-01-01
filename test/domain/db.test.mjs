@@ -1065,9 +1065,75 @@ test('partial I/O errors preserve subtrees, source detach/reassign works cleanly
         .map((c) => c.name);
       expect(albumCols.filter((n) => n === 'source_dir')).toHaveLength(1);
       expect(albumCols.filter((n) => n === 'size_bytes')).toHaveLength(1);
+      expect(albumCols.filter((n) => n === 'initial_letter')).toHaveLength(1);
+      expect(albumCols.filter((n) => n === 'sort_key')).toHaveLength(1);
     } finally {
       verifyRepo.close();
     }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('alphabet letter filter and name sorting support Chinese Pinyin interleaved with English', async () => {
+  const f = await createMultiSeriesFixture();
+  try {
+    // Add Chinese-named sets across multiple Pinyin initials (Simplified & Traditional)
+    for (const [no, name] of [
+      [120, '安妮'],
+      [121, '陳美玲'],
+      [122, '林晚'],
+      [123, '张若曦'],
+    ]) {
+      const dir = path.join(f.media, 'Studio-Editorial', `No.${no} ${name}`);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'cover.jpg'), Buffer.alloc(128, 1));
+    }
+    await scan({ repo: f.repo, mediaRoot: f.media });
+
+    // Letter filtering matches Chinese Pinyin initials alongside English
+    expect(f.repo.listModels({ letter: 'L' }).items.map((m) => m.name)).toEqual(
+      ['林晚'],
+    );
+    expect(
+      f.repo
+        .listModels({ letter: 'C', sort: 'name', order: 'asc' })
+        .items.map((m) => m.name),
+    ).toEqual(['陳美玲', 'Clara', 'Clara Lin']);
+    expect(
+      f.repo
+        .listModels({ letter: 'Z', sort: 'name', order: 'asc' })
+        .items.map((m) => m.name),
+    ).toEqual(['Zara Bell', '张若曦']);
+    expect(
+      f.repo.listAlbums({ letter: 'L' }).items.map((a) => a.modelName),
+    ).toEqual(['林晚']);
+
+    // Name A-Z interleaves Pinyin and English accurately
+    const allSorted = f.repo
+      .listModels({ sort: 'name', order: 'asc' })
+      .items.map((m) => m.name);
+    expect(allSorted.indexOf('安妮')).toBeLessThan(allSorted.indexOf('陳美玲'));
+    expect(allSorted.indexOf('陳美玲')).toBeLessThan(
+      allSorted.indexOf('Clara Lin'),
+    );
+    expect(allSorted.indexOf('Clara Lin')).toBeLessThan(
+      allSorted.indexOf('林晚'),
+    );
+    expect(allSorted.indexOf('林晚')).toBeLessThan(
+      allSorted.indexOf('Zara Bell'),
+    );
+    expect(allSorted.indexOf('Zara Bell')).toBeLessThan(
+      allSorted.indexOf('张若曦'),
+    );
+
+    // Renaming a model updates its Pinyin initial and sort key
+    const lin = f.repo.resolveModelRow('林晚');
+    f.repo.renameModel(lin.id, '白鹿');
+    expect(f.repo.listModels({ letter: 'B' }).items.map((m) => m.name)).toEqual(
+      ['白鹿'],
+    );
+    expect(f.repo.listModels({ letter: 'L' }).items).toEqual([]);
   } finally {
     await f.cleanup();
   }

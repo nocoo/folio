@@ -82,6 +82,7 @@ import {
   albumViewModel,
   archiveViewModel,
   authViewModel,
+  computeFabDodgeOffset,
   createBrowserHistoryAdapter,
   createHistoryRouter,
   createPageStateCache,
@@ -151,19 +152,62 @@ function ScrollTopFab({
   containerRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const [visible, setVisible] = useState(false);
+  const [dodgeY, setDodgeY] = useState(0);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
-    const island = containerRef.current?.querySelector('.folio-island');
-    if (!island) return;
-    const onScroll = () => setVisible(island.scrollTop > 420);
-    onScroll();
-    island.addEventListener('scroll', onScroll, { passive: true });
-    return () => island.removeEventListener('scroll', onScroll);
+    const frame = containerRef.current;
+    const island = frame?.querySelector<HTMLElement>('.folio-island');
+    if (!frame || !island) return;
+    const sync = () => {
+      const show = island.scrollTop > 420;
+      setVisible(show);
+      if (!show) {
+        setDodgeY(0);
+        return;
+      }
+      const bottomNav = island.querySelector<HTMLElement>(
+        '[data-pagination-placement="bottom"] [data-slot="pagination"]',
+      );
+      const btn = btnRef.current;
+      if (!bottomNav || !btn) {
+        setDodgeY(0);
+        return;
+      }
+      const barRect = bottomNav.getBoundingClientRect();
+      const frameRect = frame.getBoundingClientRect();
+      const cs = getComputedStyle(btn);
+      const right = parseFloat(cs.right) || 32;
+      const bottom = parseFloat(cs.bottom) || 28;
+      const width = btn.offsetWidth || 40;
+      const height = btn.offsetHeight || 40;
+      const restingFab = {
+        left: frameRect.right - right - width,
+        right: frameRect.right - right,
+        top: frameRect.bottom - bottom - height,
+        bottom: frameRect.bottom - bottom,
+      };
+      setDodgeY(computeFabDodgeOffset(restingFab, barRect, 12));
+    };
+    sync();
+    island.addEventListener('scroll', sync, { passive: true });
+    window.addEventListener('resize', sync, { passive: true });
+    return () => {
+      island.removeEventListener('scroll', sync);
+      window.removeEventListener('resize', sync);
+    };
   }, [containerRef]);
 
   return (
     <button
+      ref={btnRef}
       type="button"
       className={visible ? 'scroll-top-btn visible' : 'scroll-top-btn'}
+      style={
+        dodgeY
+          ? ({ '--fab-dodge-y': `${dodgeY}px` } as React.CSSProperties)
+          : undefined
+      }
       aria-label="Back to top"
       aria-hidden={!visible}
       tabIndex={visible ? 0 : -1}

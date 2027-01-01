@@ -284,6 +284,14 @@ export function SearchView({
             </TabsList>
           </div>
 
+          {result.pagination && (
+            <PageBar
+              placement="top"
+              value={result.pagination}
+              change={setPage}
+            />
+          )}
+
           <TabsContent value="series">
             {tab === 'series' &&
               (loading ? (
@@ -487,6 +495,7 @@ export function SearchView({
 
       {result.pagination && (
         <PageBar
+          placement="bottom"
           value={result.pagination}
           change={(next) => {
             setPage(next);
