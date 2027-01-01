@@ -18,10 +18,12 @@ import type {
 } from '../../src/api/types';
 import {
   ALBUM_SORTS,
+  ALBUM_SORT_FIELDS,
   CURATION_TABS,
-  GLOBAL_MODEL_SORTS,
+  GLOBAL_MODEL_SORT_FIELDS,
   PAGE_SIZE,
-  SERIES_MODEL_SORTS,
+  SERIES_MODEL_SORT_FIELDS,
+  SET_COUNT_PRESETS,
   VIDEO_SORTS,
   adjacentIndices,
   albumCaption,
@@ -51,16 +53,23 @@ import {
   formatBytes,
   formatMultiTriggerLabel,
   formatRoute,
+  formatSetCountLabel,
+  formatSortFieldLabel,
+  hasSetCountFilter,
   imagesToLightboxPhotos,
   isEditableTarget,
   isFolioHistoryState,
   isGlobalSearchShortcut,
+  isSameSetCountRange,
   issueRange,
   lightboxState,
   lightboxViewModel,
   normalizeAppPath,
+  parseNonNegativeInt,
   resolveFallbackBackRoute,
   resolveInternalHref,
+  selectSortField,
+  toggleSortOrder,
   selectVisibleValues,
   toggleMultiValue,
   modelDetailViewModel,
@@ -274,10 +283,31 @@ test('pagination defaults to 50 per page and resets on key change', () => {
 });
 
 test('archive viewmodel sorts, groups and polls while scanning', async () => {
-  expect(SERIES_MODEL_SORTS.length).toBeGreaterThanOrEqual(6);
-  expect(GLOBAL_MODEL_SORTS.length).toBeGreaterThanOrEqual(6);
+  expect(SERIES_MODEL_SORT_FIELDS.length).toBeGreaterThanOrEqual(6);
+  expect(GLOBAL_MODEL_SORT_FIELDS.length).toBeGreaterThanOrEqual(7);
+  expect(ALBUM_SORT_FIELDS.length).toBeGreaterThanOrEqual(5);
   expect(ALBUM_SORTS.length).toBeGreaterThanOrEqual(6);
   expect(VIDEO_SORTS.length).toBeGreaterThanOrEqual(4);
+  expect(selectSortField('name', GLOBAL_MODEL_SORT_FIELDS)).toBe('name:asc');
+  expect(selectSortField('albums', GLOBAL_MODEL_SORT_FIELDS)).toBe(
+    'albums:desc',
+  );
+  expect(selectSortField('unknown', GLOBAL_MODEL_SORT_FIELDS)).toBe(
+    'unknown:desc',
+  );
+  expect(toggleSortOrder('albums:desc', GLOBAL_MODEL_SORT_FIELDS)).toBe(
+    'albums:asc',
+  );
+  expect(toggleSortOrder('albums:asc', GLOBAL_MODEL_SORT_FIELDS)).toBe(
+    'albums:desc',
+  );
+  expect(toggleSortOrder('', [])).toBe('albums:asc');
+  expect(
+    formatSortFieldLabel(GLOBAL_MODEL_SORT_FIELDS[0], 'albums', 'asc'),
+  ).toBe('Fewest sets');
+  expect(formatSortFieldLabel(GLOBAL_MODEL_SORT_FIELDS[0], 'name', 'asc')).toBe(
+    'Most sets',
+  );
   expect(parseSortValue('name:asc')).toEqual({ sort: 'name', order: 'asc' });
   expect(parseSortValue('latest')).toEqual({ sort: 'latest', order: 'desc' });
   expect(parseSortValue('')).toEqual({ sort: 'albums', order: 'desc' });
@@ -1297,4 +1327,28 @@ test('computeScrollFade and computeFabDodgeOffset handle edges and overlap clean
       bottom: 854,
     }),
   ).toBe(-56);
+});
+
+test('set-count range helpers parse, compare and format bounds cleanly', () => {
+  expect(SET_COUNT_PRESETS.length).toBeGreaterThanOrEqual(5);
+  expect(parseNonNegativeInt('')).toBeUndefined();
+  expect(parseNonNegativeInt('  ')).toBeUndefined();
+  expect(parseNonNegativeInt('-1')).toBeUndefined();
+  expect(parseNonNegativeInt('3.5')).toBeUndefined();
+  expect(parseNonNegativeInt('0')).toBe(0);
+  expect(parseNonNegativeInt(' 12 ')).toBe(12);
+  expect(hasSetCountFilter({})).toBe(false);
+  expect(hasSetCountFilter({ min: 2 })).toBe(true);
+  expect(hasSetCountFilter({ max: 5 })).toBe(true);
+  expect(isSameSetCountRange({ min: 1, max: 1 }, { min: 1, max: 1 })).toBe(
+    true,
+  );
+  expect(isSameSetCountRange({ min: 1 }, { min: 1, max: 1 })).toBe(false);
+  expect(formatSetCountLabel({})).toBe('All sets');
+  expect(formatSetCountLabel({ min: 1, max: 1 })).toBe('1 set');
+  expect(formatSetCountLabel({ min: 3, max: 3 })).toBe('3 sets');
+  expect(formatSetCountLabel({ min: 2, max: 8 })).toBe('2–8 sets');
+  expect(formatSetCountLabel({ min: 5 })).toBe('5+ sets');
+  expect(formatSetCountLabel({ max: 1 })).toBe('≤ 1 set');
+  expect(formatSetCountLabel({ max: 4 })).toBe('≤ 4 sets');
 });

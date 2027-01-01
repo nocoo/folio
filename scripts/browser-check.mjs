@@ -410,9 +410,77 @@ try {
         .waitFor({ state: 'hidden', timeout: 3000 });
       await page.getByRole('button', { name: 'Remove Series' }).waitFor();
       await page.getByRole('button', { name: 'Cross-series (2+)' }).click();
-      await page.getByRole('button', { name: 'Clear series' }).click();
+      await page.getByRole('button', { name: 'Clear filters' }).click();
       await page.waitForFunction(
         () => document.querySelectorAll('.model-card').length === 50,
+      );
+
+      // Verify set-count filter popover (preset 5+ & custom 1-1) + reverse sort toggle
+      await page.getByRole('button', { name: 'Filter by set count' }).click();
+      await page
+        .locator('.set-filter-popover')
+        .getByRole('button', { name: '5+', exact: true })
+        .click();
+      await page.waitForFunction(() => {
+        const cards = [...document.querySelectorAll('.model-card h2')].map(
+          (h) => h.textContent?.trim(),
+        );
+        return cards.length === 1 && cards[0] === 'Clara Lin';
+      });
+      await page.waitForTimeout(250);
+      await checkLayout(page, 'models-setfilter', width);
+      await page
+        .locator('.set-filter-popover')
+        .getByRole('spinbutton', { name: 'Minimum sets' })
+        .fill('1');
+      await page
+        .locator('.set-filter-popover')
+        .getByRole('spinbutton', { name: 'Maximum sets' })
+        .fill('1');
+      await page.waitForFunction(() => {
+        const cards = [...document.querySelectorAll('.model-card h2')].map(
+          (h) => h.textContent?.trim(),
+        );
+        return cards.length === 50 && !cards.includes('Clara Lin');
+      });
+      await page
+        .locator('.set-filter-popover')
+        .getByRole('button', { name: 'Clear', exact: true })
+        .click();
+      await page.keyboard.press('Escape');
+      await page
+        .locator('.set-filter-popover')
+        .waitFor({ state: 'hidden', timeout: 3000 });
+      await page.waitForFunction(
+        () =>
+          document.querySelector('.model-card h2')?.textContent?.trim() ===
+          'Clara Lin',
+      );
+
+      // Reverse sort order (Most sets -> Fewest sets -> back to Most sets)
+      await page
+        .getByRole('button', { name: 'Descending — switch to ascending' })
+        .click();
+      await page.waitForFunction(
+        () =>
+          document.querySelector('.model-card h2')?.textContent?.trim() !==
+          'Clara Lin',
+      );
+      const sortTextAsc = await page
+        .getByRole('combobox', { name: 'Sort models' })
+        .textContent();
+      assert.equal(
+        sortTextAsc?.trim(),
+        'Fewest sets',
+        `Reversed sets sort should display "Fewest sets", got "${sortTextAsc}"`,
+      );
+      await page
+        .getByRole('button', { name: 'Ascending — switch to descending' })
+        .click();
+      await page.waitForFunction(
+        () =>
+          document.querySelector('.model-card h2')?.textContent?.trim() ===
+          'Clara Lin',
       );
 
       // Verify History API clean URLs (no hash) + scroll & zero-refresh state restoration
@@ -422,16 +490,19 @@ try {
       }));
       assert.equal(modelsLoc.pathname, '/models');
       assert.equal(modelsLoc.hash, '');
+      const targetCard = page
+        .locator('.model-card')
+        .nth(10)
+        .locator('.card-media');
+      await targetCard.scrollIntoViewIfNeeded();
       await page.evaluate(() => {
         window.__folioSpaMarker = 'alive';
-        const island = document.querySelector('.folio-island');
-        if (island) island.scrollTop = 640;
       });
       const beforeScroll = await page.evaluate(
         () => document.querySelector('.folio-island')?.scrollTop ?? 0,
       );
       assert.ok(
-        beforeScroll >= 500,
+        beforeScroll >= 200,
         `Expected scrolled Models view, got ${beforeScroll}`,
       );
       let modelsRequestsAfterBack = 0;
@@ -440,7 +511,7 @@ try {
           modelsRequestsAfterBack += 1;
         }
       };
-      await page.locator('.model-card').nth(10).locator('.card-media').click();
+      await targetCard.click();
       await page.getByRole('button', { name: 'Back', exact: true }).waitFor();
       const modelLoc = await page.evaluate(() => ({
         pathname: window.location.pathname,

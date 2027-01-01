@@ -1608,6 +1608,8 @@ export class FolioRepository {
     liked = false,
     marked = false,
     includeFree = false,
+    minAlbums = null,
+    maxAlbums = null,
     sort = 'albums',
     order = null,
     page = 1,
@@ -1697,6 +1699,21 @@ export class FolioRepository {
     if (kind === 'photo') where.push('album_count > 0');
     else if (kind === 'video') where.push('video_count > 0');
     else if (kind === 'free') where.push('is_free = 1');
+
+    if (minAlbums !== null && minAlbums !== undefined && minAlbums !== '') {
+      const min = Number(minAlbums);
+      if (Number.isFinite(min) && min >= 0) {
+        where.push('album_count >= ?');
+        params.push(Math.trunc(min));
+      }
+    }
+    if (maxAlbums !== null && maxAlbums !== undefined && maxAlbums !== '') {
+      const max = Number(maxAlbums);
+      if (Number.isFinite(max) && max >= 0) {
+        where.push('album_count <= ?');
+        params.push(Math.trunc(max));
+      }
+    }
 
     if (groupList.length > 0) {
       const groupPh = sqlPlaceholders(groupList);

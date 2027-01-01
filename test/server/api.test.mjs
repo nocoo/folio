@@ -204,6 +204,20 @@ test('series models/albums, cross-series models, curations, search and media rou
       await fetch(`${f.url}/api/models?series=studio&series=portfolio`)
     ).json();
     expect(multiSeriesModels.total).toBe(2);
+    const minTwoSets = await (
+      await fetch(`${f.url}/api/models?minAlbums=2`)
+    ).json();
+    expect(minTwoSets.items.map((m) => m.name)).toEqual(['Clara']);
+    const exactOneSet = await (
+      await fetch(`${f.url}/api/models?minAlbums=1&maxAlbums=1`)
+    ).json();
+    expect(exactOneSet.total).toBe(0);
+    const revSets = await (
+      await fetch(`${f.url}/api/models?sort=albums&order=asc`)
+    ).json();
+    expect(revSets.items[0].albumCount).toBeLessThanOrEqual(
+      revSets.items.at(-1).albumCount,
+    );
     const commaSeriesModels = await (
       await fetch(`${f.url}/api/models?series=studio,portfolio&crossSeries=1`)
     ).json();

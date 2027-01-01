@@ -61,6 +61,59 @@ export function formatMultiTriggerLabel(
   return `${summaryLabel} (${selected.length})`;
 }
 
+export type SetCountRange = {
+  min?: number;
+  max?: number;
+};
+
+export type SetCountPreset = {
+  id: string;
+  label: string;
+  range: SetCountRange;
+};
+
+export const SET_COUNT_PRESETS: readonly SetCountPreset[] = [
+  { id: 'any', label: 'Any', range: {} },
+  { id: '1', label: '1 set', range: { min: 1, max: 1 } },
+  { id: '2+', label: '2+', range: { min: 2 } },
+  { id: '5+', label: '5+', range: { min: 5 } },
+  { id: '10+', label: '10+', range: { min: 10 } },
+  { id: '20+', label: '20+', range: { min: 20 } },
+  { id: '50+', label: '50+', range: { min: 50 } },
+];
+
+export function parseNonNegativeInt(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+export function hasSetCountFilter(range: SetCountRange): boolean {
+  return range.min !== undefined || range.max !== undefined;
+}
+
+export function isSameSetCountRange(
+  a: SetCountRange,
+  b: SetCountRange,
+): boolean {
+  return a.min === b.min && a.max === b.max;
+}
+
+export function formatSetCountLabel(
+  range: SetCountRange,
+  placeholder = 'All sets',
+): string {
+  const { min, max } = range;
+  if (min === undefined && max === undefined) return placeholder;
+  if (min !== undefined && max !== undefined) {
+    if (min === max) return `${min} ${min === 1 ? 'set' : 'sets'}`;
+    return `${min}–${max} sets`;
+  }
+  if (min !== undefined) return `${min}+ sets`;
+  return `≤ ${max} ${max === 1 ? 'set' : 'sets'}`;
+}
+
 export type ScrollFadeState = {
   left: boolean;
   right: boolean;

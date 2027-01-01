@@ -25,7 +25,9 @@ import {
   SelectValue,
 } from '@nocoo/basalt/components/select';
 import {
+  ArrowDownWideNarrow,
   ArrowLeft,
+  ArrowUpNarrowWide,
   Bookmark,
   ChevronDown,
   Heart,
@@ -38,14 +40,25 @@ import type { EntityType, PageResult } from '../api/types';
 import { thumb } from '../api/client';
 import {
   type MultiFilterOption,
+  SET_COUNT_PRESETS,
   type ScrollFadeState,
+  type SetCountRange,
+  type SortFieldOption,
   clearVisibleValues,
   computeScrollFade,
   filterMultiOptions,
   formatMultiTriggerLabel,
+  formatSetCountLabel,
+  formatSortFieldLabel,
+  hasSetCountFilter,
+  isSameSetCountRange,
   letters,
+  parseNonNegativeInt,
+  parseSortValue,
+  selectSortField,
   selectVisibleValues,
   toggleMultiValue,
+  toggleSortOrder,
 } from '../viewmodels';
 import { useCurationItem } from './curation-context';
 
@@ -682,6 +695,190 @@ export function MultiFilter({
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+export function SetCountFilter({
+  label = 'Filter by set count',
+  placeholder = 'All sets',
+  value,
+  onChange,
+  className = '',
+  size,
+}: {
+  label?: string;
+  placeholder?: string;
+  value: SetCountRange;
+  onChange: (next: SetCountRange) => void;
+  className?: string;
+  size?: 'sm' | 'md';
+}) {
+  const [open, setOpen] = useState(false);
+  const active = hasSetCountFilter(value);
+  const triggerText = formatSetCountLabel(value, placeholder);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size={size === 'sm' ? 'sm' : 'md'}
+          aria-label={label}
+          data-active={active ? 'true' : undefined}
+          className={`multi-filter-trigger${className ? ` ${className}` : ''}`}
+        >
+          <span className="multi-filter-trigger-text">{triggerText}</span>
+          <ChevronDown
+            size={14}
+            strokeWidth={1.5}
+            className="multi-filter-chevron"
+            aria-hidden="true"
+          />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        collisionPadding={12}
+        className="set-filter-popover"
+        aria-label={label}
+      >
+        <div className="set-filter-section">
+          <span className="set-filter-heading">Photo sets</span>
+          <div className="set-filter-presets" role="group" aria-label="Presets">
+            {SET_COUNT_PRESETS.map((preset) => {
+              const selected = isSameSetCountRange(value, preset.range);
+              return (
+                <Button
+                  key={preset.id}
+                  type="button"
+                  size="sm"
+                  variant={selected ? 'secondary' : 'outline'}
+                  data-selected={selected ? 'true' : undefined}
+                  aria-pressed={selected}
+                  onClick={() => onChange({ ...preset.range })}
+                >
+                  {preset.label}
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="set-filter-section">
+          <span className="set-filter-heading">Custom range</span>
+          <div className="set-filter-inputs">
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              aria-label="Minimum sets"
+              placeholder="Min"
+              value={value.min === undefined ? '' : String(value.min)}
+              onChange={(e) =>
+                onChange({ ...value, min: parseNonNegativeInt(e.target.value) })
+              }
+            />
+            <span className="set-filter-sep" aria-hidden="true">
+              –
+            </span>
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              aria-label="Maximum sets"
+              placeholder="Max"
+              value={value.max === undefined ? '' : String(value.max)}
+              onChange={(e) =>
+                onChange({ ...value, max: parseNonNegativeInt(e.target.value) })
+              }
+            />
+          </div>
+        </div>
+
+        <div className="multi-filter-footer">
+          <span className="multi-filter-count">{triggerText}</span>
+          {active && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onChange({})}
+            >
+              Clear
+            </Button>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function SortControl({
+  label,
+  value,
+  fields,
+  onChange,
+  className = '',
+  size,
+}: {
+  label: string;
+  value: string;
+  fields: readonly SortFieldOption[];
+  onChange: (next: string) => void;
+  className?: string;
+  size?: 'sm' | 'md';
+}) {
+  const fallback = {
+    sort: fields[0]?.sort || 'albums',
+    order: fields[0]?.defaultOrder || ('desc' as const),
+  };
+  const parsed = parseSortValue(value, fallback);
+  const activeField = fields.find((f) => f.sort === parsed.sort) ?? fields[0];
+  const activeSort = activeField?.sort ?? fallback.sort;
+  const reversed = !!activeField && parsed.order !== activeField.defaultOrder;
+  const toggleLabel =
+    parsed.order === 'desc'
+      ? 'Descending — switch to ascending'
+      : 'Ascending — switch to descending';
+
+  return (
+    <div className={`sort-control${className ? ` ${className}` : ''}`}>
+      <Choice
+        label={label}
+        size={size}
+        className="sort-control-select"
+        value={activeSort}
+        change={(nextSort) => onChange(selectSortField(nextSort, fields))}
+        options={fields.map((field) => ({
+          value: field.sort,
+          label: formatSortFieldLabel(field, activeSort, parsed.order),
+        }))}
+      />
+      <Hint label={toggleLabel}>
+        <Button
+          type="button"
+          variant="outline"
+          size={size === 'sm' ? 'icon-sm' : 'icon'}
+          className="sort-order-btn"
+          aria-label={toggleLabel}
+          aria-pressed={reversed}
+          data-order={parsed.order}
+          onClick={() => onChange(toggleSortOrder(value, fields))}
+        >
+          {parsed.order === 'desc' ? (
+            <ArrowDownWideNarrow
+              size={15}
+              strokeWidth={1.6}
+              aria-hidden="true"
+            />
+          ) : (
+            <ArrowUpNarrowWide size={15} strokeWidth={1.6} aria-hidden="true" />
+          )}
+        </Button>
+      </Hint>
+    </div>
   );
 }
 

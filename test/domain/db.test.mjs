@@ -192,6 +192,18 @@ test('cross-series models, series albums, sorting and 50/page pagination work vi
     expect(f.repo.listModels({ kind: 'video' }).total).toBe(2);
     expect(f.repo.listModels({ group: 'Series A' }).total).toBe(2);
     expect(
+      f.repo.listModels({ minAlbums: 2 }).items.map((m) => m.name),
+    ).toEqual(['Clara Lin']);
+    expect(f.repo.listModels({ minAlbums: 1, maxAlbums: 1 }).total).toBe(4);
+    expect(
+      f.repo
+        .listModels({ minAlbums: 0, maxAlbums: 0 })
+        .items.map((m) => m.name),
+    ).toEqual(['VideoOnly']);
+    const fewestFirst = f.repo.listModels({ sort: 'albums', order: 'asc' });
+    expect(fewestFirst.items[0].albumCount).toBe(0);
+    expect(fewestFirst.items.at(-1).albumCount).toBe(3);
+    expect(
       f.repo.listModels({ seriesIds: ['studio', 'portfolio'] }).total,
     ).toBe(6);
     expect(

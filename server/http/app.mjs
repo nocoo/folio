@@ -128,6 +128,12 @@ function validatePin(pin) {
 
 const flag = (value) => value === '1' || value === 'true';
 
+const optionalNonNegInt = (value) => {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+};
+
 function queryList(searchParams, key, { splitComma = false } = {}) {
   const out = [];
   for (const raw of searchParams.getAll(key)) {
@@ -434,6 +440,8 @@ export async function createApp(options = {}) {
           liked: flag(query.liked),
           marked: flag(query.marked),
           includeFree: flag(query.includeFree),
+          minAlbums: optionalNonNegInt(query.minAlbums),
+          maxAlbums: optionalNonNegInt(query.maxAlbums),
           sort: query.sort || 'albums',
           order: query.order || null,
           page: Number(query.page || 1),
@@ -477,6 +485,8 @@ export async function createApp(options = {}) {
           liked: flag(query.liked),
           marked: flag(query.marked),
           includeFree: flag(query.includeFree),
+          minAlbums: optionalNonNegInt(query.minAlbums),
+          maxAlbums: optionalNonNegInt(query.maxAlbums),
           sort: query.sort || 'albums',
           order: query.order || null,
           page: Number(query.page || 1),

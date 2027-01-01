@@ -16,11 +16,14 @@ import {
 import type { Client } from '../api/client';
 import type { Model, PageResult, SeriesPayload } from '../api/types';
 import {
-  GLOBAL_MODEL_SORTS,
+  GLOBAL_MODEL_SORT_FIELDS,
   PAGE_SIZE,
   type PageStateCache,
+  type SetCountRange,
   emptyPage,
   formatBytes,
+  formatSetCountLabel,
+  hasSetCountFilter,
   issueRange,
   parseSortValue,
   plural,
@@ -33,6 +36,8 @@ import {
   Loading,
   MultiFilter,
   PageBar,
+  SetCountFilter,
+  SortControl,
   StatsStrip,
   format,
 } from '../components/ui';
@@ -41,6 +46,7 @@ import { useCurationController } from '../components/curation-context';
 type ModelsSnapshot = {
   search: string;
   selectedSeries: string[];
+  setCountRange: SetCountRange;
   crossSeries: boolean;
   curationFilter: string;
   letter: string;
@@ -84,6 +90,9 @@ export function ModelsView({
   const [selectedSeries, setSelectedSeries] = useState<string[]>(
     () => initial?.selectedSeries ?? [],
   );
+  const [setCountRange, setSetCountRange] = useState<SetCountRange>(
+    () => initial?.setCountRange ?? {},
+  );
   const [crossSeries, setCrossSeries] = useState(
     () => initial?.crossSeries ?? false,
   );
@@ -100,6 +109,8 @@ export function ModelsView({
   const querySig = JSON.stringify([
     search.trim(),
     selectedSeries,
+    setCountRange.min ?? null,
+    setCountRange.max ?? null,
     crossSeries,
     curationFilter,
     letter,
@@ -124,6 +135,8 @@ export function ModelsView({
   const filterKey = JSON.stringify([
     search,
     selectedSeries,
+    setCountRange.min ?? null,
+    setCountRange.max ?? null,
     crossSeries,
     curationFilter,
     letter,
@@ -152,6 +165,8 @@ export function ModelsView({
       .models({
         q: search.trim() || undefined,
         series: selectedSeries.length ? selectedSeries : undefined,
+        minAlbums: setCountRange.min,
+        maxAlbums: setCountRange.max,
         crossSeries: crossSeries ? true : undefined,
         letter: letter || undefined,
         liked: curationFilter === 'liked' ? true : undefined,
@@ -176,6 +191,7 @@ export function ModelsView({
           pageCache?.set<ModelsSnapshot>(MODELS_CACHE_KEY, {
             search,
             selectedSeries,
+            setCountRange,
             crossSeries,
             curationFilter,
             letter,
@@ -200,6 +216,7 @@ export function ModelsView({
     client,
     search,
     selectedSeries,
+    setCountRange,
     crossSeries,
     curationFilter,
     letter,
@@ -212,15 +229,18 @@ export function ModelsView({
     onError,
   ]);
 
+  const setCountActive = hasSetCountFilter(setCountRange);
   const filtering =
     !!search ||
     selectedSeries.length > 0 ||
+    setCountActive ||
     crossSeries ||
     curationFilter !== 'all' ||
     !!letter;
   const clear = () => {
     setSearch('');
     setSelectedSeries([]);
+    setSetCountRange({});
     setCrossSeries(false);
     setCurationFilter('all');
     setLetter('');
@@ -316,6 +336,14 @@ export function ModelsView({
                 onChange={setSelectedSeries}
               />
 
+              <SetCountFilter
+                label="Filter by set count"
+                placeholder="All sets"
+                className="filter-select"
+                value={setCountRange}
+                onChange={setSetCountRange}
+              />
+
               {archive.series.length > 1 && (
                 <Button
                   type="button"
@@ -340,20 +368,23 @@ export function ModelsView({
                 ]}
               />
 
-              <Choice
+              <SortControl
                 label="Sort models"
-                className="filter-select"
                 value={sort}
-                change={setSort}
-                options={GLOBAL_MODEL_SORTS.map((o) => ({
-                  value: o.value,
-                  label: o.label,
-                }))}
+                fields={GLOBAL_MODEL_SORT_FIELDS}
+                onChange={setSort}
               />
             </div>
 
-            {(selectedSeries.length > 0 || crossSeries) && (
+            {(selectedSeries.length > 0 || crossSeries || setCountActive) && (
               <div className="active-filter-chips">
+                {setCountActive && (
+                  <FilterChip
+                    label="Sets"
+                    value={formatSetCountLabel(setCountRange)}
+                    onRemove={() => setSetCountRange({})}
+                  />
+                )}
                 {crossSeries && (
                   <FilterChip
                     label="Scope"
@@ -382,10 +413,11 @@ export function ModelsView({
                   size="sm"
                   onClick={() => {
                     setSelectedSeries([]);
+                    setSetCountRange({});
                     setCrossSeries(false);
                   }}
                 >
-                  Clear series
+                  Clear filters
                 </Button>
               </div>
             )}

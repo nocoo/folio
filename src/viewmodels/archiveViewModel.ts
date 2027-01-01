@@ -11,38 +11,140 @@ export type SortOption = {
   order: 'asc' | 'desc';
 };
 
-export const SERIES_MODEL_SORTS: readonly SortOption[] = [
-  { value: 'albums:desc', label: 'Most sets', sort: 'albums', order: 'desc' },
-  { value: 'albums:asc', label: 'Fewest sets', sort: 'albums', order: 'asc' },
+export type SortFieldOption = {
+  sort: string;
+  descLabel: string;
+  ascLabel: string;
+  defaultOrder: 'asc' | 'desc';
+};
+
+export const SERIES_MODEL_SORT_FIELDS: readonly SortFieldOption[] = [
   {
-    value: 'latest:desc',
-    label: 'Latest issue',
-    sort: 'latest',
-    order: 'desc',
+    sort: 'albums',
+    descLabel: 'Most sets',
+    ascLabel: 'Fewest sets',
+    defaultOrder: 'desc',
   },
-  { value: 'first:asc', label: 'Oldest issue', sort: 'first', order: 'asc' },
-  { value: 'images:desc', label: 'Most frames', sort: 'images', order: 'desc' },
-  { value: 'videos:desc', label: 'Most films', sort: 'videos', order: 'desc' },
-  { value: 'size:desc', label: 'Largest size', sort: 'size', order: 'desc' },
-  { value: 'name:asc', label: 'Name A–Z', sort: 'name', order: 'asc' },
-  { value: 'name:desc', label: 'Name Z–A', sort: 'name', order: 'desc' },
+  {
+    sort: 'latest',
+    descLabel: 'Latest issue',
+    ascLabel: 'Earliest latest',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'first',
+    descLabel: 'Latest debut',
+    ascLabel: 'Oldest issue',
+    defaultOrder: 'asc',
+  },
+  {
+    sort: 'images',
+    descLabel: 'Most frames',
+    ascLabel: 'Fewest frames',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'videos',
+    descLabel: 'Most films',
+    ascLabel: 'Fewest films',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'size',
+    descLabel: 'Largest size',
+    ascLabel: 'Smallest size',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'name',
+    descLabel: 'Name Z–A',
+    ascLabel: 'Name A–Z',
+    defaultOrder: 'asc',
+  },
 ];
 
-export const GLOBAL_MODEL_SORTS: readonly SortOption[] = [
-  { value: 'albums:desc', label: 'Most sets', sort: 'albums', order: 'desc' },
-  { value: 'series:desc', label: 'Most series', sort: 'series', order: 'desc' },
-  { value: 'images:desc', label: 'Most frames', sort: 'images', order: 'desc' },
-  { value: 'videos:desc', label: 'Most films', sort: 'videos', order: 'desc' },
-  { value: 'size:desc', label: 'Largest size', sort: 'size', order: 'desc' },
+export const GLOBAL_MODEL_SORT_FIELDS: readonly SortFieldOption[] = [
   {
-    value: 'latest:desc',
-    label: 'Latest issue',
-    sort: 'latest',
-    order: 'desc',
+    sort: 'albums',
+    descLabel: 'Most sets',
+    ascLabel: 'Fewest sets',
+    defaultOrder: 'desc',
   },
-  { value: 'first:asc', label: 'Oldest issue', sort: 'first', order: 'asc' },
-  { value: 'name:asc', label: 'Name A–Z', sort: 'name', order: 'asc' },
-  { value: 'name:desc', label: 'Name Z–A', sort: 'name', order: 'desc' },
+  {
+    sort: 'series',
+    descLabel: 'Most series',
+    ascLabel: 'Fewest series',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'images',
+    descLabel: 'Most frames',
+    ascLabel: 'Fewest frames',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'videos',
+    descLabel: 'Most films',
+    ascLabel: 'Fewest films',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'size',
+    descLabel: 'Largest size',
+    ascLabel: 'Smallest size',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'latest',
+    descLabel: 'Latest issue',
+    ascLabel: 'Earliest latest',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'first',
+    descLabel: 'Latest debut',
+    ascLabel: 'Oldest issue',
+    defaultOrder: 'asc',
+  },
+  {
+    sort: 'name',
+    descLabel: 'Name Z–A',
+    ascLabel: 'Name A–Z',
+    defaultOrder: 'asc',
+  },
+];
+
+export const ALBUM_SORT_FIELDS: readonly SortFieldOption[] = [
+  {
+    sort: 'latest',
+    descLabel: 'Latest issue',
+    ascLabel: 'Oldest issue',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'name',
+    descLabel: 'Title Z–A',
+    ascLabel: 'Title A–Z',
+    defaultOrder: 'asc',
+  },
+  {
+    sort: 'model',
+    descLabel: 'Subject Z–A',
+    ascLabel: 'Subject A–Z',
+    defaultOrder: 'asc',
+  },
+  {
+    sort: 'count',
+    descLabel: 'Most frames',
+    ascLabel: 'Fewest frames',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'date',
+    descLabel: 'Newest date',
+    ascLabel: 'Oldest date',
+    defaultOrder: 'desc',
+  },
 ];
 
 export const ALBUM_SORTS: readonly SortOption[] = [
@@ -74,6 +176,35 @@ export const VIDEO_SORTS: readonly SortOption[] = [
   { value: 'name:desc', label: 'Title Z–A', sort: 'name', order: 'desc' },
   { value: 'model:asc', label: 'Subject A–Z', sort: 'model', order: 'asc' },
 ];
+
+export function selectSortField(
+  sort: string,
+  fields: readonly SortFieldOption[],
+): string {
+  const found = fields.find((f) => f.sort === sort);
+  const order = found ? found.defaultOrder : 'desc';
+  return `${sort}:${order}`;
+}
+
+export function toggleSortOrder(
+  value: string,
+  fields: readonly SortFieldOption[],
+): string {
+  const parsed = parseSortValue(value, {
+    sort: fields[0]?.sort || 'albums',
+    order: fields[0]?.defaultOrder || 'desc',
+  });
+  return `${parsed.sort}:${parsed.order === 'desc' ? 'asc' : 'desc'}`;
+}
+
+export function formatSortFieldLabel(
+  field: SortFieldOption,
+  activeSort: string,
+  activeOrder: 'asc' | 'desc',
+): string {
+  const order = field.sort === activeSort ? activeOrder : field.defaultOrder;
+  return order === 'desc' ? field.descLabel : field.ascLabel;
+}
 
 export function parseSortValue(
   value: string,

@@ -29,14 +29,17 @@ import type {
   SeriesPayload,
 } from '../api/types';
 import {
-  ALBUM_SORTS,
+  ALBUM_SORT_FIELDS,
   PAGE_SIZE,
   type PageStateCache,
-  SERIES_MODEL_SORTS,
+  SERIES_MODEL_SORT_FIELDS,
   type SeriesViewMode,
+  type SetCountRange,
   albumCaption,
   emptyPage,
   formatBytes,
+  formatSetCountLabel,
+  hasSetCountFilter,
   issueRange,
   parseSortValue,
   plural,
@@ -51,6 +54,8 @@ import {
   Loading,
   MultiFilter,
   PageBar,
+  SetCountFilter,
+  SortControl,
   StatsStrip,
   format,
   issue,
@@ -60,6 +65,7 @@ import { useCurationController } from '../components/curation-context';
 type ArchiveSnapshot = {
   search: string;
   selectedGroups: string[];
+  setCountRange: SetCountRange;
   kindFilter: string;
   curationFilter: string;
   letter: string;
@@ -120,6 +126,9 @@ export function ArchiveView({
   const [selectedGroups, setSelectedGroups] = useState<string[]>(
     () => initial?.selectedGroups ?? [],
   );
+  const [setCountRange, setSetCountRange] = useState<SetCountRange>(
+    () => initial?.setCountRange ?? {},
+  );
   const [kindFilter, setKindFilter] = useState(
     () => initial?.kindFilter ?? 'all',
   );
@@ -159,6 +168,8 @@ export function ArchiveView({
     viewMode,
     search.trim(),
     selectedGroups,
+    viewMode === 'models' ? (setCountRange.min ?? null) : null,
+    viewMode === 'models' ? (setCountRange.max ?? null) : null,
     effectiveKind,
     curationFilter,
     letter,
@@ -183,6 +194,8 @@ export function ArchiveView({
     viewMode,
     search,
     selectedGroups,
+    viewMode === 'models' ? (setCountRange.min ?? null) : null,
+    viewMode === 'models' ? (setCountRange.max ?? null) : null,
     effectiveKind,
     curationFilter,
     letter,
@@ -221,6 +234,9 @@ export function ArchiveView({
       q: search.trim() || undefined,
       kind: effectiveKind !== 'all' ? effectiveKind : undefined,
       group: selectedGroups.length ? selectedGroups : undefined,
+      ...(viewMode === 'models'
+        ? { minAlbums: setCountRange.min, maxAlbums: setCountRange.max }
+        : {}),
       letter: letter || undefined,
       liked: curationFilter === 'liked' ? true : undefined,
       marked: curationFilter === 'marked' ? true : undefined,
@@ -255,6 +271,7 @@ export function ArchiveView({
             pageCache?.set<ArchiveSnapshot>(cacheKey, {
               search,
               selectedGroups,
+              setCountRange,
               kindFilter,
               curationFilter,
               letter,
@@ -291,6 +308,7 @@ export function ArchiveView({
             pageCache?.set<ArchiveSnapshot>(cacheKey, {
               search,
               selectedGroups,
+              setCountRange,
               kindFilter,
               curationFilter,
               letter,
@@ -325,6 +343,7 @@ export function ArchiveView({
     viewMode,
     search,
     selectedGroups,
+    setCountRange,
     kindFilter,
     effectiveKind,
     curationFilter,
@@ -351,15 +370,19 @@ export function ArchiveView({
   );
   const indexing =
     (archive.scanning && !archive.ready) || !archive.series.length;
+  const setCountActive =
+    viewMode === 'models' && hasSetCountFilter(setCountRange);
   const filtering =
     !!search ||
     selectedGroups.length > 0 ||
+    setCountActive ||
     effectiveKind !== 'all' ||
     curationFilter !== 'all' ||
     !!letter;
   const clear = () => {
     setSearch('');
     setSelectedGroups([]);
+    setSetCountRange({});
     setKindFilter('all');
     setCurationFilter('all');
     setLetter('');
@@ -497,6 +520,16 @@ export function ArchiveView({
                 />
               )}
 
+              {viewMode === 'models' && (
+                <SetCountFilter
+                  label="Filter by set count"
+                  placeholder="All sets"
+                  className="filter-select"
+                  value={setCountRange}
+                  onChange={setSetCountRange}
+                />
+              )}
+
               {viewMode === 'models' && (active?.videos || 0) > 0 && (
                 <Choice
                   label="Filter type"
@@ -523,20 +556,27 @@ export function ArchiveView({
                 ]}
               />
 
-              <Choice
+              <SortControl
                 label="Sort"
-                className="filter-select"
                 value={viewMode === 'albums' ? albumSort : modelSort}
-                change={viewMode === 'albums' ? setAlbumSort : setModelSort}
-                options={(viewMode === 'albums'
-                  ? ALBUM_SORTS
-                  : SERIES_MODEL_SORTS
-                ).map((o) => ({ value: o.value, label: o.label }))}
+                fields={
+                  viewMode === 'albums'
+                    ? ALBUM_SORT_FIELDS
+                    : SERIES_MODEL_SORT_FIELDS
+                }
+                onChange={viewMode === 'albums' ? setAlbumSort : setModelSort}
               />
             </div>
 
-            {selectedGroups.length > 0 && (
+            {(selectedGroups.length > 0 || setCountActive) && (
               <div className="active-filter-chips">
+                {setCountActive && (
+                  <FilterChip
+                    label="Sets"
+                    value={formatSetCountLabel(setCountRange)}
+                    onRemove={() => setSetCountRange({})}
+                  />
+                )}
                 {selectedGroups.map((g) => (
                   <FilterChip
                     key={g}
@@ -553,9 +593,12 @@ export function ArchiveView({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() => setSelectedGroups([])}
+                  onClick={() => {
+                    setSelectedGroups([]);
+                    setSetCountRange({});
+                  }}
                 >
-                  Clear groups
+                  Clear filters
                 </Button>
               </div>
             )}

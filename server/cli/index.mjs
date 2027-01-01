@@ -555,6 +555,14 @@ export async function runCli(
             liked: !!flags.liked,
             marked: !!flags.marked,
             includeFree: !!flags['include-free'],
+            minAlbums:
+              flags['min-albums'] !== undefined
+                ? Number(flags['min-albums'])
+                : null,
+            maxAlbums:
+              flags['max-albums'] !== undefined
+                ? Number(flags['max-albums'])
+                : null,
             sort: flags.sort ? String(flags.sort) : 'albums',
             order: flags.order ? String(flags.order) : null,
             page: Number(flags.page || 1),
