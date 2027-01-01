@@ -202,6 +202,99 @@ export type CinemaSubtitle = {
   sizeBytes: number;
 };
 
+export type CinemaMatchStatus =
+  'pending' | 'matched' | 'needs_review' | 'unmatched' | 'manual';
+
+export type CinemaCastMember = {
+  id: number;
+  name: string;
+  character: string;
+  profilePath?: string | null;
+};
+
+export type MetadataCandidate = {
+  tmdbId: number;
+  mediaType: 'movie' | 'tv';
+  title: string;
+  originalTitle: string;
+  year: number | null;
+  releaseDate?: string | null;
+  overview: string;
+  posterPath?: string | null;
+  posterPreviewUrl?: string | null;
+  voteAverage: number | null;
+  voteCount: number;
+  score?: number;
+  yearConflict?: boolean;
+  conflictNote?: string;
+};
+
+export type MetadataJobState = {
+  running: boolean;
+  seriesId: string | null;
+  mode: string | null;
+  total: number;
+  processed: number;
+  matched: number;
+  needsReview: number;
+  unmatched: number;
+  failed: number;
+  artworkDownloaded: number;
+  currentTitle: string;
+  startedAt: number | null;
+  finishedAt: number | null;
+  lastError: string | null;
+};
+
+export type MetadataSummary = {
+  total: number;
+  locked: number;
+  pending: number;
+  matched: number;
+  autoMatched: number;
+  manual: number;
+  needsReview: number;
+  unmatched: number;
+  withPoster: number;
+  withBackdrop: number;
+};
+
+export type MetadataStatusResponse = {
+  configured: boolean;
+  tokenMask: string;
+  authMode: 'bearer' | 'api_key' | 'none';
+  proxyConfigured: boolean;
+  apiBase: string;
+  imageBase: string;
+  autoScrape: boolean;
+  summary: MetadataSummary;
+  cache: { files: number; bytes: number };
+  job: MetadataJobState;
+};
+
+export type MetadataTestResponse = {
+  ok: boolean;
+  status: number;
+  latencyMs?: number;
+  authMode?: string;
+  apiBase?: string;
+  imageBase?: string;
+  proxyConfigured?: boolean;
+  error?: string;
+};
+
+export type MetadataSearchResponse = {
+  query: string;
+  items: MetadataCandidate[];
+};
+
+export type MetadataScrapeResponse = {
+  started: boolean;
+  alreadyRunning?: boolean;
+  empty?: boolean;
+  job: MetadataJobState;
+};
+
 export type CinemaItem = {
   id: string;
   series: string;
@@ -214,6 +307,11 @@ export type CinemaItem = {
   partIndex: number;
   filename: string;
   title: string;
+  episodeName?: string;
+  episodeOverview?: string;
+  stillUrl?: string | null;
+  voteAverage?: number | null;
+  runtimeMin?: number | null;
   airDate: string | null;
   relPath: string;
   container: string;
@@ -242,6 +340,9 @@ export type CinemaSeason = {
   seasonNumber: number;
   name: string;
   title: string;
+  overview?: string;
+  airDate?: string | null;
+  posterUrl?: string | null;
   relDir: string;
   itemCount: number;
   sizeBytes: number;
@@ -276,12 +377,34 @@ export type CinemaTitle = {
   sizeBytes: number;
   latestMtimeMs: number;
   overview: string;
+  tagline?: string;
   rating: number | null;
+  voteCount?: number | null;
+  runtimeMin?: number | null;
+  releaseDate?: string | null;
+  originalLang?: string | null;
   genres: string[];
+  directors?: string[];
+  cast?: CinemaCastMember[];
+  collectionId?: number | null;
   collectionName: string | null;
   tmdbId: number | null;
+  tmdbMediaType?: 'movie' | 'tv' | null;
   imdbId: string | null;
+  posterPath?: string | null;
+  backdropPath?: string | null;
+  posterUrl?: string | null;
+  backdropUrl?: string | null;
+  posterSource?: 'tmdb' | 'local' | null;
+  matchStatus?: CinemaMatchStatus;
+  matchScore?: number | null;
+  matchReason?: { code?: string; conflictNote?: string } | null;
   metadataSource: string;
+  metadataLocked?: boolean;
+  metadataFetchedAt?: number | null;
+  metadataExpiresAt?: number | null;
+  candidatesCount?: number;
+  candidates?: MetadataCandidate[];
   liked: boolean;
   marked: boolean;
   curatedAt?: number;
@@ -295,6 +418,8 @@ export type CinemaFacets = {
   kinds: Record<string, number>;
   hdrTags: Record<string, number>;
   groups: Record<string, number>;
+  matchStatuses?: Record<string, number>;
+  withPoster?: number;
   yearRange: { min: number; max: number } | null;
   withSubtitles: number;
   bilingualSubtitles: number;
@@ -675,6 +800,14 @@ export type Settings = {
   mediaRoot: string;
   slideInterval: number;
   gridColumns: number;
+  tmdbToken?: string;
+  tmdbTokenConfigured?: boolean;
+  tmdbTokenMask?: string;
+  tmdbAuthMode?: 'bearer' | 'api_key' | 'none';
+  tmdbProxyUrl?: string;
+  tmdbApiBase?: string;
+  tmdbImageBase?: string;
+  tmdbAutoScrape?: boolean;
   roots?: MediaRoot[];
   series?: Series[];
   stats?: ArchiveStats;

@@ -349,6 +349,105 @@ server.folio.repo.upsertSeries({
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 await server.folio.refresh();
+
+// Seed cached synthetic TMDB metadata + poster/backdrop/still for browser verification
+{
+  const artDir = path.join(data, 'cache', 'artwork');
+  await fs.mkdir(path.join(artDir, 'w500', 'dk'), { recursive: true });
+  await fs.mkdir(path.join(artDir, 'w1280', 'dk'), { recursive: true });
+  await fs.mkdir(path.join(artDir, 'w300', 'fr'), { recursive: true });
+  await fs.writeFile(
+    path.join(artDir, 'w500', 'dk', 'dk-poster.jpg'),
+    sampleTimelineJpg,
+  );
+  await fs.writeFile(
+    path.join(artDir, 'w1280', 'dk', 'dk-bg.jpg'),
+    sampleTimelineJpg,
+  );
+  await fs.writeFile(
+    path.join(artDir, 'w300', 'fr', 'fr-ep1.jpg'),
+    sampleTimelineJpg,
+  );
+  const dkRow = server.folio.repo.listCinemaTitles({
+    seriesId: 'movies',
+    q: '黑暗骑士',
+  }).items[0];
+  if (dkRow) {
+    server.folio.repo.applyTitleMetadata(dkRow.id, {
+      title: '蝙蝠侠：黑暗骑士',
+      originalTitle: 'The Dark Knight',
+      year: 2008,
+      overview: '高谭市迎来最危险的对手小丑。',
+      tagline: 'Why so serious?',
+      rating: 8.5,
+      voteCount: 32000,
+      runtimeMin: 152,
+      releaseDate: '2008-07-16',
+      genres: ['剧情', '动作', '犯罪'],
+      directors: ['Christopher Nolan'],
+      cast: [{ id: 1, name: 'Christian Bale', character: 'Bruce Wayne' }],
+      collectionName: '黑暗骑士三部曲',
+      tmdbId: 155,
+      tmdbMediaType: 'movie',
+      imdbId: 'tt0468569',
+      posterPath: '/dk-poster.jpg',
+      posterCacheKey: 'w500/dk/dk-poster.jpg',
+      backdropPath: '/dk-bg.jpg',
+      backdropCacheKey: 'w1280/dk/dk-bg.jpg',
+      matchStatus: 'matched',
+      matchScore: 0.99,
+      candidates: [
+        {
+          tmdbId: 155,
+          mediaType: 'movie',
+          title: '蝙蝠侠：黑暗骑士',
+          originalTitle: 'The Dark Knight',
+          year: 2008,
+          overview: '高谭市迎来最危险的对手小丑。',
+          voteAverage: 8.5,
+          voteCount: 32000,
+          score: 0.99,
+        },
+      ],
+      metadataSource: 'tmdb',
+    });
+  }
+  const friendsRow = server.folio.repo.listCinemaTitles({
+    seriesId: 'tv',
+    q: '老友记',
+  }).items[0];
+  if (friendsRow) {
+    server.folio.repo.applyTitleMetadata(friendsRow.id, {
+      title: '老友记',
+      originalTitle: 'Friends',
+      year: 1994,
+      overview: '纽约六位好友的经典日常。',
+      rating: 8.4,
+      voteCount: 8000,
+      runtimeMin: 22,
+      genres: ['喜剧'],
+      directors: ['David Crane'],
+      tmdbId: 1668,
+      tmdbMediaType: 'tv',
+      posterPath: '/dk-poster.jpg',
+      posterCacheKey: 'w500/dk/dk-poster.jpg',
+      backdropPath: '/dk-bg.jpg',
+      backdropCacheKey: 'w1280/dk/dk-bg.jpg',
+      matchStatus: 'matched',
+      matchScore: 0.97,
+      metadataSource: 'tmdb',
+    });
+    server.folio.repo.applyEpisodeMetadata(friendsRow.id, 1, 1, {
+      name: '一切的开始',
+      overview: '瑞秋走进中央公园咖啡馆。',
+      airDate: '1994-09-22',
+      runtimeMin: 22,
+      voteAverage: 8.1,
+      stillPath: '/fr-ep1.jpg',
+      stillCacheKey: 'w300/fr/fr-ep1.jpg',
+    });
+  }
+}
 const url = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch({ headless: true });
 await fs.mkdir(screenshots, { recursive: true });
@@ -418,17 +517,25 @@ try {
     await page.getByRole('textbox', { name: 'PIN' }).fill('0000');
     await page.getByRole('button', { name: 'Unlock', exact: true }).click();
 
-    // Cinema is on top and opens by default on Movies!
+    // Cinema is on top and opens by default on Movies — verify cached poster <img> renders cleanly!
     await page.getByRole('heading', { name: 'Movies', level: 1 }).waitFor();
     await page.locator('[data-cinema-card="true"]').first().waitFor();
-    const cinemaImgs = await page
-      .locator('[data-cinema-card="true"] img')
-      .count();
-    assert.equal(
-      cinemaImgs,
-      0,
-      `${width} CinemaCard must not render poster <img> tags in Phase 1/2`,
-    );
+    await page.waitForFunction(() => {
+      const imgs = [
+        ...document.querySelectorAll(
+          '[data-cinema-card="true"] img.cinema-poster-img',
+        ),
+      ];
+      return (
+        imgs.length >= 1 &&
+        imgs.every(
+          (img) =>
+            img instanceof HTMLImageElement &&
+            img.complete &&
+            img.naturalWidth > 0,
+        )
+      );
+    });
 
     // Navigate into Studio Archive (inside Photos group) to run all visual archive layout & pagination checks
     if (width >= 768) {
@@ -1231,17 +1338,37 @@ try {
       '[data-cinema-card="true"]',
       `cinema-movies@${width}`,
     );
+    await page.waitForTimeout(260);
     await checkLayout(page, 'cinema-movies', width);
 
-    // Open The Dark Knight -> launch Glisse Liquid Glass CinemaPlayer across viewports!
-    await page
+    // Open The Dark Knight -> verify cached poster, backdrop, rating, Fix Match dialog & Glisse CinemaPlayer!
+    const dkCard = page
       .locator('[data-cinema-card="true"]')
-      .filter({ hasText: '蝙蝠侠：黑暗骑士' })
-      .locator('.cinema-card-trigger')
-      .click();
+      .filter({ hasText: '蝙蝠侠：黑暗骑士' });
+    await dkCard.locator('img.cinema-poster-img').waitFor();
+    await page.waitForFunction(() => {
+      const img = document.querySelector(
+        '[data-cinema-card="true"] img.cinema-poster-img',
+      );
+      return (
+        img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0
+      );
+    });
+    await dkCard.locator('.cinema-card-trigger').click();
     await page
       .getByRole('heading', { name: '蝙蝠侠：黑暗骑士', level: 1 })
       .waitFor();
+    await page.locator('.cinema-hero-backdrop').waitFor();
+    if (width === 1440) {
+      await page.getByRole('button', { name: 'Fix Match' }).click();
+      await page.getByRole('heading', { name: 'Fix Metadata Match' }).waitFor();
+      await page.waitForTimeout(280);
+      await checkLayout(page, 'cinema-fix-match', width);
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('heading', { name: 'Fix Metadata Match' })
+        .waitFor({ state: 'hidden' });
+    }
     await page
       .getByRole('button', { name: 'Play', exact: true })
       .first()
@@ -1271,6 +1398,7 @@ try {
       await page.getByRole('heading', { name: '老友记', level: 1 }).waitFor();
       await page.getByRole('tab', { name: /Season 1/ }).waitFor();
       await page.getByRole('tab', { name: /Season 2/ }).waitFor();
+      await page.waitForTimeout(260);
       await checkLayout(page, 'cinema-tv-detail', width);
 
       // Launch MKV TV episode in Glisse CinemaPlayer -> verifies HLS-fMP4 zero-copy remux + Episodes sheet!

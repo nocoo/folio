@@ -1,19 +1,30 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, Input, LayerCard, Switch } from '@nocoo/basalt';
 import {
+  AlertTriangle,
+  Check,
   FolderPlus,
+  Globe,
   HardDrive,
+  Image,
+  KeyRound,
   Lock,
   Plus,
   RefreshCw,
+  Sparkles,
+  Square,
   Trash2,
 } from '@nocoo/basalt/icons';
+import type { Client } from '../api/client';
 import type {
   MediaRoot,
+  MetadataStatusResponse,
+  MetadataTestResponse,
   SeriesPayload,
   SeriesUiPreset,
   Settings,
 } from '../api/types';
+import { formatBytes } from '../viewmodels';
 import { Choice, FolioPageHeader } from '../components/ui';
 
 const scannedLabel = (data: SeriesPayload) => {
@@ -27,6 +38,7 @@ const scannedLabel = (data: SeriesPayload) => {
 };
 
 export function SettingsView({
+  client,
   settings,
   data,
   scanning,
@@ -41,6 +53,7 @@ export function SettingsView({
   onToggleSeries,
   onDeleteSeries,
 }: {
+  client?: Client;
   settings: Settings | null;
   data: SeriesPayload;
   scanning: boolean;
@@ -94,6 +107,125 @@ export function SettingsView({
     'cinema_folder' | 'cinema_tv' | 'timeline_year'
   >('cinema_folder');
   const [savingLib, setSavingLib] = useState(false);
+
+  const [tmdbTokenInput, setTmdbTokenInput] = useState('');
+  const [tmdbProxyInput, setTmdbProxyInput] = useState(
+    settings?.tmdbProxyUrl || '',
+  );
+  const [tmdbApiBaseInput, setTmdbApiBaseInput] = useState(
+    settings?.tmdbApiBase || 'https://api.themoviedb.org',
+  );
+  const [tmdbImageBaseInput, setTmdbImageBaseInput] = useState(
+    settings?.tmdbImageBase || 'https://image.tmdb.org',
+  );
+  const [metaStatus, setMetaStatus] = useState<MetadataStatusResponse | null>(
+    null,
+  );
+  const [testResult, setTestResult] = useState<MetadataTestResponse | null>(
+    null,
+  );
+  const [testingConn, setTestingConn] = useState(false);
+  const [metaBusy, setMetaBusy] = useState(false);
+
+  useEffect(() => {
+    setTmdbProxyInput(settings?.tmdbProxyUrl || '');
+    setTmdbApiBaseInput(settings?.tmdbApiBase || 'https://api.themoviedb.org');
+    setTmdbImageBaseInput(settings?.tmdbImageBase || 'https://image.tmdb.org');
+  }, [settings?.tmdbProxyUrl, settings?.tmdbApiBase, settings?.tmdbImageBase]);
+
+  useEffect(() => {
+    if (!client) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = () => {
+      void client
+        .metadataStatus()
+        .then((res) => {
+          if (cancelled) return;
+          setMetaStatus(res);
+          if (res.job.running) {
+            timer = window.setTimeout(poll, 1800);
+          }
+        })
+        .catch(() => {});
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [client, settings?.tmdbTokenConfigured]);
+
+  const handleSaveTmdb = () => {
+    const patch: Partial<Settings> = {
+      tmdbProxyUrl: tmdbProxyInput.trim(),
+      tmdbApiBase: tmdbApiBaseInput.trim(),
+      tmdbImageBase: tmdbImageBaseInput.trim(),
+    };
+    if (tmdbTokenInput.trim()) {
+      patch.tmdbToken = tmdbTokenInput.trim();
+      setTmdbTokenInput('');
+    }
+    save(patch);
+  };
+
+  const handleClearTmdbToken = () => {
+    setTmdbTokenInput('');
+    save({ tmdbToken: '' });
+  };
+
+  const handleTestTmdb = async () => {
+    if (!client) return;
+    setTestingConn(true);
+    setTestResult(null);
+    try {
+      const res = await client.testMetadataConnection({
+        ...(tmdbTokenInput.trim() ? { tmdbToken: tmdbTokenInput.trim() } : {}),
+        tmdbProxyUrl: tmdbProxyInput.trim(),
+        tmdbApiBase: tmdbApiBaseInput.trim(),
+        tmdbImageBase: tmdbImageBaseInput.trim(),
+      });
+      setTestResult(res);
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        status: 500,
+        error: err instanceof Error ? err.message : 'Connection test failed',
+      });
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const handleStartScrape = async (
+    mode: 'missing' | 'review' | 'stale' | 'all',
+  ) => {
+    if (!client) return;
+    setMetaBusy(true);
+    try {
+      await client.startMetadataScrape({ mode });
+      setMetaStatus(await client.metadataStatus());
+    } finally {
+      setMetaBusy(false);
+    }
+  };
+
+  const handleStopScrape = async () => {
+    if (!client) return;
+    await client.stopMetadataScrape();
+    setMetaStatus(await client.metadataStatus());
+  };
+
+  const handleClearArtworkCache = async () => {
+    if (!client) return;
+    setMetaBusy(true);
+    try {
+      await client.clearArtworkCache();
+      setMetaStatus(await client.metadataStatus());
+    } finally {
+      setMetaBusy(false);
+    }
+  };
 
   const handleAddRoot = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -476,6 +608,254 @@ export function SettingsView({
           )}
         </LayerCard.Body>
       </LayerCard>
+
+      {client && (
+        <LayerCard>
+          <LayerCard.Header divided>
+            <LayerCard.Title>
+              Cinema Metadata &amp; Poster Cache (TMDB)
+            </LayerCard.Title>
+          </LayerCard.Header>
+          <LayerCard.Body className="settings-body">
+            <label className="setting-row">
+              <span>
+                <KeyRound
+                  size={13}
+                  strokeWidth={1.6}
+                  style={{ marginRight: 6, verticalAlign: '-2px' }}
+                  aria-hidden="true"
+                />
+                TMDB Token (v4 Bearer or v3 API Key)
+              </span>
+              <div className="tmdb-token-row">
+                <Input
+                  type="password"
+                  aria-label="TMDB API token"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={
+                    settings?.tmdbTokenConfigured
+                      ? `Configured (${settings.tmdbTokenMask || '***'}) — enter to replace`
+                      : 'Paste TMDB Read Access Token or v3 key'
+                  }
+                  className="setting-input mono-input"
+                  value={tmdbTokenInput}
+                  onChange={(e) => setTmdbTokenInput(e.target.value)}
+                />
+                {settings?.tmdbTokenConfigured && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={handleClearTmdbToken}
+                  >
+                    Clear
+                  </Button>
+                )}
+              </div>
+            </label>
+
+            <label className="setting-row">
+              <span>
+                <Globe
+                  size={13}
+                  strokeWidth={1.6}
+                  style={{ marginRight: 6, verticalAlign: '-2px' }}
+                  aria-hidden="true"
+                />
+                HTTP Proxy URL (optional, e.g. http://127.0.0.1:7890)
+              </span>
+              <Input
+                aria-label="TMDB HTTP proxy URL"
+                spellCheck={false}
+                placeholder="http://127.0.0.1:7890"
+                className="setting-input mono-input"
+                value={tmdbProxyInput}
+                onChange={(e) => setTmdbProxyInput(e.target.value)}
+              />
+            </label>
+
+            <div className="tmdb-base-grid">
+              <label className="setting-row">
+                <span>TMDB API Base URL</span>
+                <Input
+                  aria-label="TMDB API Base URL"
+                  spellCheck={false}
+                  className="setting-input mono-input"
+                  value={tmdbApiBaseInput}
+                  onChange={(e) => setTmdbApiBaseInput(e.target.value)}
+                />
+              </label>
+              <label className="setting-row">
+                <span>TMDB Image Base URL</span>
+                <Input
+                  aria-label="TMDB Image Base URL"
+                  spellCheck={false}
+                  className="setting-input mono-input"
+                  value={tmdbImageBaseInput}
+                  onChange={(e) => setTmdbImageBaseInput(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <label className="setting-row inline">
+              <span>Auto-enrich new Cinema titles after scan</span>
+              <Switch
+                aria-label="Auto-enrich Cinema metadata"
+                checked={settings?.tmdbAutoScrape ?? true}
+                onCheckedChange={(tmdbAutoScrape) => save({ tmdbAutoScrape })}
+              />
+            </label>
+
+            {testResult && (
+              <div
+                className={`tmdb-test-banner ${testResult.ok ? 'ok' : 'err'}`}
+                role="status"
+              >
+                {testResult.ok ? (
+                  <>
+                    <Check size={14} strokeWidth={2} aria-hidden="true" />
+                    <span>
+                      TMDB reachable ({testResult.authMode} ·{' '}
+                      {testResult.latencyMs} ms
+                      {testResult.proxyConfigured ? ' · via proxy' : ''})
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle
+                      size={14}
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                    <span>{testResult.error || 'Connection failed'}</span>
+                  </>
+                )}
+              </div>
+            )}
+
+            {metaStatus && (
+              <LayerCard.Well className="tmdb-stats-well">
+                <div className="tmdb-stats-row">
+                  <Badge variant="outline">
+                    Matched {metaStatus.summary.matched}/
+                    {metaStatus.summary.total}
+                  </Badge>
+                  <Badge variant="outline">
+                    Needs review {metaStatus.summary.needsReview}
+                  </Badge>
+                  <Badge variant="outline">
+                    Pending {metaStatus.summary.pending}
+                  </Badge>
+                  <Badge variant="outline">
+                    <Image
+                      size={11}
+                      strokeWidth={1.7}
+                      style={{ marginRight: 4 }}
+                      aria-hidden="true"
+                    />
+                    Posters {metaStatus.summary.withPoster} · Cache{' '}
+                    {metaStatus.cache.files} files (
+                    {formatBytes(metaStatus.cache.bytes)})
+                  </Badge>
+                </div>
+                {metaStatus.job.running && (
+                  <div className="tmdb-job-progress" role="status">
+                    <span>
+                      Scraping {metaStatus.job.processed}/{metaStatus.job.total}
+                      {metaStatus.job.currentTitle
+                        ? ` · ${metaStatus.job.currentTitle}`
+                        : ''}
+                    </span>
+                    <span>
+                      +{metaStatus.job.matched} matched ·{' '}
+                      {metaStatus.job.artworkDownloaded} images cached
+                    </span>
+                  </div>
+                )}
+                {!metaStatus.job.running && metaStatus.job.lastError && (
+                  <div className="tmdb-job-error">
+                    Last error: {metaStatus.job.lastError}
+                  </div>
+                )}
+              </LayerCard.Well>
+            )}
+          </LayerCard.Body>
+          <LayerCard.Footer className="setting-footer tmdb-footer-actions">
+            <div className="tmdb-footer-group">
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={handleSaveTmdb}
+              >
+                Save TMDB config
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                loading={testingConn}
+                onClick={() => void handleTestTmdb()}
+              >
+                Test connection
+              </Button>
+            </div>
+            <div className="tmdb-footer-group">
+              {metaStatus?.job.running ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  icon={<Square size={12} strokeWidth={2} aria-hidden="true" />}
+                  onClick={() => void handleStopScrape()}
+                >
+                  Stop
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={metaBusy}
+                    disabled={!settings?.tmdbTokenConfigured}
+                    icon={
+                      <Sparkles
+                        size={13}
+                        strokeWidth={1.7}
+                        aria-hidden="true"
+                      />
+                    }
+                    onClick={() => void handleStartScrape('missing')}
+                  >
+                    Enrich missing
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={metaBusy}
+                    disabled={!settings?.tmdbTokenConfigured}
+                    onClick={() => void handleStartScrape('review')}
+                  >
+                    Retry pending/review
+                  </Button>
+                </>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={metaBusy || metaStatus?.job.running}
+                onClick={() => void handleClearArtworkCache()}
+              >
+                Clear cache
+              </Button>
+            </div>
+          </LayerCard.Footer>
+        </LayerCard>
+      )}
 
       <LayerCard>
         <LayerCard.Header divided>

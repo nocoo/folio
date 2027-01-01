@@ -2319,3 +2319,77 @@ test('Timeline viewmodel, routing, navigation fallback, and client URLs work', a
     '/api/timeline/assets/v1/play',
   ]);
 });
+
+test('Cinema metadata viewmodel formatters and client metadata endpoints work', async () => {
+  const {
+    buildMatchStatusOptions,
+    formatMatchStatusLabel,
+    formatRating,
+    formatRuntime,
+  } = await import('../../src/viewmodels/cinemaViewModel');
+
+  expect(formatRating(8.54)).toBe('8.5');
+  expect(formatRating(0)).toBeNull();
+  expect(formatRating(null)).toBeNull();
+
+  expect(formatRuntime(152)).toBe('2h 32m');
+  expect(formatRuntime(120)).toBe('2h');
+  expect(formatRuntime(45)).toBe('45m');
+  expect(formatRuntime(0)).toBeNull();
+
+  expect(formatMatchStatusLabel('matched')).toBe('Matched');
+  expect(formatMatchStatusLabel('manual')).toBe('Locked match');
+  expect(formatMatchStatusLabel('needs_review')).toBe('Needs review');
+  expect(formatMatchStatusLabel('unmatched')).toBe('Local only');
+  expect(formatMatchStatusLabel('pending')).toBe('Pending');
+
+  const opts = buildMatchStatusOptions({
+    total: 10,
+    resolutions: {},
+    containers: {},
+    kinds: {},
+    hdrTags: {},
+    groups: {},
+    matchStatuses: {
+      matched: 5,
+      manual: 1,
+      needs_review: 2,
+      unmatched: 1,
+      pending: 1,
+    },
+    yearRange: null,
+    withSubtitles: 0,
+    bilingualSubtitles: 0,
+    directPlayable: 0,
+    hdrCount: 0,
+  });
+  expect(opts.map((o) => o.label)).toEqual([
+    'All metadata',
+    'Matched (6)',
+    'Needs review (2)',
+    'Local only (1)',
+    'Pending (1)',
+  ]);
+
+  const seen: string[] = [];
+  const mc = createClient(async (url, init) => {
+    seen.push(`${init?.method || 'GET'} ${url}`);
+    return ok({ ok: true, items: [], cache: { files: 0, bytes: 0 } });
+  });
+  await mc.metadataStatus('movies');
+  await mc.testMetadataConnection({ tmdbProxyUrl: 'http://127.0.0.1:7890' });
+  await mc.startMetadataScrape({ seriesId: 'movies', mode: 'missing' });
+  await mc.stopMetadataScrape();
+  await mc.clearArtworkCache();
+  await mc.searchMetadata('Dark Knight', { type: 'movie', year: 2008 });
+  await mc.matchTitle('t1', { tmdbId: 155, mediaType: 'movie' });
+  expect(seen).toEqual([
+    'GET /api/cinema/metadata/status?series=movies',
+    'POST /api/cinema/metadata/test',
+    'POST /api/cinema/metadata/scrape',
+    'POST /api/cinema/metadata/stop',
+    'POST /api/cinema/metadata/clear-cache',
+    'GET /api/cinema/metadata/search?q=Dark+Knight&type=movie&year=2008',
+    'POST /api/cinema/titles/t1/match',
+  ]);
+});

@@ -11,17 +11,23 @@ import {
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import {
+  AlertTriangle,
   ArrowLeft,
   Calendar,
+  Clock,
   Download,
+  ExternalLink,
   Film,
   FolderOpen,
   HardDrive,
   Layers,
+  Lock,
   Play,
   Search,
+  Star,
   Subtitles,
   Tv,
+  Wand2,
   X,
 } from '@nocoo/basalt/icons';
 import { type Client, cinemaStreamUrl } from '../api/client';
@@ -32,12 +38,16 @@ import {
   formatBytes,
   formatClock,
   formatEpisodeDisplay,
+  formatMatchStatusLabel,
+  formatRating,
+  formatRuntime,
   formatTitleKindLabel,
   plural,
   resolveResumeCandidate,
 } from '../viewmodels';
 import { CurationActions, ModelSkeleton, format } from '../components/ui';
 import { CinemaPoster } from '../components/cinema-ui';
+import { FixMatchModal } from '../components/FixMatchModal';
 import { useCurationController } from '../components/curation-context';
 
 export function CinemaTitleView({
@@ -64,6 +74,7 @@ export function CinemaTitleView({
   const [loading, setLoading] = useState(true);
   const [seasonTab, setSeasonTab] = useState<string>('');
   const [filter, setFilter] = useState('');
+  const [fixMatchOpen, setFixMatchOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -168,8 +179,17 @@ export function CinemaTitleView({
       ? [
           {
             label: 'Release',
-            value: String(title.year),
+            value: title.releaseDate || String(title.year),
             icon: <Calendar size={14} strokeWidth={1.6} aria-hidden="true" />,
+          },
+        ]
+      : []),
+    ...(formatRuntime(title.runtimeMin)
+      ? [
+          {
+            label: isEpisodic ? 'Episode' : 'Runtime',
+            value: formatRuntime(title.runtimeMin) || '',
+            icon: <Clock size={14} strokeWidth={1.6} aria-hidden="true" />,
           },
         ]
       : []),
@@ -250,15 +270,28 @@ export function CinemaTitleView({
             >
               <button
                 type="button"
-                className="cinema-ep-thumb"
+                className={`cinema-ep-thumb${item.stillUrl ? ' has-ep-still' : ''}`}
                 style={thumbVars}
-                aria-label={`Play ${headingLabel} ${item.title}`}
+                aria-label={`Play ${headingLabel} ${item.episodeName || item.title}`}
                 onClick={() => onPlayItem(item, items)}
               >
                 <div className="cinema-ep-thumb-halo" aria-hidden="true" />
-                <span className="cinema-ep-thumb-watermark" aria-hidden="true">
-                  {ep.shortNumber}
-                </span>
+                {item.stillUrl ? (
+                  <img
+                    className="cinema-ep-still"
+                    src={item.stillUrl}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                  />
+                ) : (
+                  <span
+                    className="cinema-ep-thumb-watermark"
+                    aria-hidden="true"
+                  >
+                    {ep.shortNumber}
+                  </span>
+                )}
 
                 <div className="cinema-ep-thumb-top">
                   <span className="cinema-ep-pill-code">{ep.badge}</span>
@@ -305,9 +338,15 @@ export function CinemaTitleView({
                       {formatBytes(item.sizeBytes)}
                     </span>
                   </div>
-                  <strong className="cinema-ep-title" title={item.title}>
-                    {item.title}
+                  <strong
+                    className="cinema-ep-title"
+                    title={item.episodeName || item.title}
+                  >
+                    {item.episodeName || item.title}
                   </strong>
+                  {item.episodeOverview && (
+                    <p className="cinema-ep-overview">{item.episodeOverview}</p>
+                  )}
                   <div className="cinema-ep-file" title={item.filename}>
                     {item.filename}
                   </div>
@@ -413,7 +452,19 @@ export function CinemaTitleView({
         </div>
       )}
 
-      <LayerCard padding="none" className="cinema-hero" style={heroVars}>
+      <LayerCard
+        padding="none"
+        className={`cinema-hero${title.backdropUrl ? ' has-backdrop' : ''}`}
+        style={heroVars}
+      >
+        {title.backdropUrl && (
+          <img
+            className="cinema-hero-backdrop"
+            src={title.backdropUrl}
+            alt=""
+            decoding="async"
+          />
+        )}
         <div className="cinema-hero-ambient" aria-hidden="true" />
 
         <div className="cinema-hero-inner">
@@ -425,6 +476,20 @@ export function CinemaTitleView({
             <div className="cinema-hero-eyebrow">
               <span>{formatTitleKindLabel(title.kind).toUpperCase()}</span>
               {title.year && <span>{title.year}</span>}
+              {formatRating(title.rating) && (
+                <span className="cinema-hero-rating">
+                  <Star
+                    size={12}
+                    strokeWidth={2}
+                    fill="currentColor"
+                    aria-hidden="true"
+                  />
+                  {formatRating(title.rating)}
+                  {title.voteCount ? (
+                    <small> ({format(title.voteCount)})</small>
+                  ) : null}
+                </span>
+              )}
               {title.resolution && (
                 <span className="cinema-hero-spec">{title.resolution}</span>
               )}
@@ -436,11 +501,28 @@ export function CinemaTitleView({
                   {c.toUpperCase()}
                 </span>
               ))}
+              {title.matchStatus === 'needs_review' && (
+                <span className="cinema-hero-review-pill">
+                  <AlertTriangle size={11} strokeWidth={2} aria-hidden="true" />
+                  Needs review
+                </span>
+              )}
+              {title.metadataLocked && (
+                <span
+                  className="cinema-hero-spec"
+                  title={`Metadata locked (${formatMatchStatusLabel(title.matchStatus)})`}
+                >
+                  <Lock size={10} strokeWidth={2} aria-hidden="true" /> Locked
+                </span>
+              )}
             </div>
 
             <h1 className="cinema-hero-title">{title.title}</h1>
             {title.originalTitle && (
               <p className="cinema-hero-original">{title.originalTitle}</p>
+            )}
+            {title.tagline && (
+              <p className="cinema-hero-tagline">“{title.tagline}”</p>
             )}
 
             <div className="cinema-hero-cta">
@@ -474,10 +556,46 @@ export function CinemaTitleView({
                 marked={title.marked}
                 variant="outline"
               />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                icon={<Wand2 size={14} strokeWidth={1.6} aria-hidden="true" />}
+                onClick={() => setFixMatchOpen(true)}
+              >
+                {title.matchStatus === 'needs_review'
+                  ? 'Review Match'
+                  : 'Fix Match'}
+              </Button>
             </div>
 
             {title.overview && (
               <p className="cinema-hero-plot">{title.overview}</p>
+            )}
+
+            {((title.directors && title.directors.length > 0) ||
+              (title.cast && title.cast.length > 0)) && (
+              <div className="cinema-hero-credits">
+                {title.directors && title.directors.length > 0 && (
+                  <div className="cinema-credit-line">
+                    <span className="cinema-credit-label">
+                      {isEpisodic ? 'Creator' : 'Director'}
+                    </span>
+                    <span>{title.directors.join(', ')}</span>
+                  </div>
+                )}
+                {title.cast && title.cast.length > 0 && (
+                  <div className="cinema-credit-line">
+                    <span className="cinema-credit-label">Cast</span>
+                    <span>
+                      {title.cast
+                        .slice(0, 6)
+                        .map((c) => c.name)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                )}
+              </div>
             )}
 
             <dl className="cinema-hero-stats">
@@ -496,8 +614,14 @@ export function CinemaTitleView({
 
             {(title.videoCodecTag ||
               title.audioTag ||
-              title.genres.length > 0) && (
+              title.collectionName ||
+              title.genres.length > 0 ||
+              title.tmdbId ||
+              title.imdbId) && (
               <div className="cinema-overview-tags">
+                {title.collectionName && (
+                  <Badge variant="soft">{title.collectionName}</Badge>
+                )}
                 {title.videoCodecTag && (
                   <Badge variant="outline">{title.videoCodecTag}</Badge>
                 )}
@@ -509,6 +633,26 @@ export function CinemaTitleView({
                     {g}
                   </Badge>
                 ))}
+                {title.tmdbId && (
+                  <a
+                    className="cinema-ext-link"
+                    href={`https://www.themoviedb.org/${title.tmdbMediaType === 'tv' ? 'tv' : 'movie'}/${title.tmdbId}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    TMDB <ExternalLink size={11} aria-hidden="true" />
+                  </a>
+                )}
+                {title.imdbId && (
+                  <a
+                    className="cinema-ext-link"
+                    href={`https://www.imdb.com/title/${title.imdbId}/`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    IMDb <ExternalLink size={11} aria-hidden="true" />
+                  </a>
+                )}
               </div>
             )}
 
@@ -519,6 +663,18 @@ export function CinemaTitleView({
           </div>
         </div>
       </LayerCard>
+
+      <FixMatchModal
+        open={fixMatchOpen}
+        onOpenChange={setFixMatchOpen}
+        client={client}
+        title={title}
+        onUpdated={(next) => {
+          setDetail(next);
+          onLoaded?.(next);
+        }}
+        onError={onError}
+      />
 
       {seasons.length > 0 ? (
         <Tabs value={seasonTab} onValueChange={setSeasonTab}>

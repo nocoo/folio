@@ -94,6 +94,23 @@ node bin/folio.mjs timeline event <eventId> --data-dir "$DATA_DIR" --json
 node bin/folio.mjs timeline assets --series timeline --kind live_photo --data-dir "$DATA_DIR" --json
 ```
 
+### 2d. Cinema Metadata & Poster Cache (TMDB)
+
+Configure a TMDB v4 Read Access Token (or v3 API Key) and optional HTTP proxy / reverse proxy, test connectivity, and run resumable metadata & poster caching into `DATA_DIR/cache/artwork/`:
+
+```sh
+node bin/folio.mjs config set tmdbToken "<token>" --data-dir "$DATA_DIR" --json
+node bin/folio.mjs config set tmdbProxyUrl "http://127.0.0.1:7890" --data-dir "$DATA_DIR" --json
+node bin/folio.mjs metadata test --data-dir "$DATA_DIR" --json
+node bin/folio.mjs metadata scrape --mode missing --data-dir "$DATA_DIR" --json
+node bin/folio.mjs metadata status --data-dir "$DATA_DIR" --json
+
+# Review ambiguous matches and manually bind or lock as local-only
+node bin/folio.mjs metadata review --limit 20 --data-dir "$DATA_DIR" --json
+node bin/folio.mjs metadata match <titleId> --tmdb 155 --type movie --data-dir "$DATA_DIR" --json
+node bin/folio.mjs metadata unmatch <titleId> --data-dir "$DATA_DIR" --json
+```
+
 ### 3. Cross-Series Model Deduplication & Naming
 
 Always preview a merge with `--dry-run` first:

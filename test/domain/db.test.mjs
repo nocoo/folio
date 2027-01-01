@@ -1581,7 +1581,7 @@ test('multi-root Cinema Contract A/B scanning, faceted filtering, sorting, curat
     try {
       expect(
         migrated.db.prepare('PRAGMA user_version').get().user_version,
-      ).toBe(8);
+      ).toBe(9);
       expect(migrated.getSeries('studio').domain).toBe('visual');
       // Upgraded CHECK constraint accepts cinema_folder, timeline_year, and timeline curations!
       migrated.upsertSeries({
@@ -1790,6 +1790,199 @@ test('Timeline domain scanning, Contract C rules, queries, curations, search, an
     });
     expect(scan3.summary.removedTimelineEvents).toBe(1);
     expect(f.repo.listTimelineEvents({ seriesId: 'timeline' }).total).toBe(2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Cinema metadata persistence, TMDB settings validation, artwork resolution, and rescan preservation work', async () => {
+  const f = await createMultiSeriesFixture();
+  try {
+    // TMDB settings validation (valid + invalid)
+    const updated = f.repo.updateSettings({
+      tmdbToken: 'eyJ-sample-token',
+      tmdbProxyUrl: 'http://127.0.0.1:7890',
+      tmdbApiBase: 'https://tmdb.example.com/',
+      tmdbImageBase: 'https://img.example.com/',
+      tmdbAutoScrape: false,
+    });
+    expect(updated.tmdbToken).toBe('eyJ-sample-token');
+    expect(updated.tmdbProxyUrl).toBe('http://127.0.0.1:7890');
+    expect(updated.tmdbApiBase).toBe('https://tmdb.example.com');
+    expect(updated.tmdbImageBase).toBe('https://img.example.com');
+    expect(updated.tmdbAutoScrape).toBe(false);
+    expect(() =>
+      f.repo.updateSettings({ tmdbProxyUrl: 'ftp://bad' }),
+    ).toThrow();
+    expect(() =>
+      f.repo.updateSettings({ tmdbProxyUrl: 'not a url' }),
+    ).toThrow();
+    expect(() => f.repo.updateSettings({ tmdbApiBase: 'ftp://bad' })).toThrow();
+    expect(() => f.repo.updateSettings({ tmdbAutoScrape: 'yes' })).toThrow();
+
+    // Seed a Cinema movie and TV show
+    const cinemaRoot = path.join(f.temp, 'cinema-meta');
+    const movieDir = path.join(
+      cinemaRoot,
+      'movie',
+      'The.Dark.Knight.2008.2160p',
+    );
+    const tvDir = path.join(cinemaRoot, 'tv', 'Friends', 'Season 1');
+    await fs.mkdir(movieDir, { recursive: true });
+    await fs.mkdir(tvDir, { recursive: true });
+    await fs.writeFile(path.join(movieDir, 'The.Dark.Knight.2008.mkv'), 'vid');
+    await fs.writeFile(path.join(movieDir, 'poster.jpg'), 'local-poster');
+    await fs.writeFile(path.join(tvDir, 'Friends.S01E01.mp4'), 'ep1');
+
+    f.repo.upsertRoot({ id: 'cine', name: 'Cinema', path: cinemaRoot });
+    f.repo.upsertSeries({
+      id: 'movies',
+      name: 'Movies',
+      domain: 'cinema',
+      uiPreset: 'movie',
+      rootId: 'cine',
+      adapter: 'cinema',
+      sources: [{ dir: 'movie', kind: 'cinema_folder', group: 'Movies' }],
+    });
+    f.repo.upsertSeries({
+      id: 'tv',
+      name: 'TV',
+      domain: 'cinema',
+      uiPreset: 'tv',
+      rootId: 'cine',
+      adapter: 'cinema',
+      sources: [{ dir: 'tv', kind: 'cinema_tv', group: 'TV' }],
+    });
+
+    await scan({ repo: f.repo, mediaRoot: f.media });
+
+    // Local poster.jpg is immediately surfaced even before TMDB runs
+    const initialMovies = f.repo.listCinemaTitles({
+      seriesId: 'movies',
+      includeFacets: true,
+    });
+    expect(initialMovies.total).toBe(1);
+    const dk = initialMovies.items[0];
+    expect(dk.posterUrl).toContain('/api/cinema/artwork/');
+    expect(dk.posterSource).toBe('local');
+    expect(dk.matchStatus).toBe('pending');
+    expect(initialMovies.facets.withPoster).toBe(1);
+
+    // Apply TMDB metadata + remote poster/backdrop -> TMDB poster supersedes local
+    const enriched = f.repo.applyTitleMetadata(dk.id, {
+      title: '蝙蝠侠：黑暗骑士',
+      originalTitle: 'The Dark Knight',
+      year: 2008,
+      overview: '小丑降临高谭市。',
+      tagline: 'Why so serious?',
+      rating: 8.5,
+      voteCount: 32000,
+      runtimeMin: 152,
+      releaseDate: '2008-07-16',
+      originalLang: 'en',
+      genres: ['剧情', '动作', '犯罪'],
+      directors: ['Christopher Nolan'],
+      cast: [{ id: 1, name: 'Christian Bale', character: 'Bruce Wayne' }],
+      collectionId: 263,
+      collectionName: '黑暗骑士三部曲',
+      tmdbId: 155,
+      tmdbMediaType: 'movie',
+      imdbId: 'tt0468569',
+      posterPath: '/dk-poster.jpg',
+      posterCacheKey: 'w500/ab/abcdef.jpg',
+      backdropPath: '/dk-backdrop.jpg',
+      backdropCacheKey: 'w1280/cd/cdef01.jpg',
+      matchStatus: 'matched',
+      matchScore: 0.99,
+      matchReason: { code: 'auto_matched' },
+      metadataSource: 'tmdb',
+      expiresAt: Date.now() + 86400_000,
+    });
+    expect(enriched.title.title).toBe('蝙蝠侠：黑暗骑士');
+    expect(enriched.title.posterSource).toBe('tmdb');
+    expect(enriched.title.backdropUrl).toContain('/api/cinema/artwork/');
+    expect(enriched.title.directors).toEqual(['Christopher Nolan']);
+
+    // Rescanning disk preserves TMDB metadata even when not explicitly locked!
+    await scan({ repo: f.repo, mediaRoot: f.media, seriesId: 'movies' });
+    const afterRescan = f.repo.getCinemaTitle(dk.id);
+    expect(afterRescan.title.title).toBe('蝙蝠侠：黑暗骑士');
+    expect(afterRescan.title.tmdbId).toBe(155);
+    expect(afterRescan.title.posterSource).toBe('tmdb');
+
+    // Match status filter, rating sort, and metadata text search (director/genre)
+    const byDirector = f.repo.listCinemaTitles({
+      seriesId: 'movies',
+      q: 'Nolan',
+      matchStatus: 'matched',
+      sort: 'rating',
+    });
+    expect(byDirector.total).toBe(1);
+    expect(byDirector.items[0].rating).toBe(8.5);
+
+    // Season & episode metadata + still artwork
+    const tvShow = f.repo.listCinemaTitles({ seriesId: 'tv' }).items[0];
+    f.repo.recordTitleMatchAttempt(tvShow.id, {
+      matchStatus: 'needs_review',
+      matchScore: 0.72,
+      matchReason: { code: 'ambiguous_candidates' },
+      candidates: [
+        { tmdbId: 1668, mediaType: 'tv', title: '老友记', score: 0.72 },
+      ],
+    });
+    expect(f.repo.getMetadataSummary().needsReview).toBe(1);
+    expect(
+      f.repo.getCinemaTitlesForMetadata({ mode: 'review' }).map((t) => t.id),
+    ).toContain(tvShow.id);
+
+    const seasonId = f.repo.applySeasonMetadata(tvShow.id, 1, {
+      overview: '第一季简介',
+      airDate: '1994-09-22',
+      posterPath: '/s1.jpg',
+      posterCacheKey: 'w500/11/1111.jpg',
+    });
+    expect(seasonId).toBeTruthy();
+    const updatedEps = f.repo.applyEpisodeMetadata(tvShow.id, 1, 1, {
+      name: '一切的开始',
+      overview: '瑞秋逃婚来到中央公园咖啡馆。',
+      airDate: '1994-09-22',
+      runtimeMin: 22,
+      voteAverage: 8.1,
+      stillPath: '/ep1.jpg',
+      stillCacheKey: 'w300/22/2222.jpg',
+    });
+    expect(updatedEps).toBe(1);
+    const tvDetail = f.repo.getCinemaTitle(tvShow.id);
+    expect(tvDetail.seasons[0].posterUrl).toContain('/api/cinema/artwork/');
+    expect(tvDetail.items[0].episodeName).toBe('一切的开始');
+    expect(tvDetail.items[0].stillUrl).toContain('/api/cinema/artwork/');
+
+    // getMediaArtwork resolves title, season, and item artworks cleanly
+    const artId = tvDetail.items[0].stillUrl
+      .split('/api/cinema/artwork/')[1]
+      .split('?')[0];
+    const artRow = f.repo.getMediaArtwork(artId);
+    expect(artRow.entityType).toBe('item');
+    expect(artRow.seriesId).toBe('tv');
+    expect(artRow.cacheKey).toBe('w300/22/2222.jpg');
+
+    // Mark unmatched locks and restores folder name, unlock re-queues as pending
+    const unmatched = f.repo.markTitleUnmatched(dk.id);
+    expect(unmatched.title.matchStatus).toBe('unmatched');
+    expect(unmatched.title.metadataLocked).toBe(true);
+    expect(unmatched.title.posterSource).toBe('local');
+    const unlocked = f.repo.unlockTitleMetadata(dk.id);
+    expect(unlocked.title.metadataLocked).toBe(false);
+    expect(unlocked.title.matchStatus).toBe('pending');
+
+    // Query cache set/get/expiry/prune
+    const now = Date.now();
+    f.repo.setMetadataQueryCache('k1', { results: [1] }, 60_000, now);
+    f.repo.setMetadataQueryCache('k2', { results: [2] }, -10, now);
+    expect(f.repo.getMetadataQueryCache('k1', now)).toEqual({ results: [1] });
+    expect(f.repo.getMetadataQueryCache('k2', now)).toBeNull();
+    f.repo.setMetadataQueryCache('k3', { results: [3] }, -10, now);
+    expect(f.repo.pruneMetadataQueryCache(now)).toBe(1);
   } finally {
     await f.cleanup();
   }

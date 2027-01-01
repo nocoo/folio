@@ -8,11 +8,13 @@ import {
   PopoverTrigger,
 } from '@nocoo/basalt';
 import {
+  AlertTriangle,
   ChevronDown,
   Clapperboard,
   Film,
   HardDrive,
   Layers,
+  Star,
   Subtitles,
   Tv,
 } from '@nocoo/basalt/icons';
@@ -23,6 +25,7 @@ import {
   buildPosterTheme,
   extractPosterMonogram,
   formatBytes,
+  formatRating,
   formatSubtitleSummary,
   formatTitleKindLabel,
   formatYearRangeLabel,
@@ -181,11 +184,19 @@ export function CinemaPoster({
     | 'seasonCount'
     | 'itemCount'
     | 'seriesName'
+    | 'posterUrl'
+    | 'rating'
+    | 'matchStatus'
   >;
   size?: 'card' | 'hero';
   showBilling?: boolean;
   className?: string;
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const posterUrl = !imgFailed ? item.posterUrl || null : null;
+  const ratingText = formatRating(item.rating);
+  const needsReview = item.matchStatus === 'needs_review';
+
   const theme = buildPosterTheme(item.id || item.title);
   const monogram = extractPosterMonogram(
     item.title,
@@ -221,21 +232,36 @@ export function CinemaPoster({
 
   return (
     <div
-      className={`cinema-poster cinema-poster-${size}${className ? ` ${className}` : ''}`}
+      className={`cinema-poster cinema-poster-${size}${posterUrl ? ' has-poster-img' : ''}${className ? ` ${className}` : ''}`}
       style={posterVars}
       data-poster-palette={theme.id}
+      data-has-poster={posterUrl ? 'true' : undefined}
     >
       <div className="cinema-poster-halo" aria-hidden="true" />
       <div className="cinema-poster-beam" aria-hidden="true" />
       <div className="cinema-poster-grain" aria-hidden="true" />
-      <span className="cinema-poster-watermark" aria-hidden="true">
-        {monogram}
-      </span>
+      {!posterUrl && (
+        <span className="cinema-poster-watermark" aria-hidden="true">
+          {monogram}
+        </span>
+      )}
+
+      {posterUrl && (
+        <img
+          key={posterUrl}
+          className="cinema-poster-img"
+          src={posterUrl}
+          alt={item.title}
+          loading={size === 'hero' ? 'eager' : 'lazy'}
+          decoding="async"
+          onError={() => setImgFailed(true)}
+        />
+      )}
 
       <div className="cinema-poster-top">
         <div className="cinema-poster-specs">
           {kickerParts.length > 0 ? (
-            kickerParts.map((part) => (
+            kickerParts.slice(0, posterUrl ? 2 : 3).map((part) => (
               <span key={part} className="cinema-poster-spec-chip">
                 {part}
               </span>
@@ -245,39 +271,77 @@ export function CinemaPoster({
               {formatTitleKindLabel(item.kind).toUpperCase()}
             </span>
           )}
+          {needsReview && size === 'card' && (
+            <span
+              className="cinema-poster-review-chip"
+              title="Metadata match needs review"
+            >
+              <AlertTriangle size={10} strokeWidth={2} aria-hidden="true" />
+            </span>
+          )}
         </div>
-        {item.year && <span className="cinema-poster-year">{item.year}</span>}
-      </div>
-
-      <div className="cinema-poster-center">
-        <span className="cinema-poster-eyebrow">
-          {item.kind === 'show'
-            ? 'TELEVISION SERIES'
-            : item.kind === 'collection'
-              ? 'CURATED EDITION'
-              : 'THEATRICAL EDITION'}
-        </span>
-        {size === 'card' ? (
-          <h2 className="cinema-poster-title" title={item.title}>
-            {item.title}
-          </h2>
+        {ratingText ? (
+          <span
+            className="cinema-poster-rating"
+            aria-label={`Rated ${ratingText}`}
+          >
+            <Star
+              size={10}
+              strokeWidth={2}
+              fill="currentColor"
+              aria-hidden="true"
+            />
+            {ratingText}
+          </span>
         ) : (
-          <div className="cinema-poster-title" title={item.title}>
-            {item.title}
-          </div>
-        )}
-        {item.originalTitle && (
-          <p className="cinema-poster-subtitle" title={item.originalTitle}>
-            {item.originalTitle}
-          </p>
+          item.year && <span className="cinema-poster-year">{item.year}</span>
         )}
       </div>
 
-      {showBilling && (
-        <div className="cinema-poster-billing">
-          <span className="cinema-poster-rule" aria-hidden="true" />
-          <span className="cinema-poster-credits">{billingLabel}</span>
-        </div>
+      {posterUrl ? (
+        size === 'card' && (
+          <div className="cinema-poster-caption">
+            <h2 className="cinema-poster-caption-title" title={item.title}>
+              {item.title}
+            </h2>
+            {item.year && (
+              <span className="cinema-poster-caption-year">{item.year}</span>
+            )}
+          </div>
+        )
+      ) : (
+        <>
+          <div className="cinema-poster-center">
+            <span className="cinema-poster-eyebrow">
+              {item.kind === 'show'
+                ? 'TELEVISION SERIES'
+                : item.kind === 'collection'
+                  ? 'CURATED EDITION'
+                  : 'THEATRICAL EDITION'}
+            </span>
+            {size === 'card' ? (
+              <h2 className="cinema-poster-title" title={item.title}>
+                {item.title}
+              </h2>
+            ) : (
+              <div className="cinema-poster-title" title={item.title}>
+                {item.title}
+              </div>
+            )}
+            {item.originalTitle && (
+              <p className="cinema-poster-subtitle" title={item.originalTitle}>
+                {item.originalTitle}
+              </p>
+            )}
+          </div>
+
+          {showBilling && (
+            <div className="cinema-poster-billing">
+              <span className="cinema-poster-rule" aria-hidden="true" />
+              <span className="cinema-poster-credits">{billingLabel}</span>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

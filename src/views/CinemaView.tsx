@@ -9,6 +9,8 @@ import {
   HardDrive,
   Layers,
   Search,
+  Sparkles,
+  Square,
   Subtitles,
   Tv,
   X,
@@ -17,6 +19,7 @@ import type { Client } from '../api/client';
 import type {
   CinemaFacets,
   CinemaTitle,
+  MetadataStatusResponse,
   PageResult,
   Series,
   SeriesPayload,
@@ -27,6 +30,7 @@ import {
   type YearRange,
   buildContainerOptions,
   buildKindOptions,
+  buildMatchStatusOptions,
   buildResolutionOptions,
   cinemaSortFields,
   emptyPage,
@@ -68,6 +72,7 @@ type CinemaSnapshot = {
   subtitlesFilter: string;
   specFilter: string;
   curationFilter: string;
+  matchStatusFilter: string;
   letter: string;
   sort: string;
   page: number;
@@ -139,9 +144,16 @@ export function CinemaView({
   const [curationFilter, setCurationFilter] = useState(
     () => initial?.curationFilter ?? 'all',
   );
+  const [matchStatusFilter, setMatchStatusFilter] = useState(
+    () => initial?.matchStatusFilter ?? 'all',
+  );
   const [letter, setLetter] = useState(() => initial?.letter ?? '');
   const [sort, setSort] = useState(() => initial?.sort ?? 'title:asc');
   const [page, setPage] = useState(() => initial?.page ?? 1);
+  const [metaStatus, setMetaStatus] = useState<MetadataStatusResponse | null>(
+    null,
+  );
+  const [metaRefreshTick, setMetaRefreshTick] = useState(0);
 
   const grid = useGridPagination('cinema', {
     initialPageSize: initial?.pageSize,
@@ -180,11 +192,13 @@ export function CinemaView({
     subtitlesFilter,
     specFilter,
     curationFilter,
+    matchStatusFilter,
     letter,
     sort,
     page,
     grid.pageSize,
     scanRevision,
+    metaRefreshTick,
   ]);
   const [loading, setLoading] = useState(
     () => !(initial && initial.querySig === querySig),
@@ -203,6 +217,7 @@ export function CinemaView({
     subtitlesFilter,
     specFilter,
     curationFilter,
+    matchStatusFilter,
     letter,
     sort,
   ]);
@@ -260,6 +275,8 @@ export function CinemaView({
         subtitles: subtitlesFilter !== 'all' ? subtitlesFilter : undefined,
         hdr,
         playable,
+        matchStatus:
+          matchStatusFilter !== 'all' ? matchStatusFilter : undefined,
         letter: letter || undefined,
         liked: curationFilter === 'liked' ? true : undefined,
         marked: curationFilter === 'marked' ? true : undefined,
@@ -298,6 +315,7 @@ export function CinemaView({
           subtitlesFilter,
           specFilter,
           curationFilter,
+          matchStatusFilter,
           letter,
           sort,
           page,
@@ -333,6 +351,7 @@ export function CinemaView({
     subtitlesFilter,
     specFilter,
     curationFilter,
+    matchStatusFilter,
     letter,
     sort,
     page,
@@ -340,10 +359,60 @@ export function CinemaView({
     grid.pageSize,
     querySig,
     scanRevision,
+    metaRefreshTick,
     pageCache,
     curationController,
     onError,
   ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    let wasRunning = false;
+    const poll = () => {
+      void client
+        .metadataStatus(seriesId)
+        .then((res) => {
+          if (cancelled) return;
+          setMetaStatus(res);
+          if (res.job.running) {
+            wasRunning = true;
+            timer = window.setTimeout(poll, 2200);
+          } else if (wasRunning) {
+            wasRunning = false;
+            setMetaRefreshTick((t) => t + 1);
+          }
+        })
+        .catch(() => {});
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [client, seriesId, scanRevision]);
+
+  const startEnrich = async () => {
+    try {
+      await client.startMetadataScrape({ seriesId, mode: 'missing' });
+      const next = await client.metadataStatus(seriesId);
+      setMetaStatus(next);
+      if (!next.job.running) setMetaRefreshTick((t) => t + 1);
+    } catch (err) {
+      onError(err);
+    }
+  };
+
+  const stopEnrich = async () => {
+    try {
+      await client.stopMetadataScrape();
+      const next = await client.metadataStatus(seriesId);
+      setMetaStatus(next);
+      setMetaRefreshTick((t) => t + 1);
+    } catch (err) {
+      onError(err);
+    }
+  };
 
   const resolutionOptions = useMemo(
     () => buildResolutionOptions(facets),
@@ -354,6 +423,10 @@ export function CinemaView({
     [facets],
   );
   const kindOptions = useMemo(() => buildKindOptions(facets), [facets]);
+  const matchStatusOptions = useMemo(
+    () => buildMatchStatusOptions(facets),
+    [facets],
+  );
   const groupOptions = useMemo(
     () =>
       Object.entries(facets?.groups || {})
@@ -381,6 +454,7 @@ export function CinemaView({
     subtitlesFilter !== 'all' ||
     specFilter !== 'all' ||
     curationFilter !== 'all' ||
+    matchStatusFilter !== 'all' ||
     !!letter;
 
   const clearAll = () => {
@@ -394,6 +468,7 @@ export function CinemaView({
     setSubtitlesFilter('all');
     setSpecFilter('all');
     setCurationFilter('all');
+    setMatchStatusFilter('all');
     setLetter('');
   };
 
@@ -467,14 +542,41 @@ export function CinemaView({
         backLabel={backLabel}
         actions={
           active ? (
-            <CurationActions
-              kind="series"
-              id={active.id}
-              title={active.name}
-              liked={active.liked}
-              marked={active.marked}
-              variant="outline"
-            />
+            <div className="cinema-header-actions">
+              {metaStatus?.job.running ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  icon={<Square size={12} strokeWidth={2} aria-hidden="true" />}
+                  onClick={() => void stopEnrich()}
+                >
+                  Enriching {metaStatus.job.processed}/{metaStatus.job.total}
+                </Button>
+              ) : metaStatus?.configured &&
+                (metaStatus.summary.pending > 0 ||
+                  metaStatus.summary.needsReview > 0) ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  icon={
+                    <Sparkles size={14} strokeWidth={1.6} aria-hidden="true" />
+                  }
+                  onClick={() => void startEnrich()}
+                >
+                  Enrich ({metaStatus.summary.pending})
+                </Button>
+              ) : null}
+              <CurationActions
+                kind="series"
+                id={active.id}
+                title={active.name}
+                liked={active.liked}
+                marked={active.marked}
+                variant="outline"
+              />
+            </div>
           ) : null
         }
         filters={
@@ -621,6 +723,14 @@ export function CinemaView({
                   { value: 'liked', label: 'Liked only' },
                   { value: 'marked', label: 'Marked only' },
                 ]}
+              />
+
+              <Choice
+                label="Filter metadata status"
+                className="filter-select"
+                value={matchStatusFilter}
+                change={setMatchStatusFilter}
+                options={matchStatusOptions}
               />
 
               <SortControl

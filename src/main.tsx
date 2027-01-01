@@ -1625,6 +1625,7 @@ function App() {
                   />
                 ) : route.page === 'settings' ? (
                   <SettingsView
+                    client={client}
                     settings={settings}
                     data={archiveData}
                     scanning={scanning}

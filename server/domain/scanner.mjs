@@ -2263,11 +2263,11 @@ export async function scan({
           source_dir = excluded.source_dir,
           rel_dir = excluded.rel_dir,
           raw_name = excluded.raw_name,
-          title = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.title ELSE excluded.title END,
-          original_title = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.original_title ELSE excluded.original_title END,
-          initial_letter = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.initial_letter ELSE excluded.initial_letter END,
-          sort_key = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.sort_key ELSE excluded.sort_key END,
-          year = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.year ELSE excluded.year END,
+          title = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.title ELSE excluded.title END,
+          original_title = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.original_title ELSE excluded.original_title END,
+          initial_letter = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.initial_letter ELSE excluded.initial_letter END,
+          sort_key = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.sort_key ELSE excluded.sort_key END,
+          year = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.year ELSE excluded.year END,
           resolution = excluded.resolution,
           hdr_tag = excluded.hdr_tag,
           primary_container = excluded.primary_container,
@@ -2283,13 +2283,13 @@ export async function scan({
           item_count = excluded.item_count,
           size_bytes = excluded.size_bytes,
           latest_mtime_ms = excluded.latest_mtime_ms,
-          overview = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.overview ELSE excluded.overview END,
-          rating = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.rating ELSE excluded.rating END,
-          genres_json = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.genres_json ELSE excluded.genres_json END,
-          collection_name = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.collection_name ELSE excluded.collection_name END,
-          tmdb_id = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.tmdb_id ELSE COALESCE(excluded.tmdb_id, media_titles.tmdb_id) END,
-          imdb_id = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.imdb_id ELSE COALESCE(excluded.imdb_id, media_titles.imdb_id) END,
-          metadata_source = CASE WHEN media_titles.metadata_locked = 1 THEN media_titles.metadata_source ELSE excluded.metadata_source END,
+          overview = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.overview ELSE excluded.overview END,
+          rating = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.rating ELSE excluded.rating END,
+          genres_json = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.genres_json ELSE excluded.genres_json END,
+          collection_name = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.collection_name ELSE excluded.collection_name END,
+          tmdb_id = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.tmdb_id ELSE COALESCE(excluded.tmdb_id, media_titles.tmdb_id) END,
+          imdb_id = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.imdb_id ELSE COALESCE(excluded.imdb_id, media_titles.imdb_id) END,
+          metadata_source = CASE WHEN media_titles.metadata_locked = 1 OR media_titles.metadata_source = 'tmdb' THEN media_titles.metadata_source ELSE excluded.metadata_source END,
           present = 1,
           updated_at = excluded.updated_at
       `);
@@ -2667,14 +2667,28 @@ export async function scan({
               if (!seenSubs.has(row.id)) delSub.run(row.id);
             }
 
+            const seenLocalArt = new Set();
             for (const art of t.artworks) {
+              const artId = artworkIdFor('title', t.id, art.role, 'local');
+              seenLocalArt.add(artId);
               upsertArtwork.run(
-                artworkIdFor('title', t.id, art.role, 'local'),
+                artId,
                 t.id,
                 art.role,
                 art.relPath,
                 art.mtimeMs,
               );
+            }
+            for (const row of repo.db
+              .prepare(
+                "SELECT id FROM media_artworks WHERE entity_type = 'title' AND entity_id = ? AND source = 'local'",
+              )
+              .all(t.id)) {
+              if (!seenLocalArt.has(row.id)) {
+                repo.db
+                  .prepare('DELETE FROM media_artworks WHERE id = ?')
+                  .run(row.id);
+              }
             }
           }
           repo.bumpSeriesScanGen(adapter.id);

@@ -139,25 +139,40 @@ export function extractTechTags(raw) {
 }
 
 const TECH_CUTOFF_RE =
-  /(?:^|[\s._\-([【])(?:2160p|1440p|1080p|1080i|720p|576p|480p|4k|2k|uhd|muhd|bluray|blu-ray|bdrip|remux|web-?dl|webrip|hr-?hdtv|hdtv|dvdrip|hdrip|x264|x265|h\.?264|h\.?265|hevc|avc|av1|10bit|hdr10\+?|hdr|dovi|dv|dolby[\s._-]?vision|aac|ac3|e-?ac-?3|dts|truehd|atmos|flac|60fps|120fps|complete|extended|unrated|remastered|french|german|japanese|korean|multi|dual|双语字幕|中英双字|中文字幕|内封简英双字|内封简繁|国粤双语|国语|粤语|未删减版?|导演剪辑版|蓝光|原盘|高码|人人影视|全\d+集)(?:$|[\s._\-)\]】])/iu;
+  /(?:(?:^|[\s._\-([【])(?:2160p|1440p|1080p|1080i|720p|576p|480p|4k|2k|uhd|muhd|bluray|blu-ray|bdrip|remux|web-?dl|webrip|hr-?hdtv|hdtv(?:rip)?|dvdrip|hdrip|x264|x265|h\.?264|h\.?265|hevc|avc|av1|10bit|hdr10\+?|hdr|dovi|dv|dolby[\s._-]?vision|aac|ac3|e-?ac-?3|dts|truehd|atmos|flac|60fps|120fps|complete|extended|unrated|remastered|limited|rerip|proper|repack|internal|imax|french|german|japanese|korean|chinese|multi|dual|国语|粤语|未删减版?|导演剪辑版|蓝光|原盘|高码|全?\d+集)(?:$|[\s._\-)\]】])|(?:人人影视|双语字幕|特效中英双字|中英双字|中文字幕|内封简英双字|内封简繁|国粤双语|国粤音轨|国语中字|可切音频))/iu;
 
-const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/u;
+const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/u;
 const LATIN_WORD_RE = /[A-Za-z]/;
 
-function cleanFragment(value) {
-  let out = String(value || '')
-    .replace(/^[《「『]+|[》」』]+$/gu, '')
+function stripBracketNoise(value) {
+  let out = String(value || '');
+  // Strip bracketed blocks containing tech/subtitle/release tokens.
+  out = out
     .replace(
-      /\[[^\]]*(?:720p|1080p|2160p|4k|hdr|双字|字幕|蓝光|国语|粤语)[^\]]*\]/giu,
+      /\[[^\]]*(?:720p|1080p|2160p|4k|hdr|hevc|10bit|60fps|aac|chs|cht|jpn|bluray|hdtv|rmvb|双字|字幕|蓝光|国语|粤语|掌上设备)[^\]]*\]/giu,
       ' ',
     )
     .replace(
-      /【[^】]*(?:720p|1080p|2160p|4k|hdr|双字|字幕|蓝光|国语|粤语)[^】]*】/giu,
+      /【[^】]*(?:720p|1080p|2160p|4k|hdr|hevc|10bit|60fps|aac|chs|cht|jpn|bluray|hdtv|rmvb|双字|字幕|蓝光|国语|粤语|掌上设备)[^】]*】/giu,
       ' ',
     );
+  // Strip leading fansub/release group brackets like "[Sakurato] " when followed by another title.
+  out = out.replace(/^\[([A-Za-z0-9._&-]{2,24})\]\s+(?=\S)/u, '');
+  // Unwrap bracketed CJK title like "[血色黑金].There.Will.Be.Blood" -> "血色黑金 There.Will.Be.Blood".
+  out = out.replace(/^\[([^\]]*[\u3400-\u9fff][^\]]*)\]/u, '$1 ');
+  // Strip stray unmatched opening brackets left before CJK title like "[霸王别姬".
+  out = out.replace(/\[(?=[^\]]*$)/g, ' ');
+  return out;
+}
+
+function cleanFragment(value) {
+  let out = stripBracketNoise(value)
+    .replace(/[《「『]+([^》」』]+)[》」』]+/gu, ' $1 ')
+    .replace(/[《》「」『』]/gu, ' ');
 
   const cutoff = TECH_CUTOFF_RE.exec(out);
-  if (cutoff && cutoff.index > 0) {
+  if (cutoff) {
+    if (cutoff.index === 0) return '';
     out = out.slice(0, cutoff.index);
   }
 
@@ -170,6 +185,7 @@ function cleanFragment(value) {
 
   return out
     .replace(/\(\s*\)|\[\s*\]|（\s*）/g, ' ')
+    .replace(/[(（]([^()（）]*)[)）]/g, ' $1 ')
     .replace(/^[\s\-–—·,:;]+|[\s\-–—·,:;]+$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
@@ -249,19 +265,40 @@ function extractYear(raw) {
     found = { year: y, index: digitStart, length: 4 };
     break;
   }
-  return found;
+  if (found) return found;
+
+  // Priority 3: Leading year followed by bracketed/CJK/title separator like "1993 [霸王别姬..."
+  const leadRe = /^(19\d{2}|20\d{2})(?:[\s._-]+\[|[\s._-]+[\u3400-\u9fff])/u;
+  const leadHit = leadRe.exec(raw);
+  if (leadHit) {
+    const y = Number(leadHit[1]);
+    const rest = raw.slice(4).trim();
+    if (
+      isValidYear(y) &&
+      rest.length >= 2 &&
+      !/^(?:太空漫游|2001|4k|2160p|1080p)/iu.test(rest)
+    ) {
+      return { year: y, index: 0, length: 4 };
+    }
+  }
+  return null;
 }
 
 export function parseCinemaName(rawName) {
   const raw = String(rawName || '').trim();
   const tech = extractTechTags(raw);
 
-  // Strip leading copy prefix ("副本.") and ranking number ("004 "), protecting "007".
+  // Strip leading copy prefix ("副本.") and ranking/list prefixes ("004 ", "01、", "14."), protecting "007".
   let working = raw.replace(/^副本[.\s_-]+/u, '');
   const rankMatch = /^(0\d{2}|[12]\d{2})([\s._-]+)(.+)$/u.exec(working);
   if (rankMatch && rankMatch[1] !== '007') {
     const num = Number(rankMatch[1]);
     if (num < 1900) working = rankMatch[3];
+  } else {
+    const listMatch = /^(\d{1,2})(?:[、.]\s*)(.+)$/u.exec(working);
+    if (listMatch && CJK_RE.test(listMatch[2])) {
+      working = listMatch[2];
+    }
   }
 
   // Handle quoted Chinese + parenthesized English pattern: "《127小时》(127 Hours)..."

@@ -18,7 +18,7 @@ const mediaRoot = path.join(fixtureRoot, 'media');
 const moviesRoot = path.join(fixtureRoot, 'movies');
 const timelineRoot = path.join(fixtureRoot, 'timeline');
 const dataDir = path.join(fixtureRoot, 'data');
-const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v9');
+const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v10');
 const port = Number(process.env.PORT || 7074);
 const host = process.env.HOST || '127.0.0.1';
 const shouldReset = process.argv.includes('--reset');
@@ -1230,6 +1230,221 @@ if (
   server.folio.repo.listTimelineEvents().total === 0
 ) {
   await server.folio.refresh();
+}
+
+// Seed synthetic cached Cinema posters, backdrops & rich metadata for local preview
+{
+  const repo = server.folio.repo;
+  const metaSummary = repo.getMetadataSummary();
+  if (metaSummary.total > 0 && metaSummary.matched === 0) {
+    const cacheRoot = path.join(dataDir, 'cache', 'artwork');
+    const cachedPhotos = [];
+    for (const [id] of PHOTO_SPECS) {
+      const p = path.join(photoCacheDir, `${id}.jpg`);
+      try {
+        const buf = await fs.readFile(p);
+        if (buf.length > 1000) cachedPhotos.push(buf);
+      } catch {
+        // Skip uncached photo.
+      }
+    }
+    const writeCachedArt = async (size, key, buf) => {
+      const rel = `${size}/${key.slice(0, 2)}/${key}.jpg`;
+      const full = path.join(cacheRoot, rel);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, buf);
+      return rel;
+    };
+    if (cachedPhotos.length >= 6) {
+      const allMovies = repo.listCinemaTitles({
+        seriesId: 'movies',
+        page: 1,
+        pageSize: 30,
+      }).items;
+      const sampleMeta = [
+        {
+          match: '黑暗骑士',
+          tmdbId: 155,
+          imdbId: 'tt0468569',
+          rating: 8.5,
+          voteCount: 32400,
+          runtimeMin: 152,
+          releaseDate: '2008-07-16',
+          tagline: 'Why so serious?',
+          overview:
+            '高谭市迎来最危险的犯罪天才“小丑”，蝙蝠侠与戈登局长、检察官哈维·丹特必须在秩序与混乱之间做出残酷抉择。',
+          genres: ['剧情', '动作', '犯罪'],
+          directors: ['Christopher Nolan'],
+          cast: [
+            { id: 1, name: 'Christian Bale', character: 'Bruce Wayne' },
+            { id: 2, name: 'Heath Ledger', character: 'Joker' },
+            { id: 3, name: 'Aaron Eckhart', character: 'Harvey Dent' },
+          ],
+          collectionName: '黑暗骑士三部曲',
+        },
+        {
+          match: '星际穿越',
+          tmdbId: 157336,
+          imdbId: 'tt0816692',
+          rating: 8.7,
+          voteCount: 35600,
+          runtimeMin: 169,
+          releaseDate: '2014-11-05',
+          tagline: 'Mankind was born on Earth. It was never meant to die here.',
+          overview:
+            '近未来地球生态濒临崩溃，前宇航员库珀穿越虫洞跨越星系，为人类寻找新的宜居家园。',
+          genres: ['科幻', '冒险', '剧情'],
+          directors: ['Christopher Nolan'],
+          cast: [
+            { id: 4, name: 'Matthew McConaughey', character: 'Cooper' },
+            { id: 5, name: 'Anne Hathaway', character: 'Brand' },
+          ],
+          collectionName: null,
+        },
+      ];
+      let idx = 0;
+      for (const t of allMovies.slice(0, 12)) {
+        const preset = sampleMeta.find(
+          (m) => t.title.includes(m.match) || t.rawName.includes(m.match),
+        );
+        if (idx === 4 && !preset) {
+          // Leave one realistic needs_review conflict example for Fix Match preview
+          repo.recordTitleMatchAttempt(t.id, {
+            matchStatus: 'needs_review',
+            matchScore: 0.72,
+            matchReason: {
+              code: 'year_conflict',
+              conflictNote: `Year mismatch: folder ${t.year || 2001} vs TMDB 2018`,
+            },
+            candidates: [
+              {
+                tmdbId: 1995,
+                mediaType: 'movie',
+                title: t.title,
+                originalTitle: t.originalTitle || t.title,
+                year: t.year || 2001,
+                overview: 'Original theatrical release matching folder year.',
+                voteAverage: 7.4,
+                voteCount: 4100,
+                score: 0.74,
+              },
+              {
+                tmdbId: 338970,
+                mediaType: 'movie',
+                title: `${t.title} (Reboot)`,
+                originalTitle: `${t.originalTitle || t.title} Reboot`,
+                year: 2018,
+                overview: 'Modern reboot with conflicting release year.',
+                voteAverage: 6.4,
+                voteCount: 7800,
+                score: 0.71,
+                yearConflict: true,
+                conflictNote: `Year mismatch: folder ${t.year || 2001} vs TMDB 2018`,
+              },
+            ],
+          });
+          idx++;
+          continue;
+        }
+        const pKey = await writeCachedArt(
+          'w500',
+          `dev-p-${t.id}`,
+          cachedPhotos[idx % cachedPhotos.length],
+        );
+        const bKey = await writeCachedArt(
+          'w1280',
+          `dev-b-${t.id}`,
+          cachedPhotos[(idx + 1) % cachedPhotos.length],
+        );
+        repo.applyTitleMetadata(t.id, {
+          title: t.title,
+          originalTitle: t.originalTitle,
+          year: t.year,
+          overview:
+            preset?.overview ||
+            `Locally cached preview synopsis for ${t.title}.`,
+          tagline: preset?.tagline || '',
+          rating: preset?.rating ?? Number((7.2 + (idx % 16) * 0.1).toFixed(1)),
+          voteCount: preset?.voteCount ?? 1200 + idx * 350,
+          runtimeMin: preset?.runtimeMin ?? 118 + (idx % 40),
+          releaseDate:
+            preset?.releaseDate || (t.year ? `${t.year}-05-15` : null),
+          originalLang: 'en',
+          genres: preset?.genres || ['剧情', '冒险'],
+          directors: preset?.directors || ['Studio Director'],
+          cast: preset?.cast || [],
+          collectionName: preset?.collectionName ?? null,
+          tmdbId: preset?.tmdbId ?? 90000 + idx,
+          tmdbMediaType: 'movie',
+          imdbId: preset?.imdbId || null,
+          posterPath: `/dev-p-${t.id}.jpg`,
+          posterCacheKey: pKey,
+          backdropPath: `/dev-b-${t.id}.jpg`,
+          backdropCacheKey: bKey,
+          matchStatus: 'matched',
+          matchScore: 0.96,
+          metadataSource: 'tmdb',
+          expiresAt: Date.now() + 90 * 24 * 60 * 60 * 1000,
+        });
+        idx++;
+      }
+
+      // Enrich TV shows + cached episode stills
+      const allTv = repo.listCinemaTitles({
+        seriesId: 'tv',
+        page: 1,
+        pageSize: 10,
+      }).items;
+      for (const show of allTv.slice(0, 4)) {
+        const pKey = await writeCachedArt(
+          'w500',
+          `dev-tv-p-${show.id}`,
+          cachedPhotos[idx % cachedPhotos.length],
+        );
+        const bKey = await writeCachedArt(
+          'w1280',
+          `dev-tv-b-${show.id}`,
+          cachedPhotos[(idx + 2) % cachedPhotos.length],
+        );
+        repo.applyTitleMetadata(show.id, {
+          title: show.title,
+          originalTitle: show.originalTitle,
+          year: show.year || 2019,
+          overview: `高分剧集《${show.title}》本地缓存简介与海报预览。`,
+          rating: Number((8.2 + (idx % 9) * 0.1).toFixed(1)),
+          voteCount: 6400 + idx * 400,
+          runtimeMin: 45,
+          genres: ['剧情', '悬疑'],
+          directors: ['Series Creator'],
+          tmdbId: 80000 + idx,
+          tmdbMediaType: 'tv',
+          posterPath: `/dev-tv-p-${show.id}.jpg`,
+          posterCacheKey: pKey,
+          backdropPath: `/dev-tv-b-${show.id}.jpg`,
+          backdropCacheKey: bKey,
+          matchStatus: 'matched',
+          matchScore: 0.95,
+          metadataSource: 'tmdb',
+          expiresAt: Date.now() + 90 * 24 * 60 * 60 * 1000,
+        });
+        const stillKey = await writeCachedArt(
+          'w300',
+          `dev-tv-ep-${show.id}-1`,
+          cachedPhotos[(idx + 3) % cachedPhotos.length],
+        );
+        repo.applyEpisodeMetadata(show.id, 1, 1, {
+          name: '序幕：风起之时',
+          overview: '第一季开篇剧集，本地缓存剧照与中文简介预览。',
+          airDate: `${show.year || 2019}-09-22`,
+          runtimeMin: 46,
+          voteAverage: 8.6,
+          stillPath: `/dev-tv-ep-${show.id}-1.jpg`,
+          stillCacheKey: stillKey,
+        });
+        idx++;
+      }
+    }
+  }
 }
 await new Promise((resolve) => server.listen(port, host, resolve));
 console.log(

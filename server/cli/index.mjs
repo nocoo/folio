@@ -4,6 +4,8 @@ import { ENTITY_TYPES } from '../domain/schema.mjs';
 import { safePath, scan, verifyArchiveRoot } from '../domain/scanner.mjs';
 import { readImageDimensions } from '../http/dimensions.mjs';
 import { readExifMetaSync } from '../http/exif.mjs';
+import { MetadataService } from '../http/metadata.mjs';
+import { maskSecretToken } from '../domain/metadata.mjs';
 
 const BOOL_FLAGS = new Set([
   'json',
@@ -62,6 +64,9 @@ const VALUE_FLAGS = new Set([
   'model',
   'album',
   'note',
+  'tmdb',
+  'mode',
+  'match-status',
 ]);
 
 const GLOBAL_FLAGS = new Set(['data-dir', 'media-root', 'json', 'help']);
@@ -89,6 +94,14 @@ const COMMAND_ARITY = {
   'root:rm': [3, 3],
   'titles:list': [2, 2],
   'titles:show': [3, 3],
+  'metadata:status': [2, 2],
+  'metadata:test': [2, 2],
+  'metadata:scrape': [2, 2],
+  'metadata:review': [2, 2],
+  'metadata:match': [3, 3],
+  'metadata:unmatch': [3, 3],
+  'metadata:unlock': [3, 3],
+  'metadata:clear-cache': [2, 2],
   'timeline:years': [2, 2],
   'timeline:events': [2, 2],
   'timeline:event': [3, 3],
@@ -146,6 +159,7 @@ const COMMAND_FLAGS = {
     'hdr',
     'subtitles',
     'playable',
+    'match-status',
     'min-year',
     'max-year',
     'min-items',
@@ -159,6 +173,14 @@ const COMMAND_FLAGS = {
     'limit',
   ],
   'titles:show': [],
+  'metadata:status': ['series'],
+  'metadata:test': [],
+  'metadata:scrape': ['series', 'mode', 'limit'],
+  'metadata:review': ['series', 'limit'],
+  'metadata:match': ['tmdb', 'type'],
+  'metadata:unmatch': [],
+  'metadata:unlock': [],
+  'metadata:clear-cache': [],
   'timeline:years': ['series'],
   'timeline:events': [
     'series',
@@ -419,6 +441,7 @@ Commands:
   series ...             list | show | add | enable | disable | rm | source add|rm
   root ...               list | add | rm
   titles ...             list | show
+  metadata ...           status | test | scrape | review | match | unmatch | unlock | clear-cache
   timeline ...           years | events | event | assets
   models ...             list | show | rename | merge | alias list|add|rm
   albums ...             list | show
@@ -439,14 +462,12 @@ function formatHuman(data) {
   return JSON.stringify(data, null, 2);
 }
 
-export async function runCli(
-  argv,
-  {
+export async function runCli(argv, options = {}) {
+  const {
     env = process.env,
     stdout = (s) => process.stdout.write(`${s}\n`),
     stderr = (s) => process.stderr.write(`${s}\n`),
-  } = {},
-) {
+  } = options;
   let parsed;
   try {
     parsed = parseArgv(argv);
@@ -611,6 +632,9 @@ export async function runCli(
             hdr: flags.hdr ? String(flags.hdr) : null,
             subtitles: flags.subtitles ? String(flags.subtitles) : null,
             playable: flags.playable ? String(flags.playable) : null,
+            matchStatus: flags['match-status']
+              ? String(flags['match-status'])
+              : null,
             minYear: optInt(flags['min-year']),
             maxYear: optInt(flags['max-year']),
             minItems: optInt(flags['min-items']),
@@ -1008,11 +1032,121 @@ export async function runCli(
       throw usageError(`Usage: folio ${action} <list|add|rm> ...`);
     }
 
+    if (cmd === 'metadata') {
+      const metadata = new MetadataService({
+        repo,
+        dataDir,
+        ...(options.metadataFetch ? { fetchImpl: options.metadataFetch } : {}),
+        ...(options.metadataRatePerSec
+          ? { ratePerSec: options.metadataRatePerSec }
+          : {}),
+        ...(options.metadataRetryBaseMs
+          ? { retryBaseMs: options.metadataRetryBaseMs }
+          : {}),
+        ...(options.bangumiEnabled !== undefined
+          ? { bangumiEnabled: options.bangumiEnabled }
+          : {}),
+      });
+      if (sub === 'status') {
+        emit(
+          await metadata.getStatus(flags.series ? String(flags.series) : null),
+        );
+        return 0;
+      }
+      if (sub === 'test') {
+        const res = await metadata.testConnection();
+        emit(res);
+        return res.ok ? 0 : 1;
+      }
+      if (sub === 'scrape') {
+        const mode = flags.mode ? String(flags.mode) : 'missing';
+        if (!['missing', 'review', 'stale', 'all'].includes(mode)) {
+          throw usageError('--mode must be missing, review, stale, or all');
+        }
+        const limit = flags.limit ? parsePositiveInt('limit', flags.limit) : 0;
+        const started = metadata.startBatch({
+          seriesId: flags.series ? String(flags.series) : null,
+          mode,
+          limit,
+        });
+        const job = started.promise
+          ? await metadata.waitForBatch()
+          : started.job;
+        emit({
+          ...job,
+          summary: repo.getMetadataSummary(
+            flags.series ? String(flags.series) : null,
+          ),
+          cache: await metadata.artworkCache.stats(),
+        });
+        return job.lastError && job.matched === 0 && job.processed === 0
+          ? 1
+          : 0;
+      }
+      if (sub === 'review') {
+        const limit = flags.limit ? parsePositiveInt('limit', flags.limit) : 50;
+        const page = repo.listCinemaTitles({
+          seriesId: flags.series ? String(flags.series) : null,
+          matchStatus: 'needs_review',
+          page: 1,
+          pageSize: limit,
+        });
+        emit({
+          total: page.total,
+          items: page.items.map((t) => {
+            const detail = repo.getCinemaTitle(t.id);
+            return {
+              id: t.id,
+              series: t.series,
+              rawName: t.rawName,
+              title: t.title,
+              year: t.year,
+              matchScore: t.matchScore,
+              matchReason: t.matchReason,
+              candidates: detail?.title.candidates || [],
+            };
+          }),
+        });
+        return 0;
+      }
+      if (sub === 'match') {
+        const titleId = requireArg(positionals[2], '<titleId>');
+        const tmdbId = requireArg(flags.tmdb, '--tmdb <id>');
+        const mediaType = flags.type ? String(flags.type) : 'movie';
+        if (mediaType !== 'movie' && mediaType !== 'tv') {
+          throw usageError('--type must be movie or tv');
+        }
+        emit(await metadata.applyManualMatch(titleId, { tmdbId, mediaType }));
+        return 0;
+      }
+      if (sub === 'unmatch') {
+        const titleId = requireArg(positionals[2], '<titleId>');
+        emit(metadata.markUnmatched(titleId));
+        return 0;
+      }
+      if (sub === 'unlock') {
+        const titleId = requireArg(positionals[2], '<titleId>');
+        emit(metadata.unlockTitle(titleId));
+        return 0;
+      }
+      if (sub === 'clear-cache') {
+        emit(await metadata.clearArtworkCache());
+        return 0;
+      }
+      throw usageError(
+        'Usage: folio metadata <status|test|scrape|review|match|unmatch|unlock|clear-cache>',
+      );
+    }
+
     if (cmd === 'config') {
       if (sub === 'get') {
         const key = positionals[2];
         const settings = repo.getSettings();
-        emit(key ? { [key]: settings[key] } : settings);
+        const safeSettings = {
+          ...settings,
+          tmdbToken: maskSecretToken(settings.tmdbToken),
+        };
+        emit(key ? { [key]: safeSettings[key] } : safeSettings);
         return 0;
       }
       if (sub === 'set') {
@@ -1024,23 +1158,33 @@ export async function runCli(
           'mediaRoot',
           'slideInterval',
           'gridColumns',
+          'tmdbToken',
+          'tmdbProxyUrl',
+          'tmdbApiBase',
+          'tmdbImageBase',
+          'tmdbAutoScrape',
         ]);
         if (!allowed.has(key)) {
           throw usageError(`Unknown config key: ${key}`);
         }
         let value = raw;
-        if (key === 'pinEnabled') {
+        if (key === 'pinEnabled' || key === 'tmdbAutoScrape') {
           if (raw !== 'true' && raw !== 'false')
-            throw usageError('pinEnabled must be true or false');
+            throw usageError(`${key} must be true or false`);
           value = raw === 'true';
         } else if (key === 'slideInterval' || key === 'gridColumns') {
           value = Number(raw);
+        } else if (raw === '""' || raw === "''") {
+          value = '';
         }
         const { settings } = repo.applySettingsPatch(
           { [key]: value },
           { keepTokens: [] },
         );
-        emit(settings);
+        emit({
+          ...settings,
+          tmdbToken: maskSecretToken(settings.tmdbToken),
+        });
         return 0;
       }
       throw usageError('Usage: folio config <get|set>');

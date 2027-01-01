@@ -11,6 +11,10 @@ import type {
   CurationSummary,
   EntityType,
   MediaRoot,
+  MetadataScrapeResponse,
+  MetadataSearchResponse,
+  MetadataStatusResponse,
+  MetadataTestResponse,
   Model,
   ModelDetailResponse,
   PageResult,
@@ -178,6 +182,57 @@ export function createClient(
     title: (id: string) =>
       request<CinemaTitleDetailResponse>(
         `/api/titles/${encodeURIComponent(id)}`,
+      ),
+    metadataStatus: (seriesId?: string) =>
+      request<MetadataStatusResponse>(
+        `/api/cinema/metadata/status${buildQuery({ series: seriesId })}`,
+      ),
+    testMetadataConnection: (input?: {
+      tmdbToken?: string;
+      tmdbProxyUrl?: string;
+      tmdbApiBase?: string;
+      tmdbImageBase?: string;
+    }) =>
+      send<MetadataTestResponse>(
+        'POST',
+        '/api/cinema/metadata/test',
+        input ?? {},
+      ),
+    startMetadataScrape: (input?: {
+      seriesId?: string;
+      mode?: 'missing' | 'review' | 'stale' | 'all';
+      limit?: number;
+    }) =>
+      send<MetadataScrapeResponse>(
+        'POST',
+        '/api/cinema/metadata/scrape',
+        input ?? {},
+      ),
+    stopMetadataScrape: () =>
+      send<{ stopped: boolean }>('POST', '/api/cinema/metadata/stop', {}),
+    clearArtworkCache: () =>
+      send<{ cleared: boolean; cache: { files: number; bytes: number } }>(
+        'POST',
+        '/api/cinema/metadata/clear-cache',
+        {},
+      ),
+    searchMetadata: (
+      q: string,
+      params?: { type?: 'multi' | 'movie' | 'tv'; year?: number },
+    ) =>
+      request<MetadataSearchResponse>(
+        `/api/cinema/metadata/search${buildQuery({ q, ...params })}`,
+      ),
+    matchTitle: (
+      titleId: string,
+      input:
+        | { tmdbId: number; mediaType: 'movie' | 'tv' }
+        | { action: 'auto' | 'unmatch' | 'unlock' },
+    ) =>
+      send<CinemaTitleDetailResponse>(
+        'POST',
+        `/api/cinema/titles/${encodeURIComponent(titleId)}/match`,
+        input,
       ),
     startPlayback: (
       itemId: string,

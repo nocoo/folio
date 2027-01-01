@@ -16,6 +16,13 @@ import {
   normalizeModel,
 } from './series/index.mjs';
 import { initialLetter, pinyinSortKey } from './pinyin.mjs';
+import { parseCinemaName } from './cinema.mjs';
+import {
+  DEFAULT_TMDB_API_BASE,
+  DEFAULT_TMDB_IMAGE_BASE,
+  VALID_MATCH_STATUSES,
+  normalizeBaseUrl,
+} from './metadata.mjs';
 
 export const DEFAULT_PAGE_SIZE = 100;
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -24,6 +31,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   mediaRoot: '/volume1/archive',
   slideInterval: 3,
   gridColumns: 4,
+  tmdbToken: '',
+  tmdbProxyUrl: '',
+  tmdbApiBase: DEFAULT_TMDB_API_BASE,
+  tmdbImageBase: DEFAULT_TMDB_IMAGE_BASE,
+  tmdbAutoScrape: true,
 });
 
 export const hashId = (value) =>
@@ -231,13 +243,31 @@ CREATE TABLE IF NOT EXISTS media_titles (
   size_bytes          INTEGER NOT NULL DEFAULT 0,
   latest_mtime_ms     INTEGER NOT NULL DEFAULT 0,
   overview            TEXT NOT NULL DEFAULT '',
+  tagline             TEXT NOT NULL DEFAULT '',
   rating              REAL,
+  vote_count          INTEGER,
+  runtime_min         INTEGER,
+  release_date        TEXT,
+  original_lang       TEXT,
   genres_json         TEXT NOT NULL DEFAULT '[]',
+  directors_json      TEXT NOT NULL DEFAULT '[]',
+  cast_json           TEXT NOT NULL DEFAULT '[]',
+  collection_id       INTEGER,
   collection_name     TEXT,
   tmdb_id             INTEGER,
+  tmdb_media_type     TEXT,
   imdb_id             TEXT,
+  poster_path         TEXT,
+  backdrop_path       TEXT,
+  match_status        TEXT NOT NULL DEFAULT 'pending',
+  match_score         REAL,
+  match_reason        TEXT,
+  candidates_json     TEXT,
   metadata_source     TEXT NOT NULL DEFAULT 'folder',
   metadata_locked     INTEGER NOT NULL DEFAULT 0,
+  metadata_fetched_at INTEGER,
+  metadata_expires_at INTEGER,
+  metadata_raw_json   TEXT,
   present             INTEGER NOT NULL DEFAULT 1,
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
@@ -250,6 +280,9 @@ CREATE TABLE IF NOT EXISTS media_seasons (
   season_number INTEGER NOT NULL,
   name          TEXT NOT NULL,
   title         TEXT NOT NULL,
+  overview      TEXT NOT NULL DEFAULT '',
+  air_date      TEXT,
+  poster_path   TEXT,
   rel_dir       TEXT NOT NULL,
   item_count    INTEGER NOT NULL DEFAULT 0,
   size_bytes    INTEGER NOT NULL DEFAULT 0,
@@ -260,32 +293,37 @@ CREATE TABLE IF NOT EXISTS media_seasons (
 );
 
 CREATE TABLE IF NOT EXISTS media_items (
-  id             TEXT PRIMARY KEY,
-  series_id      TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
-  title_id       TEXT NOT NULL REFERENCES media_titles(id) ON DELETE CASCADE,
-  season_id      TEXT REFERENCES media_seasons(id) ON DELETE CASCADE,
-  episode_number INTEGER,
-  part_index     INTEGER NOT NULL DEFAULT 0,
-  filename       TEXT NOT NULL,
-  title          TEXT NOT NULL,
-  sort_key       TEXT NOT NULL DEFAULT '',
-  air_date       TEXT,
-  rel_path       TEXT NOT NULL,
-  container      TEXT NOT NULL DEFAULT '',
-  resolution     TEXT,
-  hdr_tag        TEXT,
-  video_codec    TEXT,
-  audio_codec    TEXT,
-  width          INTEGER,
-  height         INTEGER,
-  duration_sec   INTEGER,
-  web_playable   INTEGER NOT NULL DEFAULT 0,
-  subtitle_count INTEGER NOT NULL DEFAULT 0,
-  size_bytes     INTEGER NOT NULL DEFAULT 0,
-  mtime_ms       INTEGER NOT NULL DEFAULT 0,
-  present        INTEGER NOT NULL DEFAULT 1,
-  created_at     INTEGER NOT NULL,
-  updated_at     INTEGER NOT NULL,
+  id               TEXT PRIMARY KEY,
+  series_id        TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  title_id         TEXT NOT NULL REFERENCES media_titles(id) ON DELETE CASCADE,
+  season_id        TEXT REFERENCES media_seasons(id) ON DELETE CASCADE,
+  episode_number   INTEGER,
+  part_index       INTEGER NOT NULL DEFAULT 0,
+  filename         TEXT NOT NULL,
+  title            TEXT NOT NULL,
+  episode_name     TEXT NOT NULL DEFAULT '',
+  episode_overview TEXT NOT NULL DEFAULT '',
+  still_path       TEXT,
+  vote_average     REAL,
+  runtime_min      INTEGER,
+  sort_key         TEXT NOT NULL DEFAULT '',
+  air_date         TEXT,
+  rel_path         TEXT NOT NULL,
+  container        TEXT NOT NULL DEFAULT '',
+  resolution       TEXT,
+  hdr_tag          TEXT,
+  video_codec      TEXT,
+  audio_codec      TEXT,
+  width            INTEGER,
+  height           INTEGER,
+  duration_sec     INTEGER,
+  web_playable     INTEGER NOT NULL DEFAULT 0,
+  subtitle_count   INTEGER NOT NULL DEFAULT 0,
+  size_bytes       INTEGER NOT NULL DEFAULT 0,
+  mtime_ms         INTEGER NOT NULL DEFAULT 0,
+  present          INTEGER NOT NULL DEFAULT 1,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL,
   UNIQUE(series_id, rel_path)
 );
 
@@ -400,6 +438,13 @@ CREATE TABLE IF NOT EXISTS curations (
   PRIMARY KEY (entity_type, entity_id, action)
 );
 
+CREATE TABLE IF NOT EXISTS metadata_query_cache (
+  cache_key     TEXT PRIMARY KEY,
+  response_json TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  expires_at    INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS scan_runs (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   started_at   INTEGER NOT NULL,
@@ -429,6 +474,7 @@ CREATE INDEX IF NOT EXISTS idx_titles_series_mtime ON media_titles(series_id, la
 CREATE INDEX IF NOT EXISTS idx_titles_series_res ON media_titles(series_id, resolution);
 CREATE INDEX IF NOT EXISTS idx_titles_series_container ON media_titles(series_id, primary_container);
 CREATE INDEX IF NOT EXISTS idx_titles_series_initial ON media_titles(series_id, initial_letter);
+CREATE INDEX IF NOT EXISTS idx_artworks_entity ON media_artworks(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_seasons_title ON media_seasons(title_id, season_number);
 CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title_id, season_id, episode_number, part_index);
 CREATE INDEX IF NOT EXISTS idx_media_subtitles_item ON media_subtitles(item_id);
@@ -574,6 +620,11 @@ export function validateSettingsPatch(input) {
     'mediaRoot',
     'slideInterval',
     'gridColumns',
+    'tmdbToken',
+    'tmdbProxyUrl',
+    'tmdbApiBase',
+    'tmdbImageBase',
+    'tmdbAutoScrape',
   ]);
   const patch = {};
   for (const [key, value] of Object.entries(input)) {
@@ -607,6 +658,69 @@ export function validateSettingsPatch(input) {
       if (![2, 3, 4, 5, 6].includes(n))
         throw Object.assign(new Error('Invalid grid columns'), { status: 400 });
       patch.gridColumns = n;
+    } else if (key === 'tmdbToken') {
+      if (typeof value !== 'string')
+        throw Object.assign(new Error('TMDB token must be a string'), {
+          status: 400,
+        });
+      patch.tmdbToken = value.trim();
+    } else if (key === 'tmdbProxyUrl') {
+      if (typeof value !== 'string')
+        throw Object.assign(new Error('Proxy URL must be a string'), {
+          status: 400,
+        });
+      const trimmed = value.trim();
+      if (trimmed) {
+        let parsed;
+        try {
+          parsed = new URL(trimmed);
+        } catch {
+          throw Object.assign(
+            new Error('Proxy URL must be a valid http(s) URL'),
+            { status: 400 },
+          );
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw Object.assign(
+            new Error('Proxy URL must use http:// or https://'),
+            { status: 400 },
+          );
+        }
+      }
+      patch.tmdbProxyUrl = trimmed;
+    } else if (key === 'tmdbApiBase' || key === 'tmdbImageBase') {
+      if (typeof value !== 'string')
+        throw Object.assign(new Error(`Invalid ${key}`), { status: 400 });
+      const trimmed = value.trim();
+      const fallback =
+        key === 'tmdbApiBase' ? DEFAULT_TMDB_API_BASE : DEFAULT_TMDB_IMAGE_BASE;
+      if (trimmed) {
+        let parsed;
+        try {
+          parsed = new URL(trimmed);
+        } catch {
+          throw Object.assign(new Error(`${key} must be a valid http(s) URL`), {
+            status: 400,
+          });
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw Object.assign(
+            new Error(`${key} must use http:// or https://`),
+            {
+              status: 400,
+            },
+          );
+        }
+        patch[key] = normalizeBaseUrl(trimmed, fallback);
+      } else {
+        patch[key] = fallback;
+      }
+    } else if (key === 'tmdbAutoScrape') {
+      if (typeof value !== 'boolean')
+        throw Object.assign(new Error('Invalid tmdbAutoScrape setting'), {
+          status: 400,
+        });
+      patch.tmdbAutoScrape = value;
     }
   }
   return patch;
@@ -783,9 +897,53 @@ export class FolioRepository {
       ['bitrate', 'INTEGER'],
       ['streams_json', 'TEXT'],
       ['probed_at', 'INTEGER'],
+      ['episode_name', "TEXT NOT NULL DEFAULT ''"],
+      ['episode_overview', "TEXT NOT NULL DEFAULT ''"],
+      ['still_path', 'TEXT'],
+      ['vote_average', 'REAL'],
+      ['runtime_min', 'INTEGER'],
     ]) {
       if (!itemCols.some((c) => c.name === col)) {
         this.db.exec(`ALTER TABLE media_items ADD COLUMN ${col} ${def};`);
+      }
+    }
+
+    const titleCols = this.db.prepare('PRAGMA table_info(media_titles)').all();
+    for (const [col, def] of [
+      ['tagline', "TEXT NOT NULL DEFAULT ''"],
+      ['vote_count', 'INTEGER'],
+      ['runtime_min', 'INTEGER'],
+      ['release_date', 'TEXT'],
+      ['original_lang', 'TEXT'],
+      ['directors_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['cast_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['collection_id', 'INTEGER'],
+      ['tmdb_media_type', 'TEXT'],
+      ['poster_path', 'TEXT'],
+      ['backdrop_path', 'TEXT'],
+      ['match_status', "TEXT NOT NULL DEFAULT 'pending'"],
+      ['match_score', 'REAL'],
+      ['match_reason', 'TEXT'],
+      ['candidates_json', 'TEXT'],
+      ['metadata_fetched_at', 'INTEGER'],
+      ['metadata_expires_at', 'INTEGER'],
+      ['metadata_raw_json', 'TEXT'],
+    ]) {
+      if (!titleCols.some((c) => c.name === col)) {
+        this.db.exec(`ALTER TABLE media_titles ADD COLUMN ${col} ${def};`);
+      }
+    }
+
+    const seasonCols = this.db
+      .prepare('PRAGMA table_info(media_seasons)')
+      .all();
+    for (const [col, def] of [
+      ['overview', "TEXT NOT NULL DEFAULT ''"],
+      ['air_date', 'TEXT'],
+      ['poster_path', 'TEXT'],
+    ]) {
+      if (!seasonCols.some((c) => c.name === col)) {
+        this.db.exec(`ALTER TABLE media_seasons ADD COLUMN ${col} ${def};`);
       }
     }
 
@@ -794,6 +952,10 @@ export class FolioRepository {
       CREATE INDEX IF NOT EXISTS idx_models_initial ON models(initial_letter);
       CREATE INDEX IF NOT EXISTS idx_models_sort_key ON models(sort_key);
       CREATE INDEX IF NOT EXISTS idx_albums_series_sort_key ON albums(series_id, sort_key);
+      CREATE INDEX IF NOT EXISTS idx_titles_series_match ON media_titles(series_id, match_status);
+      CREATE INDEX IF NOT EXISTS idx_titles_series_rating ON media_titles(series_id, rating DESC);
+      CREATE INDEX IF NOT EXISTS idx_titles_tmdb ON media_titles(tmdb_id);
+      CREATE INDEX IF NOT EXISTS idx_artworks_entity ON media_artworks(entity_type, entity_id);
     `);
   }
 
@@ -3732,20 +3894,63 @@ export class FolioRepository {
       );
   }
 
-  // ── Cinema Titles, Seasons, Items & Faceted Filters ──────────────────────
+  // ── Cinema Titles, Seasons, Items, Metadata & Artwork ───────────────────
 
-  #formatCinemaTitleRow(row) {
-    const parseArray = (raw) => {
-      try {
-        const v = JSON.parse(raw || '[]');
-        return Array.isArray(v) ? v : [];
-      } catch {
-        return [];
+  #loadArtworkMap(entityType, entityIds) {
+    const map = new Map();
+    if (!entityIds.length) return map;
+    const rows = this.db
+      .prepare(
+        `SELECT id, entity_id, role, source, cache_key, mtime_ms
+         FROM media_artworks
+         WHERE entity_type = ? AND entity_id IN (${sqlPlaceholders(entityIds)})`,
+      )
+      .all(entityType, ...entityIds);
+    const sourceRank = (s) => (s === 'tmdb' ? 0 : s === 'local' ? 1 : 2);
+    for (const r of rows) {
+      let bucket = map.get(r.entity_id);
+      if (!bucket) {
+        bucket = {};
+        map.set(r.entity_id, bucket);
       }
+      const role = r.role === 'landscape' ? 'backdrop' : r.role;
+      const version = r.cache_key
+        ? encodeURIComponent(String(r.cache_key).replace(/^.*\//, ''))
+        : Math.floor(Number(r.mtime_ms || 0));
+      const candidate = {
+        id: r.id,
+        source: r.source,
+        role: r.role,
+        url: `/api/cinema/artwork/${encodeURIComponent(r.id)}?v=${version}`,
+        rank: sourceRank(r.source) * 10 + (r.role === 'landscape' ? 1 : 0),
+      };
+      if (!bucket[role] || candidate.rank < bucket[role].rank) {
+        bucket[role] = candidate;
+      }
+    }
+    return map;
+  }
+
+  #formatCinemaTitleRow(row, artMap = null, includeCandidates = false) {
+    const parseJson = (raw, fallback) => {
+      if (!raw) return fallback;
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return fallback;
+      }
+    };
+    const parseArray = (raw) => {
+      const v = parseJson(raw, []);
+      return Array.isArray(v) ? v : [];
     };
     const containers = parseArray(row.containers_json);
     const subtitleLangs = parseArray(row.subtitle_langs_json);
     const genres = parseArray(row.genres_json);
+    const directors = parseArray(row.directors_json);
+    const cast = parseArray(row.cast_json);
+    const candidates = parseArray(row.candidates_json);
+    const art = artMap?.get(row.id) || {};
     return {
       id: row.id,
       series: row.series_id,
@@ -3775,18 +3980,40 @@ export class FolioRepository {
       sizeBytes: Number(row.size_bytes || 0),
       latestMtimeMs: Number(row.latest_mtime_ms || 0),
       overview: row.overview || '',
+      tagline: row.tagline || '',
       rating: row.rating ?? null,
+      voteCount: row.vote_count ?? null,
+      runtimeMin: row.runtime_min ?? null,
+      releaseDate: row.release_date || null,
+      originalLang: row.original_lang || null,
       genres,
+      directors,
+      cast,
+      collectionId: row.collection_id ?? null,
       collectionName: row.collection_name || null,
       tmdbId: row.tmdb_id ?? null,
+      tmdbMediaType: row.tmdb_media_type || null,
       imdbId: row.imdb_id || null,
+      posterPath: row.poster_path || null,
+      backdropPath: row.backdrop_path || null,
+      posterUrl: art.poster?.url || null,
+      backdropUrl: art.backdrop?.url || null,
+      posterSource: art.poster?.source || null,
+      matchStatus: row.match_status || 'pending',
+      matchScore: row.match_score ?? null,
+      matchReason: parseJson(row.match_reason, null),
       metadataSource: row.metadata_source || 'folder',
+      metadataLocked: !!row.metadata_locked,
+      metadataFetchedAt: row.metadata_fetched_at ?? null,
+      metadataExpiresAt: row.metadata_expires_at ?? null,
+      candidatesCount: candidates.length,
+      ...(includeCandidates ? { candidates } : {}),
       liked: !!row.liked,
       marked: !!row.marked,
     };
   }
 
-  #formatCinemaItemRow(row, subtitles = [], progress = null) {
+  #formatCinemaItemRow(row, subtitles = [], progress = null, artMap = null) {
     let streams = null;
     if (row.streams_json) {
       try {
@@ -3795,6 +4022,7 @@ export class FolioRepository {
         streams = null;
       }
     }
+    const art = artMap?.get(row.id) || {};
     return {
       id: row.id,
       series: row.series_id,
@@ -3807,6 +4035,11 @@ export class FolioRepository {
       partIndex: Number(row.part_index || 0),
       filename: row.filename,
       title: row.title,
+      episodeName: row.episode_name || '',
+      episodeOverview: row.episode_overview || '',
+      stillUrl: art.still?.url || null,
+      voteAverage: row.vote_average ?? null,
+      runtimeMin: row.runtime_min ?? null,
       airDate: row.air_date || null,
       relPath: row.rel_path,
       container: row.container || '',
@@ -3887,6 +4120,25 @@ export class FolioRepository {
       groups[r.k] = Number(r.c);
     }
 
+    const matchStatuses = {};
+    for (const r of this.db
+      .prepare(
+        `SELECT COALESCE(t.match_status, 'pending') AS k, COUNT(*) AS c ${fromClause} WHERE ${scopeWhere} GROUP BY k`,
+      )
+      .all(...scopeParams)) {
+      matchStatuses[r.k] = Number(r.c);
+    }
+
+    const withPoster = Number(
+      this.db
+        .prepare(
+          `SELECT COUNT(DISTINCT t.id) AS c ${fromClause}
+           JOIN media_artworks a ON a.entity_type = 'title' AND a.entity_id = t.id AND a.role = 'poster'
+           WHERE ${scopeWhere}`,
+        )
+        .get(...scopeParams).c || 0,
+    );
+
     const agg = this.db
       .prepare(
         `SELECT COUNT(*) AS total,
@@ -3907,6 +4159,8 @@ export class FolioRepository {
       kinds,
       hdrTags,
       groups,
+      matchStatuses,
+      withPoster,
       yearRange:
         agg.min_year !== null && agg.max_year !== null
           ? { min: Number(agg.min_year), max: Number(agg.max_year) }
@@ -3932,6 +4186,7 @@ export class FolioRepository {
     hdr = null,
     subtitles = null,
     playable = null,
+    matchStatus = null,
     minYear = null,
     maxYear = null,
     minItems = null,
@@ -4011,6 +4266,15 @@ export class FolioRepository {
     if (playable === 'direct') where.push('t.web_playable = 1');
     else if (playable === 'external') where.push('t.web_playable = 0');
 
+    if (matchStatus && matchStatus !== 'all') {
+      if (matchStatus === 'matched') {
+        where.push("t.match_status IN ('matched', 'manual')");
+      } else if (VALID_MATCH_STATUSES.includes(matchStatus)) {
+        where.push('t.match_status = ?');
+        params.push(matchStatus);
+      }
+    }
+
     const minY =
       minYear !== null && minYear !== undefined && minYear !== ''
         ? Number(minYear)
@@ -4063,9 +4327,14 @@ export class FolioRepository {
       for (const token of tokens) {
         const pattern = `%${escapeLike(token)}%`;
         where.push(
-          `(t.title LIKE ? ESCAPE '\\' OR t.original_title LIKE ? ESCAPE '\\' OR t.raw_name LIKE ? ESCAPE '\\' OR COALESCE(t.collection_name, '') LIKE ? ESCAPE '\\' OR CAST(COALESCE(t.year, '') AS TEXT) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM media_items mi WHERE mi.title_id = t.id AND mi.present = 1 AND (mi.filename LIKE ? ESCAPE '\\' OR mi.title LIKE ? ESCAPE '\\')))`,
+          `(t.title LIKE ? ESCAPE '\\' OR t.original_title LIKE ? ESCAPE '\\' OR t.raw_name LIKE ? ESCAPE '\\' OR COALESCE(t.collection_name, '') LIKE ? ESCAPE '\\' OR COALESCE(t.genres_json, '') LIKE ? ESCAPE '\\' OR COALESCE(t.directors_json, '') LIKE ? ESCAPE '\\' OR COALESCE(t.cast_json, '') LIKE ? ESCAPE '\\' OR COALESCE(t.overview, '') LIKE ? ESCAPE '\\' OR CAST(COALESCE(t.year, '') AS TEXT) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM media_items mi WHERE mi.title_id = t.id AND mi.present = 1 AND (mi.filename LIKE ? ESCAPE '\\' OR mi.title LIKE ? ESCAPE '\\' OR mi.episode_name LIKE ? ESCAPE '\\')))`,
         );
         params.push(
+          pattern,
+          pattern,
+          pattern,
+          pattern,
+          pattern,
           pattern,
           pattern,
           pattern,
@@ -4083,6 +4352,9 @@ export class FolioRepository {
     switch (sort) {
       case 'year':
         orderBy = `(t.year IS NULL) ASC, t.year ${dir('DESC')}, t.sort_key ASC, t.id ASC`;
+        break;
+      case 'rating':
+        orderBy = `(t.rating IS NULL) ASC, t.rating ${dir('DESC')}, COALESCE(t.vote_count, 0) DESC, t.sort_key ASC, t.id ASC`;
         break;
       case 'size':
         orderBy = `t.size_bytes ${dir('DESC')}, t.sort_key ASC, t.id ASC`;
@@ -4118,9 +4390,13 @@ export class FolioRepository {
          LIMIT ? OFFSET ?`,
       )
       .all(...params, meta.pageSize, meta.offset);
+    const artMap = this.#loadArtworkMap(
+      'title',
+      rows.map((r) => r.id),
+    );
 
     return {
-      items: rows.map((r) => this.#formatCinemaTitleRow(r)),
+      items: rows.map((r) => this.#formatCinemaTitleRow(r, artMap)),
       total: meta.total,
       page: meta.page,
       pageSize: meta.pageSize,
@@ -4145,23 +4421,30 @@ export class FolioRepository {
     if (!row) return null;
 
     const series = this.getSeries(row.series_id);
-    const seasons = this.db
+    const seasonRows = this.db
       .prepare(
         `SELECT * FROM media_seasons
          WHERE title_id = ? AND present = 1
          ORDER BY (season_number = 0) ASC, season_number ASC`,
       )
-      .all(titleId)
-      .map((s) => ({
-        id: s.id,
-        titleId: s.title_id,
-        seasonNumber: Number(s.season_number),
-        name: s.name,
-        title: s.title,
-        relDir: s.rel_dir,
-        itemCount: Number(s.item_count || 0),
-        sizeBytes: Number(s.size_bytes || 0),
-      }));
+      .all(titleId);
+    const seasonArtMap = this.#loadArtworkMap(
+      'season',
+      seasonRows.map((s) => s.id),
+    );
+    const seasons = seasonRows.map((s) => ({
+      id: s.id,
+      titleId: s.title_id,
+      seasonNumber: Number(s.season_number),
+      name: s.name,
+      title: s.title,
+      overview: s.overview || '',
+      airDate: s.air_date || null,
+      posterUrl: seasonArtMap.get(s.id)?.poster?.url || null,
+      relDir: s.rel_dir,
+      itemCount: Number(s.item_count || 0),
+      sizeBytes: Number(s.size_bytes || 0),
+    }));
 
     const subRows = this.db
       .prepare(
@@ -4214,8 +4497,14 @@ export class FolioRepository {
       });
     }
 
+    const titleArtMap = this.#loadArtworkMap('title', [titleId]);
+    const itemArtMap = this.#loadArtworkMap(
+      'item',
+      itemRows.map((ir) => ir.id),
+    );
+
     return {
-      title: this.#formatCinemaTitleRow(row),
+      title: this.#formatCinemaTitleRow(row, titleArtMap, true),
       series,
       seasons,
       items: itemRows.map((ir) =>
@@ -4223,6 +4512,7 @@ export class FolioRepository {
           ir,
           subsByItem.get(ir.id) || [],
           progressByItem.get(ir.id) || null,
+          itemArtMap,
         ),
       ),
     };
@@ -4334,6 +4624,630 @@ export class FolioRepository {
         now,
         itemId,
       );
+  }
+
+  // ── Cinema Metadata, Artwork & Query Cache ───────────────────────────────
+
+  getMediaArtwork(artworkId) {
+    const row = this.db
+      .prepare('SELECT * FROM media_artworks WHERE id = ?')
+      .get(artworkId);
+    if (!row) return null;
+    let seriesId = null;
+    if (row.entity_type === 'title') {
+      seriesId =
+        this.db
+          .prepare('SELECT series_id FROM media_titles WHERE id = ?')
+          .get(row.entity_id)?.series_id || null;
+    } else if (row.entity_type === 'season') {
+      seriesId =
+        this.db
+          .prepare(
+            'SELECT t.series_id FROM media_seasons ms JOIN media_titles t ON t.id = ms.title_id WHERE ms.id = ?',
+          )
+          .get(row.entity_id)?.series_id || null;
+    } else if (row.entity_type === 'item') {
+      seriesId =
+        this.db
+          .prepare('SELECT series_id FROM media_items WHERE id = ?')
+          .get(row.entity_id)?.series_id || null;
+    }
+    return {
+      id: row.id,
+      entityType: row.entity_type,
+      entityId: row.entity_id,
+      seriesId,
+      role: row.role,
+      source: row.source,
+      relPath: row.rel_path || null,
+      cacheKey: row.cache_key || null,
+      width: row.width ?? null,
+      height: row.height ?? null,
+      mtimeMs: row.mtime_ms ? Number(row.mtime_ms) : null,
+    };
+  }
+
+  upsertMediaArtwork({
+    entityType,
+    entityId,
+    role,
+    source = 'tmdb',
+    relPath = null,
+    cacheKey = null,
+    width = null,
+    height = null,
+    mtimeMs = Date.now(),
+  }) {
+    const id = artworkIdFor(entityType, entityId, role, source);
+    this.db
+      .prepare(
+        `INSERT INTO media_artworks (id, entity_type, entity_id, role, source, rel_path, cache_key, width, height, mtime_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(entity_type, entity_id, role, source) DO UPDATE SET
+           rel_path = excluded.rel_path,
+           cache_key = excluded.cache_key,
+           width = COALESCE(excluded.width, media_artworks.width),
+           height = COALESCE(excluded.height, media_artworks.height),
+           mtime_ms = excluded.mtime_ms`,
+      )
+      .run(
+        id,
+        entityType,
+        entityId,
+        role,
+        source,
+        relPath,
+        cacheKey,
+        width,
+        height,
+        mtimeMs,
+      );
+    return id;
+  }
+
+  deleteEntityRemoteArtworks(entityType, entityId) {
+    this.db
+      .prepare(
+        "DELETE FROM media_artworks WHERE entity_type = ? AND entity_id = ? AND source = 'tmdb'",
+      )
+      .run(entityType, entityId);
+  }
+
+  getCinemaTitlesForMetadata({
+    seriesId = null,
+    titleId = null,
+    mode = 'missing',
+    limit = 0,
+    now = Date.now(),
+  } = {}) {
+    const where = ['t.present = 1', 's.enabled = 1'];
+    const params = [];
+    if (titleId) {
+      where.push('t.id = ?');
+      params.push(titleId);
+    } else if (seriesId) {
+      where.push('t.series_id = ?');
+      params.push(seriesId);
+    }
+
+    if (!titleId) {
+      if (mode === 'missing') {
+        where.push('t.metadata_locked = 0');
+        where.push("COALESCE(t.match_status, 'pending') = 'pending'");
+      } else if (mode === 'review') {
+        where.push('t.metadata_locked = 0');
+        where.push(
+          "COALESCE(t.match_status, 'pending') IN ('pending', 'needs_review', 'unmatched')",
+        );
+      } else if (mode === 'stale') {
+        where.push('t.metadata_locked = 0');
+        where.push(
+          "(COALESCE(t.match_status, 'pending') = 'pending' OR t.metadata_expires_at IS NULL OR t.metadata_expires_at <= ?)",
+        );
+        params.push(now);
+      } else if (mode === 'all') {
+        where.push('t.metadata_locked = 0');
+      }
+    }
+
+    const limSql =
+      Number(limit) > 0
+        ? `LIMIT ${Math.max(1, Math.trunc(Number(limit)))}`
+        : '';
+    const rows = this.db
+      .prepare(
+        `SELECT t.*, s.name AS series_name, s.ui_preset,
+                0 AS liked, 0 AS marked
+         FROM media_titles t
+         JOIN series s ON s.id = t.series_id
+         WHERE ${where.join(' AND ')}
+         ORDER BY CASE COALESCE(t.match_status, 'pending')
+                    WHEN 'pending' THEN 0
+                    WHEN 'needs_review' THEN 1
+                    ELSE 2
+                  END ASC,
+                  t.latest_mtime_ms DESC, t.id ASC
+         ${limSql}`,
+      )
+      .all(...params);
+    return rows.map((r) => this.#formatCinemaTitleRow(r));
+  }
+
+  applyTitleMetadata(titleId, payload) {
+    const now = Date.now();
+    this.transaction(() => {
+      const existing = this.db
+        .prepare('SELECT id, title, year FROM media_titles WHERE id = ?')
+        .get(titleId);
+      if (!existing) {
+        throw Object.assign(new Error(`Title not found: ${titleId}`), {
+          status: 404,
+        });
+      }
+      const nextTitle =
+        payload.title && String(payload.title).trim()
+          ? String(payload.title).trim()
+          : existing.title;
+      const nextOriginal = String(payload.originalTitle || '').trim();
+      const nextYear = payload.year ?? existing.year ?? null;
+      const matchStatus = VALID_MATCH_STATUSES.includes(payload.matchStatus)
+        ? payload.matchStatus
+        : 'matched';
+
+      this.db
+        .prepare(
+          `UPDATE media_titles SET
+             title = ?,
+             original_title = ?,
+             initial_letter = ?,
+             sort_key = ?,
+             year = ?,
+             overview = ?,
+             tagline = ?,
+             rating = ?,
+             vote_count = ?,
+             runtime_min = ?,
+             release_date = ?,
+             original_lang = ?,
+             genres_json = ?,
+             directors_json = ?,
+             cast_json = ?,
+             collection_id = ?,
+             collection_name = ?,
+             tmdb_id = ?,
+             tmdb_media_type = ?,
+             imdb_id = ?,
+             poster_path = ?,
+             backdrop_path = ?,
+             match_status = ?,
+             match_score = ?,
+             match_reason = ?,
+             candidates_json = ?,
+             metadata_source = ?,
+             metadata_locked = ?,
+             metadata_fetched_at = ?,
+             metadata_expires_at = ?,
+             metadata_raw_json = ?,
+             updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          nextTitle,
+          nextOriginal,
+          initialLetter(nextTitle),
+          pinyinSortKey(nextTitle),
+          nextYear,
+          String(payload.overview || ''),
+          String(payload.tagline || ''),
+          payload.rating ?? null,
+          payload.voteCount ?? null,
+          payload.runtimeMin ?? null,
+          payload.releaseDate || null,
+          payload.originalLang || null,
+          JSON.stringify(Array.isArray(payload.genres) ? payload.genres : []),
+          JSON.stringify(
+            Array.isArray(payload.directors) ? payload.directors : [],
+          ),
+          JSON.stringify(Array.isArray(payload.cast) ? payload.cast : []),
+          payload.collectionId ?? null,
+          payload.collectionName || null,
+          payload.tmdbId ?? null,
+          payload.tmdbMediaType || null,
+          payload.imdbId || null,
+          payload.posterPath || null,
+          payload.backdropPath || null,
+          matchStatus,
+          payload.matchScore ?? null,
+          payload.matchReason ? JSON.stringify(payload.matchReason) : null,
+          Array.isArray(payload.candidates)
+            ? JSON.stringify(payload.candidates.slice(0, 5))
+            : null,
+          payload.metadataSource || 'tmdb',
+          payload.lock ? 1 : 0,
+          payload.fetchedAt ?? now,
+          payload.expiresAt ?? null,
+          payload.rawJson
+            ? typeof payload.rawJson === 'string'
+              ? payload.rawJson
+              : JSON.stringify(payload.rawJson)
+            : null,
+          now,
+          titleId,
+        );
+
+      this.deleteEntityRemoteArtworks('title', titleId);
+      if (payload.posterPath && payload.posterCacheKey) {
+        this.upsertMediaArtwork({
+          entityType: 'title',
+          entityId: titleId,
+          role: 'poster',
+          source: 'tmdb',
+          relPath: payload.posterPath,
+          cacheKey: payload.posterCacheKey,
+          mtimeMs: now,
+        });
+      }
+      if (payload.backdropPath && payload.backdropCacheKey) {
+        this.upsertMediaArtwork({
+          entityType: 'title',
+          entityId: titleId,
+          role: 'backdrop',
+          source: 'tmdb',
+          relPath: payload.backdropPath,
+          cacheKey: payload.backdropCacheKey,
+          mtimeMs: now,
+        });
+      }
+      this.bumpIndexRevision();
+    });
+    return this.getCinemaTitle(titleId);
+  }
+
+  recordTitleMatchAttempt(
+    titleId,
+    {
+      matchStatus = 'unmatched',
+      matchScore = null,
+      matchReason = null,
+      candidates = [],
+    } = {},
+  ) {
+    const now = Date.now();
+    const status = VALID_MATCH_STATUSES.includes(matchStatus)
+      ? matchStatus
+      : 'unmatched';
+    this.db
+      .prepare(
+        `UPDATE media_titles SET
+           match_status = ?,
+           match_score = ?,
+           match_reason = ?,
+           candidates_json = ?,
+           metadata_fetched_at = ?,
+           updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        status,
+        matchScore,
+        matchReason ? JSON.stringify(matchReason) : null,
+        JSON.stringify(Array.isArray(candidates) ? candidates.slice(0, 5) : []),
+        now,
+        now,
+        titleId,
+      );
+  }
+
+  applySeasonMetadata(
+    titleId,
+    seasonNumber,
+    {
+      overview = '',
+      airDate = null,
+      posterPath = null,
+      posterCacheKey = null,
+    } = {},
+  ) {
+    const season = this.db
+      .prepare(
+        'SELECT id FROM media_seasons WHERE title_id = ? AND season_number = ?',
+      )
+      .get(titleId, seasonNumber);
+    if (!season) return null;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE media_seasons SET
+           overview = ?,
+           air_date = COALESCE(?, air_date),
+           poster_path = ?,
+           updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        String(overview || ''),
+        airDate || null,
+        posterPath || null,
+        now,
+        season.id,
+      );
+    if (posterPath && posterCacheKey) {
+      this.upsertMediaArtwork({
+        entityType: 'season',
+        entityId: season.id,
+        role: 'poster',
+        source: 'tmdb',
+        relPath: posterPath,
+        cacheKey: posterCacheKey,
+        mtimeMs: now,
+      });
+    }
+    return season.id;
+  }
+
+  applyEpisodeMetadata(
+    titleId,
+    seasonNumber,
+    episodeNumber,
+    {
+      name = '',
+      overview = '',
+      airDate = null,
+      runtimeMin = null,
+      voteAverage = null,
+      stillPath = null,
+      stillCacheKey = null,
+    } = {},
+  ) {
+    const items = this.db
+      .prepare(
+        `SELECT mi.id FROM media_items mi
+         LEFT JOIN media_seasons ms ON ms.id = mi.season_id
+         WHERE mi.title_id = ? AND mi.present = 1
+           AND mi.episode_number = ?
+           AND (ms.season_number = ? OR (ms.season_number IS NULL AND ? = 1))`,
+      )
+      .all(titleId, episodeNumber, seasonNumber, seasonNumber);
+    if (!items.length) return 0;
+    const now = Date.now();
+    const upd = this.db.prepare(
+      `UPDATE media_items SET
+         episode_name = ?,
+         episode_overview = ?,
+         air_date = COALESCE(?, air_date),
+         runtime_min = COALESCE(?, runtime_min),
+         vote_average = COALESCE(?, vote_average),
+         still_path = ?,
+         updated_at = ?
+       WHERE id = ?`,
+    );
+    for (const item of items) {
+      upd.run(
+        String(name || ''),
+        String(overview || ''),
+        airDate || null,
+        runtimeMin ?? null,
+        voteAverage ?? null,
+        stillPath || null,
+        now,
+        item.id,
+      );
+      if (stillPath && stillCacheKey) {
+        this.upsertMediaArtwork({
+          entityType: 'item',
+          entityId: item.id,
+          role: 'still',
+          source: 'tmdb',
+          relPath: stillPath,
+          cacheKey: stillCacheKey,
+          mtimeMs: now,
+        });
+      }
+    }
+    return items.length;
+  }
+
+  markTitleUnmatched(titleId, { lock = true } = {}) {
+    const now = Date.now();
+    this.transaction(() => {
+      const row = this.db
+        .prepare('SELECT id, raw_name FROM media_titles WHERE id = ?')
+        .get(titleId);
+      if (!row) {
+        throw Object.assign(new Error(`Title not found: ${titleId}`), {
+          status: 404,
+        });
+      }
+      const parsed = parseCinemaName(row.raw_name);
+      this.db
+        .prepare(
+          `UPDATE media_titles SET
+             title = ?,
+             original_title = ?,
+             initial_letter = ?,
+             sort_key = ?,
+             year = ?,
+             overview = '',
+             tagline = '',
+             rating = NULL,
+             vote_count = NULL,
+             runtime_min = NULL,
+             release_date = NULL,
+             original_lang = NULL,
+             genres_json = '[]',
+             directors_json = '[]',
+             cast_json = '[]',
+             collection_id = NULL,
+             collection_name = NULL,
+             tmdb_id = NULL,
+             tmdb_media_type = NULL,
+             imdb_id = NULL,
+             poster_path = NULL,
+             backdrop_path = NULL,
+             match_status = 'unmatched',
+             match_score = NULL,
+             match_reason = '{"code":"marked_local"}',
+             metadata_source = 'folder',
+             metadata_locked = ?,
+             metadata_fetched_at = ?,
+             metadata_expires_at = NULL,
+             metadata_raw_json = NULL,
+             updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          parsed.title,
+          parsed.originalTitle || '',
+          parsed.initialLetter,
+          parsed.sortKey,
+          parsed.year ?? null,
+          lock ? 1 : 0,
+          now,
+          now,
+          titleId,
+        );
+      this.deleteEntityRemoteArtworks('title', titleId);
+      for (const s of this.db
+        .prepare('SELECT id FROM media_seasons WHERE title_id = ?')
+        .all(titleId)) {
+        this.deleteEntityRemoteArtworks('season', s.id);
+      }
+      for (const it of this.db
+        .prepare('SELECT id FROM media_items WHERE title_id = ?')
+        .all(titleId)) {
+        this.deleteEntityRemoteArtworks('item', it.id);
+      }
+      this.db
+        .prepare(
+          "UPDATE media_items SET episode_name = '', episode_overview = '', still_path = NULL, vote_average = NULL, runtime_min = NULL WHERE title_id = ?",
+        )
+        .run(titleId);
+      this.bumpIndexRevision();
+    });
+    return this.getCinemaTitle(titleId);
+  }
+
+  unlockTitleMetadata(titleId) {
+    const now = Date.now();
+    const res = this.db
+      .prepare(
+        "UPDATE media_titles SET metadata_locked = 0, match_status = 'pending', updated_at = ? WHERE id = ?",
+      )
+      .run(now, titleId);
+    if (!res.changes) {
+      throw Object.assign(new Error(`Title not found: ${titleId}`), {
+        status: 404,
+      });
+    }
+    this.bumpIndexRevision();
+    return this.getCinemaTitle(titleId);
+  }
+
+  getMetadataSummary(seriesId = null) {
+    const where = seriesId
+      ? 't.present = 1 AND t.series_id = ?'
+      : 't.present = 1 AND s.enabled = 1';
+    const params = seriesId ? [seriesId] : [];
+    const byStatus = {
+      pending: 0,
+      matched: 0,
+      needs_review: 0,
+      unmatched: 0,
+      manual: 0,
+    };
+    let total = 0;
+    let locked = 0;
+    for (const r of this.db
+      .prepare(
+        `SELECT COALESCE(t.match_status, 'pending') AS status,
+                COUNT(*) AS c,
+                SUM(t.metadata_locked) AS locked_c
+         FROM media_titles t
+         JOIN series s ON s.id = t.series_id
+         WHERE ${where}
+         GROUP BY status`,
+      )
+      .all(...params)) {
+      const count = Number(r.c || 0);
+      total += count;
+      locked += Number(r.locked_c || 0);
+      byStatus[r.status] = count;
+    }
+    const withPoster = Number(
+      this.db
+        .prepare(
+          `SELECT COUNT(DISTINCT t.id) AS c
+           FROM media_titles t
+           JOIN series s ON s.id = t.series_id
+           JOIN media_artworks a ON a.entity_type = 'title' AND a.entity_id = t.id AND a.role = 'poster'
+           WHERE ${where}`,
+        )
+        .get(...params).c || 0,
+    );
+    const withBackdrop = Number(
+      this.db
+        .prepare(
+          `SELECT COUNT(DISTINCT t.id) AS c
+           FROM media_titles t
+           JOIN series s ON s.id = t.series_id
+           JOIN media_artworks a ON a.entity_type = 'title' AND a.entity_id = t.id AND a.role IN ('backdrop', 'landscape')
+           WHERE ${where}`,
+        )
+        .get(...params).c || 0,
+    );
+    return {
+      total,
+      locked,
+      pending: byStatus.pending,
+      matched: byStatus.matched + byStatus.manual,
+      autoMatched: byStatus.matched,
+      manual: byStatus.manual,
+      needsReview: byStatus.needs_review,
+      unmatched: byStatus.unmatched,
+      withPoster,
+      withBackdrop,
+    };
+  }
+
+  getMetadataQueryCache(cacheKey, now = Date.now()) {
+    const row = this.db
+      .prepare(
+        'SELECT response_json, expires_at FROM metadata_query_cache WHERE cache_key = ?',
+      )
+      .get(cacheKey);
+    if (!row) return null;
+    if (Number(row.expires_at) <= now) {
+      this.db
+        .prepare('DELETE FROM metadata_query_cache WHERE cache_key = ?')
+        .run(cacheKey);
+      return null;
+    }
+    try {
+      return JSON.parse(row.response_json);
+    } catch {
+      return null;
+    }
+  }
+
+  setMetadataQueryCache(cacheKey, response, ttlMs, now = Date.now()) {
+    this.db
+      .prepare(
+        `INSERT INTO metadata_query_cache (cache_key, response_json, created_at, expires_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET
+           response_json = excluded.response_json,
+           created_at = excluded.created_at,
+           expires_at = excluded.expires_at`,
+      )
+      .run(cacheKey, JSON.stringify(response), now, now + ttlMs);
+  }
+
+  pruneMetadataQueryCache(now = Date.now()) {
+    return Number(
+      this.db
+        .prepare('DELETE FROM metadata_query_cache WHERE expires_at <= ?')
+        .run(now).changes || 0,
+    );
   }
 
   getWatchProgress(itemId) {
@@ -4725,9 +5639,13 @@ export class FolioRepository {
            LIMIT ? OFFSET ?`,
         )
         .all(action, meta.pageSize, meta.offset);
+      const artMap = this.#loadArtworkMap(
+        'title',
+        rows.map((r) => r.id),
+      );
       return {
         items: rows.map((r) => ({
-          ...this.#formatCinemaTitleRow(r),
+          ...this.#formatCinemaTitleRow(r, artMap),
           curatedAt: r.curated_at,
           note: r.note ?? null,
         })),

@@ -47,6 +47,12 @@ export const CINEMA_SORT_FIELDS: readonly SortFieldOption[] = [
     defaultOrder: 'desc',
   },
   {
+    sort: 'rating',
+    descLabel: 'Highest rated',
+    ascLabel: 'Lowest rated',
+    defaultOrder: 'desc',
+  },
+  {
     sort: 'size',
     descLabel: 'Largest size',
     ascLabel: 'Smallest size',
@@ -77,6 +83,12 @@ export const CINEMA_TV_SORT_FIELDS: readonly SortFieldOption[] = [
     sort: 'seasons',
     descLabel: 'Most seasons',
     ascLabel: 'Fewest seasons',
+    defaultOrder: 'desc',
+  },
+  {
+    sort: 'rating',
+    descLabel: 'Highest rated',
+    ascLabel: 'Lowest rated',
     defaultOrder: 'desc',
   },
   {
@@ -200,6 +212,72 @@ export function buildKindOptions(
       label: formatTitleKindLabel(k),
       meta: (facets.kinds[k] || 0).toLocaleString('en-US'),
     }));
+}
+
+export function formatRating(rating?: number | null): string | null {
+  if (
+    rating === null ||
+    rating === undefined ||
+    !Number.isFinite(rating) ||
+    rating <= 0
+  ) {
+    return null;
+  }
+  return rating.toFixed(1);
+}
+
+export function formatRuntime(minutes?: number | null): string | null {
+  if (!minutes || !Number.isFinite(minutes) || minutes <= 0) return null;
+  const total = Math.round(minutes);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (h > 0 && m > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h`;
+  return `${m}m`;
+}
+
+export function formatMatchStatusLabel(status?: string | null): string {
+  switch (status) {
+    case 'matched':
+      return 'Matched';
+    case 'manual':
+      return 'Locked match';
+    case 'needs_review':
+      return 'Needs review';
+    case 'unmatched':
+      return 'Local only';
+    default:
+      return 'Pending';
+  }
+}
+
+export function buildMatchStatusOptions(
+  facets?: CinemaFacets | null,
+): { value: string; label: string }[] {
+  const counts = facets?.matchStatuses || {};
+  const matchedCount = (counts.matched || 0) + (counts.manual || 0);
+  const reviewCount = counts.needs_review || 0;
+  const unmatchedCount = counts.unmatched || 0;
+  const pendingCount = counts.pending || 0;
+  return [
+    { value: 'all', label: 'All metadata' },
+    {
+      value: 'matched',
+      label: matchedCount ? `Matched (${matchedCount})` : 'Matched',
+    },
+    {
+      value: 'needs_review',
+      label: reviewCount ? `Needs review (${reviewCount})` : 'Needs review',
+    },
+    {
+      value: 'unmatched',
+      label: unmatchedCount ? `Local only (${unmatchedCount})` : 'Local only',
+    },
+    {
+      value: 'pending',
+      label: pendingCount ? `Pending (${pendingCount})` : 'Pending',
+    },
+  ];
 }
 
 export function formatSubtitleSummary(

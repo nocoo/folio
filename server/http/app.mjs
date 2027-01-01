@@ -37,6 +37,7 @@ import {
 } from './media.mjs';
 import { readAlbumDimensions } from './dimensions.mjs';
 import { readExifMetaSync } from './exif.mjs';
+import { MetadataService } from './metadata.mjs';
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LIVE_TIMEOUT_MS = 2_000;
@@ -243,7 +244,27 @@ export async function createApp(options = {}) {
     workers: options.thumbWorkers,
     concurrency: options.thumbConcurrency,
   });
+  const metadata = new MetadataService({
+    repo,
+    dataDir,
+    fetchImpl: options.metadataFetch,
+    ratePerSec: options.metadataRatePerSec,
+    maxConcurrency: options.metadataConcurrency,
+    retryBaseMs: options.metadataRetryBaseMs,
+    bangumiEnabled: options.bangumiEnabled,
+  });
   const dist = options.dist || path.join(base, 'dist');
+
+  const formatPublicSettings = (rawSettings) => {
+    const cfg = metadata.resolveConfig();
+    return {
+      ...rawSettings,
+      tmdbToken: '',
+      tmdbTokenConfigured: cfg.tokenConfigured,
+      tmdbTokenMask: cfg.tokenMask,
+      tmdbAuthMode: cfg.authMode,
+    };
+  };
 
   function refresh(seriesId = null) {
     if (closing) return Promise.resolve(null);
@@ -261,12 +282,31 @@ export async function createApp(options = {}) {
               setTimeout(resolve, options.scanDelay),
             );
           if (closing) return null;
-          return await scan({
+          const res = await scan({
             repo,
             mediaRoot: repo.getSetting('mediaRoot'),
             seriesId,
             readExifMeta: readExifMetaSync,
           });
+          if (
+            !closing &&
+            !options.disableAutoMetadata &&
+            metadata.resolveConfig().tokenConfigured &&
+            metadata.resolveConfig().autoScrape
+          ) {
+            try {
+              metadata.startBatch({
+                seriesId:
+                  seriesId && repo.getSeries(seriesId)?.domain === 'cinema'
+                    ? seriesId
+                    : null,
+                mode: 'missing',
+              });
+            } catch {
+              // Non-blocking background enrichment; ignore if already running.
+            }
+          }
+          return res;
         } finally {
           if (activeScan?.scope === scope) activeScan = null;
         }
@@ -511,7 +551,7 @@ export async function createApp(options = {}) {
 
       if (route === '/api/settings' && method === 'GET') {
         return json(res, 200, {
-          ...repo.getSettings(),
+          ...formatPublicSettings(repo.getSettings()),
           capabilities: await capabilities(),
           roots: repo.listRoots(),
           series: repo.listSeries({ includeDisabled: true }),
@@ -529,7 +569,7 @@ export async function createApp(options = {}) {
           issueSession(res);
         }
         return json(res, 200, {
-          ...settings,
+          ...formatPublicSettings(settings),
           capabilities: await capabilities(),
           roots: repo.listRoots(),
           series: repo.listSeries({ includeDisabled: true }),
@@ -640,6 +680,7 @@ export async function createApp(options = {}) {
           hdr: query.hdr || null,
           subtitles: query.subtitles || null,
           playable: query.playable || null,
+          matchStatus: query.matchStatus || null,
           minYear: optionalNonNegInt(query.minYear),
           maxYear: optionalNonNegInt(query.maxYear),
           minItems: optionalNonNegInt(query.minItems),
@@ -671,6 +712,7 @@ export async function createApp(options = {}) {
           hdr: query.hdr || null,
           subtitles: query.subtitles || null,
           playable: query.playable || null,
+          matchStatus: query.matchStatus || null,
           minYear: optionalNonNegInt(query.minYear),
           maxYear: optionalNonNegInt(query.maxYear),
           minItems: optionalNonNegInt(query.minItems),
@@ -691,6 +733,121 @@ export async function createApp(options = {}) {
       if (titleDetailRoute && method === 'GET') {
         const detail = repo.getCinemaTitle(titleDetailRoute[1]);
         if (!detail) return json(res, 404, { error: 'Title not found' });
+        return json(res, 200, detail);
+      }
+
+      // ── Cinema Metadata & Artwork Routes ──────────────────────────────────
+
+      const cinemaArtworkRoute = /^\/api\/cinema\/artwork\/([a-f0-9]+)$/.exec(
+        route,
+      );
+      if (cinemaArtworkRoute && (method === 'GET' || method === 'HEAD')) {
+        const art = repo.getMediaArtwork(cinemaArtworkRoute[1]);
+        if (!art) return json(res, 404, { error: 'Artwork not found' });
+        if (art.source === 'tmdb') {
+          const cachedFile = await metadata.resolveRemoteArtworkFile(art);
+          if (!cachedFile)
+            return json(res, 404, { error: 'Cached artwork unavailable' });
+          return sendFile(req, res, cachedFile, false, { immutable: true });
+        }
+        if (art.source === 'local' && art.relPath && art.seriesId) {
+          const rootPath = repo.resolveSeriesRootPath(
+            art.seriesId,
+            repo.getActiveMediaRoot(),
+          );
+          const file = await safePath(rootPath, art.relPath);
+          const tier = art.role === 'poster' ? '560' : '1600';
+          return serveThumbnail(req, res, file, {
+            w: tier,
+            v: query.v || String(Math.floor(art.mtimeMs || 1)),
+          });
+        }
+        return json(res, 404, { error: 'Artwork source unavailable' });
+      }
+
+      if (route === '/api/cinema/metadata/status' && method === 'GET') {
+        const status = await metadata.getStatus(query.series || null);
+        return json(res, 200, status);
+      }
+
+      if (route === '/api/cinema/metadata/test' && method === 'POST') {
+        const input = await body(req);
+        const result = await metadata.testConnection({
+          ...(typeof input.tmdbToken === 'string' && input.tmdbToken.trim()
+            ? { tmdbToken: input.tmdbToken }
+            : {}),
+          ...(input.tmdbProxyUrl !== undefined
+            ? { tmdbProxyUrl: input.tmdbProxyUrl }
+            : {}),
+          ...(input.tmdbApiBase !== undefined
+            ? { tmdbApiBase: input.tmdbApiBase }
+            : {}),
+          ...(input.tmdbImageBase !== undefined
+            ? { tmdbImageBase: input.tmdbImageBase }
+            : {}),
+        });
+        return json(res, result.ok ? 200 : result.status || 502, result);
+      }
+
+      if (route === '/api/cinema/metadata/scrape' && method === 'POST') {
+        const input = await body(req);
+        const mode = ['missing', 'review', 'stale', 'all'].includes(input.mode)
+          ? input.mode
+          : 'missing';
+        const started = metadata.startBatch({
+          seriesId: input.seriesId ? String(input.seriesId) : null,
+          mode,
+          limit: optionalNonNegInt(input.limit) || 0,
+        });
+        return json(res, 200, {
+          started: started.started,
+          alreadyRunning: Boolean(started.alreadyRunning),
+          empty: Boolean(started.empty),
+          job: started.job,
+        });
+      }
+
+      if (route === '/api/cinema/metadata/stop' && method === 'POST') {
+        return json(res, 200, metadata.stopBatch());
+      }
+
+      if (route === '/api/cinema/metadata/clear-cache' && method === 'POST') {
+        return json(res, 200, await metadata.clearArtworkCache());
+      }
+
+      if (route === '/api/cinema/metadata/search' && method === 'GET') {
+        const q = String(query.q || '').trim();
+        const type = ['movie', 'tv', 'multi'].includes(query.type)
+          ? query.type
+          : 'multi';
+        const year = optionalNonNegInt(query.year);
+        const result = await metadata.searchCandidates(q, { type, year });
+        return json(res, 200, result);
+      }
+
+      const cinemaTitleMatchRoute =
+        /^\/api\/cinema\/titles\/([a-f0-9]+)\/match$/.exec(route);
+      if (cinemaTitleMatchRoute && method === 'POST') {
+        const titleId = cinemaTitleMatchRoute[1];
+        const input = await body(req);
+        if (input.action === 'unmatch') {
+          return json(res, 200, metadata.markUnmatched(titleId));
+        }
+        if (input.action === 'unlock') {
+          return json(res, 200, metadata.unlockTitle(titleId));
+        }
+        if (input.action === 'auto') {
+          const resAuto = await metadata.enrichTitle(titleId, { force: true });
+          return json(res, 200, {
+            status: resAuto.status,
+            artworkDownloaded: resAuto.artworkDownloaded,
+            ...resAuto.detail,
+          });
+        }
+        const detail = await metadata.applyManualMatch(titleId, {
+          tmdbId: input.tmdbId,
+          mediaType: input.mediaType || 'movie',
+        });
         return json(res, 200, detail);
       }
 
@@ -1753,6 +1910,7 @@ export async function createApp(options = {}) {
   const server = http.createServer(handler);
   server.once('close', () => {
     closing = true;
+    metadata.stopBatch();
     thumbs.close();
     void hls.close();
     const shutdown = () => {
@@ -1788,6 +1946,7 @@ export async function createApp(options = {}) {
     refresh,
     repo,
     thumbs,
+    metadata,
     dataDir,
     get settings() {
       return repo.getSettings();
