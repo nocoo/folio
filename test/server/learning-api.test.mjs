@@ -313,6 +313,122 @@ test('HTTP API serves Books, Courses, and Radio endpoints, attachments, download
       );
       const metaBody = await metaEnrich.json();
       expect(metaBody.artworkDownloaded ?? 0).toBe(0);
+
+      // Book Reader APIs: EPUB manifest, single-entry streaming + ETag/304, traversal guard, Range inline, and progress persistence
+      const booksList = await (
+        await fetch(`${url}/api/books`, { headers: auth })
+      ).json();
+      const cosmicBook = booksList.items[0];
+      const cosmicDetail = await (
+        await fetch(`${url}/api/books/${cosmicBook.id}`, { headers: auth })
+      ).json();
+      const epubFileId = cosmicDetail.files[0].id;
+
+      // Unauthenticated requests are rejected by PIN guard
+      expect(
+        (
+          await fetch(
+            `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/epub-manifest`,
+          )
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await fetch(
+            `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/epub/META-INF/container.xml`,
+          )
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await fetch(
+            `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/progress`,
+          )
+        ).status,
+      ).toBe(401);
+
+      const manifestRes = await fetch(
+        `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/epub-manifest`,
+        { headers: auth },
+      );
+      expect(manifestRes.status).toBe(200);
+      const manifestBody = await manifestRes.json();
+      expect(manifestBody.entries['META-INF/container.xml']).toBeGreaterThan(0);
+      expect(manifestBody.entries['OEBPS/content.opf']).toBeGreaterThan(0);
+
+      const entryRes = await fetch(
+        `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/epub/META-INF/container.xml`,
+        { headers: auth },
+      );
+      expect(entryRes.status).toBe(200);
+      expect(entryRes.headers.get('content-type')).toContain('application/xml');
+      const etag = entryRes.headers.get('etag');
+      expect(etag).toBeTruthy();
+      expect(await entryRes.text()).toContain('OEBPS/content.opf');
+
+      const notMod = await fetch(
+        `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/epub/META-INF/container.xml`,
+        { headers: { ...auth, 'If-None-Match': etag } },
+      );
+      expect(notMod.status).toBe(304);
+
+      const badEntry = await fetch(
+        `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/epub/..%2Fsecret.txt`,
+        { headers: auth },
+      );
+      expect(badEntry.status).toBe(400);
+
+      const inlineRange = await fetch(
+        `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/download?inline=1`,
+        { headers: { ...auth, Range: 'bytes=0-3' } },
+      );
+      expect(inlineRange.status).toBe(206);
+      expect(inlineRange.headers.get('accept-ranges')).toBe('bytes');
+      expect(
+        Buffer.from(await inlineRange.arrayBuffer()).toString('latin1'),
+      ).toBe('PK\x03\x04');
+
+      // Book progress GET / PUT / DELETE
+      expect(
+        (
+          await (
+            await fetch(
+              `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/progress`,
+              { headers: auth },
+            )
+          ).json()
+        ).progress,
+      ).toBeNull();
+
+      const putProg = await fetch(
+        `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/progress`,
+        {
+          method: 'PUT',
+          headers: auth,
+          body: JSON.stringify({
+            locator: 'epubcfi(/6/2!/4/2)',
+            fraction: 0.35,
+            pageNum: 1,
+            totalPages: 3,
+            label: 'Intro',
+          }),
+        },
+      );
+      expect(putProg.status).toBe(200);
+      expect((await putProg.json()).progress.fraction).toBe(0.35);
+
+      const detailAfterProg = await (
+        await fetch(`${url}/api/books/${cosmicBook.id}`, { headers: auth })
+      ).json();
+      expect(detailAfterProg.book.progress.locator).toBe('epubcfi(/6/2!/4/2)');
+      expect(detailAfterProg.files[0].progress.label).toBe('Intro');
+
+      const delProg = await fetch(
+        `${url}/api/books/${cosmicBook.id}/files/${epubFileId}/progress`,
+        { method: 'DELETE', headers: auth },
+      );
+      expect(delProg.status).toBe(200);
+      expect((await delProg.json()).deleted).toBe(true);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

@@ -6,6 +6,8 @@ import { expect, test } from 'bun:test';
 import { openRepository } from '../../server/domain/db.mjs';
 import { scan } from '../../server/domain/scanner.mjs';
 import {
+  createEpubArchiveCache,
+  epubEntryContentType,
   parseEpubMetadataAndCover,
   writeCachedBookCover,
 } from '../../server/domain/books.mjs';
@@ -343,6 +345,36 @@ test('Contract D Books scanner handles CJK categories, multi-vol sort, cover pre
       expect(searched.counts.book).toBe(1);
       expect(searched.books[0].id).toBe(quantum.id);
 
+      // Book reading progress persistence & enriched listBooks/getBook
+      const romeDetail = repo.getBook(rome.id);
+      const romeFile = romeDetail.files[0];
+      expect(repo.getBookProgress(rome.id, romeFile.id)).toBeNull();
+      const saved = repo.upsertBookProgress(rome.id, romeFile.id, {
+        locator: 'epubcfi(/6/4!/4/2)',
+        fraction: 0.625,
+        pageNum: 2,
+        totalPages: 4,
+        label: 'Chapter 2',
+      });
+      expect(saved.locator).toBe('epubcfi(/6/4!/4/2)');
+      expect(saved.fraction).toBe(0.625);
+      expect(saved.pageNum).toBe(2);
+      expect(saved.totalPages).toBe(4);
+      expect(saved.label).toBe('Chapter 2');
+
+      const romeWithProg = repo.getBook(rome.id);
+      expect(romeWithProg.book.progress?.fraction).toBe(0.625);
+      expect(romeWithProg.files[0].progress?.locator).toBe(
+        'epubcfi(/6/4!/4/2)',
+      );
+      const listWithProg = repo.listBooks({ q: 'Ancient Rome' });
+      expect(listWithProg.items[0].progress?.fileId).toBe(romeFile.id);
+
+      expect(repo.deleteBookProgress(rome.id, romeFile.id)).toEqual({
+        deleted: true,
+      });
+      expect(repo.getBookProgress(rome.id, romeFile.id)).toBeNull();
+
       // Incremental rescan reuses cached EPUB extraction and picks up removals
       await scan({ repo, mediaRoot, dataDir });
       expect(repo.getBooksStats('books').totalWorks).toBe(3);
@@ -353,6 +385,65 @@ test('Contract D Books scanner handles CJK categories, multi-vol sort, cover pre
     } finally {
       repo.close();
     }
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('createEpubArchiveCache serves manifest and entries with LRU cache, deflate support, and path safety', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-epub-cache-'));
+  try {
+    expect(epubEntryContentType('OEBPS/ch1.xhtml')).toContain(
+      'application/xhtml+xml',
+    );
+    expect(epubEntryContentType('OEBPS/style.css')).toContain('text/css');
+    expect(epubEntryContentType('OEBPS/font.woff2')).toBe('font/woff2');
+    expect(epubEntryContentType('OEBPS/unknown.xyz')).toBe(
+      'application/octet-stream',
+    );
+
+    const epub1 = path.join(temp, 'book1.epub');
+    const epub2 = path.join(temp, 'book2.epub');
+    const chapterHtml =
+      '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello EPUB</p></body></html>';
+    await fs.writeFile(
+      epub1,
+      makeZip(
+        [
+          { name: 'META-INF/container.xml', data: '<container/>' },
+          { name: 'OEBPS/Text/Chapter 1.xhtml', data: chapterHtml },
+        ],
+        { deflate: true },
+      ),
+    );
+    await fs.writeFile(
+      epub2,
+      makeZip([{ name: 'META-INF/container.xml', data: '<container2/>' }]),
+    );
+
+    const cache = createEpubArchiveCache({ maxArchives: 1 });
+    const manifest = await cache.getManifest(epub1);
+    expect(manifest.entries['META-INF/container.xml']).toBe(12);
+    expect(manifest.entries['OEBPS/Text/Chapter 1.xhtml']).toBe(
+      Buffer.byteLength(chapterHtml),
+    );
+
+    const hit = await cache.readEntry(epub1, 'OEBPS/Text/Chapter%201.xhtml');
+    expect(hit.buffer.toString('utf8')).toBe(chapterHtml);
+    expect(hit.contentType).toContain('application/xhtml+xml');
+
+    // LRU hit + eviction
+    expect((await cache.getManifest(epub1)).entries).toBeTruthy();
+    expect(
+      (await cache.getManifest(epub2)).entries['META-INF/container.xml'],
+    ).toBe(13);
+
+    // Path traversal & missing entry rejected
+    expect(await cache.readEntry(epub1, '../etc/passwd')).toBeNull();
+    expect(await cache.readEntry(epub1, 'OEBPS/missing.xhtml')).toBeNull();
+    expect(await cache.readEntry(epub1, 'bad\0path')).toBeNull();
+
+    cache.clear();
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }

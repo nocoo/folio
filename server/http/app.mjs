@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PAGE_SIZE, openRepository } from '../domain/db.mjs';
+import { createEpubArchiveCache } from '../domain/books.mjs';
 import {
   QUALITY_PRESETS,
   buildExternalPlayerUrls,
@@ -323,6 +324,7 @@ export async function createApp(options = {}) {
   }
 
   const hlsSessionSeries = new Map();
+  const epubArchiveCache = createEpubArchiveCache();
 
   const isSessionUnlocked = (req) =>
     repo.hasSession(cookie(req)) || repo.hasSession(bearer(req));
@@ -1534,6 +1536,112 @@ export async function createApp(options = {}) {
         );
         const file = await safePath(rootPath, bf.relPath);
         return sendFile(req, res, file, query.inline !== '1');
+      }
+
+      const bookEpubManifestRoute =
+        /^\/api\/books\/([a-f0-9]+)\/files\/([a-f0-9]+)\/epub-manifest$/.exec(
+          route,
+        );
+      if (bookEpubManifestRoute && method === 'GET') {
+        const [, bookId, fileId] = bookEpubManifestRoute;
+        const bf = repo.getBookFile(bookId, fileId);
+        if (!bf || bf.format !== 'epub') {
+          return json(res, 404, { error: 'EPUB file not found' });
+        }
+        if (!requireSeriesAccess(req, res, bf.seriesId)) return;
+        const rootPath = repo.resolveSeriesRootPath(
+          bf.seriesId,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, bf.relPath);
+        const manifest = await epubArchiveCache.getManifest(file);
+        if (!manifest) {
+          return json(res, 422, { error: 'Invalid EPUB archive' });
+        }
+        return json(res, 200, {
+          bookId: bf.bookId,
+          fileId: bf.id,
+          sizeBytes: manifest.size,
+          mtimeMs: manifest.mtimeMs,
+          entries: manifest.entries,
+        });
+      }
+
+      const bookEpubEntryRoute =
+        /^\/api\/books\/([a-f0-9]+)\/files\/([a-f0-9]+)\/epub\/(.+)$/.exec(
+          route,
+        );
+      if (bookEpubEntryRoute && (method === 'GET' || method === 'HEAD')) {
+        const [, bookId, fileId, rawEntry] = bookEpubEntryRoute;
+        const bf = repo.getBookFile(bookId, fileId);
+        if (!bf || bf.format !== 'epub') {
+          return json(res, 404, { error: 'EPUB file not found' });
+        }
+        if (!requireSeriesAccess(req, res, bf.seriesId)) return;
+        let entryPath;
+        try {
+          entryPath = rawEntry
+            .split('/')
+            .map((seg) => decodeURIComponent(seg))
+            .join('/');
+        } catch {
+          return json(res, 400, { error: 'Malformed EPUB entry path' });
+        }
+        if (
+          !entryPath ||
+          entryPath.includes('\0') ||
+          entryPath.split('/').includes('..')
+        ) {
+          return json(res, 400, { error: 'Invalid EPUB entry path' });
+        }
+        const rootPath = repo.resolveSeriesRootPath(
+          bf.seriesId,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, bf.relPath);
+        const result = await epubArchiveCache.readEntry(file, entryPath);
+        if (!result) {
+          return json(res, 404, { error: 'EPUB entry not found' });
+        }
+        const etag = `"${bf.id}-${Math.floor(result.mtimeMs).toString(16)}-${result.entry.localHeaderOffset.toString(16)}-${result.entry.compressedSize.toString(16)}"`;
+        return sendBuffer(req, res, result.buffer, {
+          contentType: result.contentType,
+          etag,
+          mtime: new Date(result.mtimeMs),
+          extraHeaders: {
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'private, max-age=3600',
+          },
+        });
+      }
+
+      const bookProgressRoute =
+        /^\/api\/books\/([a-f0-9]+)\/files\/([a-f0-9]+)\/progress$/.exec(route);
+      if (bookProgressRoute) {
+        const [, bookId, fileId] = bookProgressRoute;
+        const bf = repo.getBookFile(bookId, fileId);
+        if (!bf) return json(res, 404, { error: 'Book file not found' });
+        if (!requireSeriesAccess(req, res, bf.seriesId)) return;
+        if (method === 'GET') {
+          return json(res, 200, {
+            progress: repo.getBookProgress(bookId, fileId),
+          });
+        }
+        if (method === 'PUT') {
+          const payload = await body(req);
+          const progress = repo.upsertBookProgress(bookId, fileId, {
+            locator: payload.locator,
+            fraction: payload.fraction,
+            pageNum: payload.pageNum,
+            totalPages: payload.totalPages,
+            label: payload.label,
+          });
+          return json(res, 200, { progress });
+        }
+        if (method === 'DELETE') {
+          const removed = repo.deleteBookProgress(bookId, fileId);
+          return json(res, 200, removed);
+        }
       }
 
       const bookDetailRoute = /^\/api\/books\/([a-f0-9]+)$/.exec(route);

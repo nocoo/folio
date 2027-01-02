@@ -395,3 +395,134 @@ export function formatBookIndexFields(title, category) {
     categorySort: pinyinSortKey(category),
   };
 }
+
+const EPUB_ENTRY_MIME = {
+  '.xhtml': 'application/xhtml+xml; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.opf': 'application/oebps-package+xml; charset=utf-8',
+  '.ncx': 'application/x-dtbncx+xml; charset=utf-8',
+  '.smil': 'application/smil+xml; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'video/mp4',
+};
+
+export function epubEntryContentType(entryPath) {
+  const ext = path.posix.extname(String(entryPath || '')).toLowerCase();
+  return EPUB_ENTRY_MIME[ext] || 'application/octet-stream';
+}
+
+function hasUnsafeRelSegment(rawPath) {
+  if (!rawPath || rawPath.includes('\0')) return true;
+  return String(rawPath)
+    .replace(/\\/g, '/')
+    .split('/')
+    .some((seg) => seg === '..');
+}
+
+export function createEpubArchiveCache({ maxArchives = 24 } = {}) {
+  const cache = new Map();
+
+  async function loadIndex(epubPath) {
+    const stat = await fs.stat(epubPath);
+    if (!stat.isFile()) return null;
+    const cached = cache.get(epubPath);
+    if (
+      cached &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.size === stat.size
+    ) {
+      cache.delete(epubPath);
+      cache.set(epubPath, cached);
+      return cached;
+    }
+    let fh = null;
+    try {
+      fh = await fs.open(epubPath, 'r');
+      const entries = await readZipIndex(fh, stat.size);
+      if (!entries) return null;
+      const record = { mtimeMs: stat.mtimeMs, size: stat.size, entries };
+      cache.delete(epubPath);
+      cache.set(epubPath, record);
+      while (cache.size > maxArchives) {
+        const oldestKey = cache.keys().next().value;
+        cache.delete(oldestKey);
+      }
+      return record;
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  }
+
+  return {
+    async getManifest(epubPath) {
+      const idx = await loadIndex(epubPath);
+      if (!idx) return null;
+      const entries = {};
+      for (const [name, meta] of idx.entries) {
+        entries[name] = meta.uncompressedSize;
+      }
+      return {
+        size: idx.size,
+        mtimeMs: idx.mtimeMs,
+        entries,
+      };
+    },
+    async readEntry(
+      epubPath,
+      rawRelPath,
+      { maxBytes = 64 * 1024 * 1024 } = {},
+    ) {
+      if (hasUnsafeRelSegment(rawRelPath)) return null;
+      const idx = await loadIndex(epubPath);
+      if (!idx) return null;
+      let entry = findZipEntry(idx.entries, rawRelPath);
+      if (!entry) {
+        try {
+          const decoded = decodeURIComponent(rawRelPath);
+          if (!hasUnsafeRelSegment(decoded)) {
+            entry = findZipEntry(idx.entries, decoded);
+          }
+        } catch {
+          // Malformed percent encoding; leave entry null.
+        }
+      }
+      if (!entry) return null;
+      let fh = null;
+      try {
+        fh = await fs.open(epubPath, 'r');
+        const buffer = await readZipEntryBuffer(fh, idx.size, entry, maxBytes);
+        if (!buffer) return null;
+        return {
+          entry,
+          buffer,
+          mtimeMs: idx.mtimeMs,
+          fileSize: idx.size,
+          contentType: epubEntryContentType(entry.name),
+        };
+      } finally {
+        await fh?.close().catch(() => {});
+      }
+    },
+    clear() {
+      cache.clear();
+    },
+  };
+}

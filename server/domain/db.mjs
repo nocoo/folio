@@ -539,6 +539,17 @@ CREATE TABLE IF NOT EXISTS book_files (
   UNIQUE(book_id, rel_path)
 );
 
+CREATE TABLE IF NOT EXISTS book_progress (
+  file_id     TEXT PRIMARY KEY REFERENCES book_files(id) ON DELETE CASCADE,
+  book_id     TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  locator     TEXT NOT NULL DEFAULT '',
+  fraction    REAL NOT NULL DEFAULT 0,
+  page_num    INTEGER,
+  total_pages INTEGER,
+  label       TEXT NOT NULL DEFAULT '',
+  updated_at  INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS curations (
   entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image', 'title', 'media_item', 'timeline_event', 'timeline_asset', 'book')),
   entity_id   TEXT NOT NULL,
@@ -604,6 +615,7 @@ CREATE INDEX IF NOT EXISTS idx_books_series_format ON books(series_id, primary_f
 CREATE INDEX IF NOT EXISTS idx_books_series_mtime ON books(series_id, latest_mtime_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_books_series_size ON books(series_id, size_bytes DESC);
 CREATE INDEX IF NOT EXISTS idx_book_files_book ON book_files(book_id, idx);
+CREATE INDEX IF NOT EXISTS idx_book_progress_book ON book_progress(book_id, updated_at DESC);
 `;
 
 const ORPHAN_CURATION_PREDICATE = `
@@ -6201,6 +6213,28 @@ export class FolioRepository {
       liked: !!r.liked,
       marked: !!r.marked,
       ...(r.mark_note !== undefined ? { markNote: r.mark_note ?? null } : {}),
+      ...(r.progress_file_id
+        ? {
+            progress: {
+              fileId: r.progress_file_id,
+              bookId: r.id,
+              locator: r.progress_locator || '',
+              fraction: Number(r.progress_fraction || 0),
+              pageNum:
+                r.progress_page_num !== null &&
+                r.progress_page_num !== undefined
+                  ? Number(r.progress_page_num)
+                  : null,
+              totalPages:
+                r.progress_total_pages !== null &&
+                r.progress_total_pages !== undefined
+                  ? Number(r.progress_total_pages)
+                  : null,
+              label: r.progress_label || '',
+              updatedAt: Number(r.progress_updated_at || 0),
+            },
+          }
+        : { progress: null }),
     };
   }
 
@@ -6440,8 +6474,21 @@ export class FolioRepository {
         `SELECT b.*, s.name AS series_name,
                 ${curationExistsSql('book', 'b.id', 'like')} AS liked,
                 ${curationExistsSql('book', 'b.id', 'mark')} AS marked,
-                ${curationNoteSql('book', 'b.id', 'mark')} AS mark_note
+                ${curationNoteSql('book', 'b.id', 'mark')} AS mark_note,
+                bp.file_id AS progress_file_id,
+                bp.locator AS progress_locator,
+                bp.fraction AS progress_fraction,
+                bp.page_num AS progress_page_num,
+                bp.total_pages AS progress_total_pages,
+                bp.label AS progress_label,
+                bp.updated_at AS progress_updated_at
          ${fromSql}
+         LEFT JOIN book_progress bp ON bp.file_id = (
+           SELECT bp2.file_id FROM book_progress bp2
+           WHERE bp2.book_id = b.id
+           ORDER BY bp2.updated_at DESC
+           LIMIT 1
+         )
          WHERE ${whereSql}
          ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`,
@@ -6465,9 +6512,22 @@ export class FolioRepository {
         `SELECT b.*, s.name AS series_name,
                 ${curationExistsSql('book', 'b.id', 'like')} AS liked,
                 ${curationExistsSql('book', 'b.id', 'mark')} AS marked,
-                ${curationNoteSql('book', 'b.id', 'mark')} AS mark_note
+                ${curationNoteSql('book', 'b.id', 'mark')} AS mark_note,
+                bp.file_id AS progress_file_id,
+                bp.locator AS progress_locator,
+                bp.fraction AS progress_fraction,
+                bp.page_num AS progress_page_num,
+                bp.total_pages AS progress_total_pages,
+                bp.label AS progress_label,
+                bp.updated_at AS progress_updated_at
          FROM books b
          JOIN series s ON s.id = b.series_id
+         LEFT JOIN book_progress bp ON bp.file_id = (
+           SELECT bp2.file_id FROM book_progress bp2
+           WHERE bp2.book_id = b.id
+           ORDER BY bp2.updated_at DESC
+           LIMIT 1
+         )
          WHERE b.id = ? AND b.present = 1 AND s.enabled = 1`,
       )
       .get(bookId);
@@ -6475,9 +6535,17 @@ export class FolioRepository {
     const series = this.getSeries(row.series_id);
     const files = this.db
       .prepare(
-        `SELECT * FROM book_files
-         WHERE book_id = ?
-         ORDER BY idx ASC, filename COLLATE NOCASE ASC`,
+        `SELECT bf.*,
+                bp.locator AS progress_locator,
+                bp.fraction AS progress_fraction,
+                bp.page_num AS progress_page_num,
+                bp.total_pages AS progress_total_pages,
+                bp.label AS progress_label,
+                bp.updated_at AS progress_updated_at
+         FROM book_files bf
+         LEFT JOIN book_progress bp ON bp.file_id = bf.id
+         WHERE bf.book_id = ?
+         ORDER BY bf.idx ASC, bf.filename COLLATE NOCASE ASC`,
       )
       .all(bookId)
       .map((f) => ({
@@ -6492,6 +6560,27 @@ export class FolioRepository {
         sizeBytes: Number(f.size_bytes || 0),
         mtimeMs: Number(f.mtime_ms || 0),
         downloadUrl: `/api/books/${encodeURIComponent(f.book_id)}/files/${encodeURIComponent(f.id)}/download`,
+        progress:
+          f.progress_updated_at !== null && f.progress_updated_at !== undefined
+            ? {
+                fileId: f.id,
+                bookId: f.book_id,
+                locator: f.progress_locator || '',
+                fraction: Number(f.progress_fraction || 0),
+                pageNum:
+                  f.progress_page_num !== null &&
+                  f.progress_page_num !== undefined
+                    ? Number(f.progress_page_num)
+                    : null,
+                totalPages:
+                  f.progress_total_pages !== null &&
+                  f.progress_total_pages !== undefined
+                    ? Number(f.progress_total_pages)
+                    : null,
+                label: f.progress_label || '',
+                updatedAt: Number(f.progress_updated_at || 0),
+              }
+            : null,
       }));
     return {
       book: {
@@ -6502,6 +6591,102 @@ export class FolioRepository {
       files,
       series,
     };
+  }
+
+  getBookProgress(bookId, fileId) {
+    const row = this.db
+      .prepare(
+        `SELECT bp.*
+         FROM book_progress bp
+         JOIN book_files bf ON bf.id = bp.file_id
+         JOIN books b ON b.id = bf.book_id
+         JOIN series s ON s.id = b.series_id
+         WHERE bp.book_id = ? AND bp.file_id = ? AND b.present = 1 AND s.enabled = 1`,
+      )
+      .get(bookId, fileId);
+    if (!row) return null;
+    return {
+      fileId: row.file_id,
+      bookId: row.book_id,
+      locator: row.locator || '',
+      fraction: Number(row.fraction || 0),
+      pageNum:
+        row.page_num !== null && row.page_num !== undefined
+          ? Number(row.page_num)
+          : null,
+      totalPages:
+        row.total_pages !== null && row.total_pages !== undefined
+          ? Number(row.total_pages)
+          : null,
+      label: row.label || '',
+      updatedAt: Number(row.updated_at || 0),
+    };
+  }
+
+  upsertBookProgress(
+    bookId,
+    fileId,
+    {
+      locator = '',
+      fraction = 0,
+      pageNum = null,
+      totalPages = null,
+      label = '',
+    } = {},
+  ) {
+    const bf = this.getBookFile(bookId, fileId);
+    if (!bf) return null;
+    const rawFrac = Number(fraction);
+    const clampedFrac = Number.isFinite(rawFrac)
+      ? Math.max(0, Math.min(1, rawFrac))
+      : 0;
+    const safePage =
+      pageNum !== null &&
+      pageNum !== undefined &&
+      Number.isFinite(Number(pageNum)) &&
+      Number(pageNum) > 0
+        ? Math.trunc(Number(pageNum))
+        : null;
+    const safeTotal =
+      totalPages !== null &&
+      totalPages !== undefined &&
+      Number.isFinite(Number(totalPages)) &&
+      Number(totalPages) > 0
+        ? Math.trunc(Number(totalPages))
+        : null;
+    const safeLocator = String(locator || '').slice(0, 2048);
+    const safeLabel = String(label || '').slice(0, 512);
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO book_progress (file_id, book_id, locator, fraction, page_num, total_pages, label, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(file_id) DO UPDATE SET
+           locator = excluded.locator,
+           fraction = excluded.fraction,
+           page_num = COALESCE(excluded.page_num, book_progress.page_num),
+           total_pages = COALESCE(excluded.total_pages, book_progress.total_pages),
+           label = excluded.label,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        bf.id,
+        bf.bookId,
+        safeLocator,
+        clampedFrac,
+        safePage,
+        safeTotal,
+        safeLabel,
+        now,
+      );
+    return this.getBookProgress(bf.bookId, bf.id);
+  }
+
+  deleteBookProgress(bookId, fileId) {
+    const info = this.db
+      .prepare('DELETE FROM book_progress WHERE book_id = ? AND file_id = ?')
+      .run(bookId, fileId);
+    return { deleted: info.changes > 0 };
   }
 
   getBookFile(bookId, fileId) {
