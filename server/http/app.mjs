@@ -287,6 +287,7 @@ export async function createApp(options = {}) {
             mediaRoot: repo.getSetting('mediaRoot'),
             seriesId,
             readExifMeta: readExifMetaSync,
+            dataDir,
           });
           if (
             !closing &&
@@ -608,17 +609,23 @@ export async function createApp(options = {}) {
       if (route === '/api/series' && method === 'POST') {
         const input = await body(req);
         const isNew = typeof input.id === 'string' && !repo.getSeries(input.id);
-        const normalizedInput =
+        let normalizedInput = input;
+        if (
           isNew &&
-          (input.domain === 'timeline' || input.adapter === 'timeline') &&
           (!Array.isArray(input.sources) || input.sources.length === 0)
-            ? {
-                ...input,
-                sources: [
-                  { dir: '.', kind: 'timeline_year', group: 'Timeline' },
-                ],
-              }
-            : input;
+        ) {
+          if (input.domain === 'timeline' || input.adapter === 'timeline') {
+            normalizedInput = {
+              ...input,
+              sources: [{ dir: '.', kind: 'timeline_year', group: 'Timeline' }],
+            };
+          } else if (input.domain === 'books' || input.adapter === 'books') {
+            normalizedInput = {
+              ...input,
+              sources: [{ dir: '.', kind: 'books', group: 'Books' }],
+            };
+          }
+        }
         const created = repo.upsertSeries(normalizedInput);
         return json(res, 200, {
           series: created,
@@ -1224,6 +1231,145 @@ export async function createApp(options = {}) {
           completed: input.completed,
         });
         return json(res, 200, { progress: saved });
+      }
+
+      const attachmentRoute = /^\/api\/cinema\/attachments\/([a-f0-9]+)$/.exec(
+        route,
+      );
+      if (attachmentRoute && (method === 'GET' || method === 'HEAD')) {
+        const att = repo.getMediaAttachment(attachmentRoute[1]);
+        if (!att) return json(res, 404, { error: 'Attachment not found' });
+        const rootPath = repo.resolveSeriesRootPath(
+          att.seriesId,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, att.relPath);
+        return sendFile(req, res, file, query.download === '1', {
+          immutable: Boolean(query.v) && query.download !== '1',
+        });
+      }
+
+      if (route === '/api/radio/continue' && method === 'GET') {
+        return json(res, 200, {
+          items: repo.listContinueListening({
+            seriesId: query.series || null,
+            limit: Number(query.limit || 12),
+          }),
+        });
+      }
+
+      // ── Books (Contract D) Endpoints ────────────────────────────────────
+
+      if (route === '/api/books/stats' && method === 'GET') {
+        return json(
+          res,
+          200,
+          repo.getBooksStats({ seriesId: query.series || null }),
+        );
+      }
+
+      const seriesBooksStatsRoute =
+        /^\/api\/series\/([^/]+)\/books\/stats$/.exec(route);
+      if (seriesBooksStatsRoute && method === 'GET') {
+        const seriesId = decodeURIComponent(seriesBooksStatsRoute[1]);
+        const series = repo.getSeries(seriesId);
+        if (!series) return json(res, 404, { error: 'Series not found' });
+        return json(res, 200, {
+          series,
+          ...repo.getBooksStats({ seriesId }),
+        });
+      }
+
+      const seriesBooksRoute = /^\/api\/series\/([^/]+)\/books$/.exec(route);
+      if (seriesBooksRoute && method === 'GET') {
+        const seriesId = decodeURIComponent(seriesBooksRoute[1]);
+        const series = repo.getSeries(seriesId);
+        if (!series) return json(res, 404, { error: 'Series not found' });
+        const result = repo.listBooks({
+          seriesId,
+          category: query.category || null,
+          format: query.format || null,
+          multiVolume: query.multiVolume ?? null,
+          author: query.author || null,
+          q: query.q || '',
+          letter: query.letter || '',
+          liked: flag(query.liked),
+          marked: flag(query.marked),
+          sort: query.sort || 'name',
+          order: query.order || null,
+          page: Number(query.page || 1),
+          pageSize: Number(query.pageSize || DEFAULT_PAGE_SIZE),
+        });
+        return json(res, 200, { series, ...result });
+      }
+
+      if (route === '/api/books' && method === 'GET') {
+        const result = repo.listBooks({
+          seriesId: query.series || null,
+          category: query.category || null,
+          format: query.format || null,
+          multiVolume: query.multiVolume ?? null,
+          author: query.author || null,
+          q: query.q || '',
+          letter: query.letter || '',
+          liked: flag(query.liked),
+          marked: flag(query.marked),
+          sort: query.sort || 'name',
+          order: query.order || null,
+          page: Number(query.page || 1),
+          pageSize: Number(query.pageSize || DEFAULT_PAGE_SIZE),
+        });
+        return json(res, 200, result);
+      }
+
+      const bookCoverRoute = /^\/api\/books\/([a-f0-9]+)\/cover$/.exec(route);
+      if (bookCoverRoute && (method === 'GET' || method === 'HEAD')) {
+        const detail = repo.getBook(bookCoverRoute[1]);
+        if (!detail || !detail.book.hasCover) {
+          return json(res, 404, { error: 'Book cover not found' });
+        }
+        if (detail.book.coverSource === 'local' && detail.book.coverRelPath) {
+          const rootPath = repo.resolveSeriesRootPath(
+            detail.book.series,
+            repo.getActiveMediaRoot(),
+          );
+          const file = await safePath(rootPath, detail.book.coverRelPath);
+          return serveThumbnail(req, res, file, {
+            w: '560',
+            v: query.v || String(Math.floor(detail.book.latestMtimeMs || 1)),
+          });
+        }
+        if (detail.book.coverSource === 'epub' && detail.book.coverCacheRel) {
+          const file = await safePath(
+            path.join(dataDir, 'cache'),
+            detail.book.coverCacheRel,
+          );
+          return sendFile(req, res, file, false, {
+            immutable: Boolean(query.v),
+          });
+        }
+        return json(res, 404, { error: 'Book cover unavailable' });
+      }
+
+      const bookFileDownloadRoute =
+        /^\/api\/books\/([a-f0-9]+)\/files\/([a-f0-9]+)\/download$/.exec(route);
+      if (bookFileDownloadRoute && (method === 'GET' || method === 'HEAD')) {
+        const [, bookId, fileId] = bookFileDownloadRoute;
+        const bf = repo.getBookFile(bookId, fileId);
+        if (!bf) return json(res, 404, { error: 'Book file not found' });
+        const rootPath = repo.resolveSeriesRootPath(
+          bf.seriesId,
+          repo.getActiveMediaRoot(),
+        );
+        const file = await safePath(rootPath, bf.relPath);
+        return sendFile(req, res, file, query.inline !== '1');
+      }
+
+      const bookDetailRoute = /^\/api\/books\/([a-f0-9]+)$/.exec(route);
+      if (bookDetailRoute && method === 'GET') {
+        const detail = repo.getBook(bookDetailRoute[1]);
+        if (!detail) return json(res, 404, { error: 'Book not found' });
+        return json(res, 200, detail);
       }
 
       // ── Timeline (Contract C) Endpoints ──────────────────────────────────

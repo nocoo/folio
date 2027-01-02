@@ -25,7 +25,7 @@ import type {
   Settings,
 } from '../api/types';
 import { formatBytes } from '../viewmodels';
-import { Choice, FolioPageHeader } from '../components/ui';
+import { Choice, FolioPageHeader, SettingsSkeleton } from '../components/ui';
 
 const scannedLabel = (data: SeriesPayload) => {
   const last = data.stats.lastScan;
@@ -71,11 +71,17 @@ export function SettingsView({
   onAddCinemaLibrary?: (config: {
     id: string;
     name: string;
-    domain?: 'cinema' | 'timeline';
+    domain?: 'cinema' | 'timeline' | 'books' | 'courses' | 'radio';
     uiPreset: SeriesUiPreset;
     rootId: string | null;
     dir: string;
-    kind: 'cinema_folder' | 'cinema_tv' | 'timeline_year';
+    kind:
+      | 'cinema_folder'
+      | 'cinema_tv'
+      | 'timeline_year'
+      | 'books'
+      | 'courses'
+      | 'radio';
     group: string;
   }) => Promise<void>;
   onToggleSeries?: (id: string, enabled: boolean) => Promise<void>;
@@ -83,12 +89,14 @@ export function SettingsView({
 }) {
   const roots: MediaRoot[] = settings?.roots ?? [];
   const allSeries = settings?.series ?? [];
-  const visualSeries = allSeries.filter(
-    (s) => s.domain !== 'cinema' && s.domain !== 'timeline',
-  );
-  const managedSeries = allSeries.filter(
-    (s) => s.domain === 'cinema' || s.domain === 'timeline',
-  );
+  const isManagedDomain = (d?: string) =>
+    d === 'cinema' ||
+    d === 'timeline' ||
+    d === 'books' ||
+    d === 'courses' ||
+    d === 'radio';
+  const visualSeries = allSeries.filter((s) => !isManagedDomain(s.domain));
+  const managedSeries = allSeries.filter((s) => isManagedDomain(s.domain));
   const sources = visualSeries
     .filter((s) => s.enabled)
     .flatMap((s) => s.sources.map((source) => ({ id: s.id, ...source })));
@@ -104,7 +112,12 @@ export function SettingsView({
   const [libRootId, setLibRootId] = useState<string>('');
   const [libDir, setLibDir] = useState('');
   const [libKind, setLibKind] = useState<
-    'cinema_folder' | 'cinema_tv' | 'timeline_year'
+    | 'cinema_folder'
+    | 'cinema_tv'
+    | 'timeline_year'
+    | 'books'
+    | 'courses'
+    | 'radio'
   >('cinema_folder');
   const [savingLib, setSavingLib] = useState(false);
 
@@ -247,8 +260,8 @@ export function SettingsView({
 
   const handleAddLibrary = async (e: React.FormEvent) => {
     e.preventDefault();
-    const effectiveDir =
-      libDir.trim() || (libKind === 'timeline_year' ? '.' : '');
+    const defaultsDot = libKind === 'timeline_year' || libKind === 'books';
+    const effectiveDir = libDir.trim() || (defaultsDot ? '.' : '');
     if (
       !onAddCinemaLibrary ||
       !libId.trim() ||
@@ -258,16 +271,45 @@ export function SettingsView({
       return;
     setSavingLib(true);
     try {
-      const isTimeline = libKind === 'timeline_year';
+      const domain =
+        libKind === 'timeline_year'
+          ? 'timeline'
+          : libKind === 'books'
+            ? 'books'
+            : libKind === 'courses'
+              ? 'courses'
+              : libKind === 'radio'
+                ? 'radio'
+                : 'cinema';
+      const uiPreset: SeriesUiPreset =
+        libKind === 'timeline_year'
+          ? 'timeline'
+          : libKind === 'books'
+            ? 'books'
+            : libKind === 'courses'
+              ? 'courses'
+              : libKind === 'radio'
+                ? 'radio'
+                : libPreset;
+      const group =
+        domain === 'timeline'
+          ? 'Timeline'
+          : domain === 'books'
+            ? 'Books'
+            : domain === 'courses'
+              ? 'Courses'
+              : domain === 'radio'
+                ? 'Radio'
+                : libName.trim();
       await onAddCinemaLibrary({
         id: libId.trim().toLowerCase(),
         name: libName.trim(),
-        domain: isTimeline ? 'timeline' : 'cinema',
-        uiPreset: isTimeline ? 'timeline' : libPreset,
+        domain,
+        uiPreset,
         rootId: libRootId || null,
         dir: effectiveDir,
         kind: libKind,
-        group: isTimeline ? 'Timeline' : libName.trim(),
+        group,
       });
       setLibId('');
       setLibName('');
@@ -276,6 +318,10 @@ export function SettingsView({
       setSavingLib(false);
     }
   };
+
+  if (!settings) {
+    return <SettingsSkeleton />;
+  }
 
   return (
     <div className="page-stack settings-stack view-enter">
@@ -468,7 +514,9 @@ export function SettingsView({
                       {s.rootId || 'default'} ·{' '}
                       {s.domain === 'timeline'
                         ? `${s.timelineEvents || 0} events · ${s.timelineAssets || 0} items`
-                        : `${s.titles || 0} titles`}
+                        : s.domain === 'books'
+                          ? `${s.books || 0} books`
+                          : `${s.titles || 0} titles`}
                     </Badge>
                     {onToggleSeries && (
                       <Switch
@@ -503,27 +551,27 @@ export function SettingsView({
           {onAddCinemaLibrary && (
             <form className="cinema-settings-form" onSubmit={handleAddLibrary}>
               <span className="cinema-settings-heading">
-                Add Cinema or Timeline library (Contract A / B / C)
+                Add library (Cinema / Timeline / Books / Courses / Radio)
               </span>
               <div className="cinema-settings-grid">
                 <Input
                   aria-label="Library ID"
-                  placeholder="ID (e.g. timeline or anime)"
+                  placeholder="ID (e.g. books, courses, radio)"
                   value={libId}
                   onChange={(e) => setLibId(e.target.value)}
                 />
                 <Input
                   aria-label="Library name"
-                  placeholder="Name (e.g. Photo Timeline)"
+                  placeholder="Name (e.g. Books or Radio)"
                   value={libName}
                   onChange={(e) => setLibName(e.target.value)}
                 />
                 <Input
                   aria-label="Relative directory"
                   placeholder={
-                    libKind === 'timeline_year'
+                    libKind === 'timeline_year' || libKind === 'books'
                       ? 'Subdir (default .)'
-                      : 'Subdir (e.g. anime or .)'
+                      : 'Subdir (e.g. courses, audio, anime)'
                   }
                   className="mono-input"
                   value={libDir}
@@ -534,12 +582,29 @@ export function SettingsView({
                   value={libKind}
                   change={(v) => {
                     const next = v as
-                      'cinema_folder' | 'cinema_tv' | 'timeline_year';
+                      | 'cinema_folder'
+                      | 'cinema_tv'
+                      | 'timeline_year'
+                      | 'books'
+                      | 'courses'
+                      | 'radio';
                     setLibKind(next);
                     if (next === 'timeline_year') {
                       setLibPreset('timeline');
                       if (!libDir.trim()) setLibDir('.');
-                    } else if (libPreset === 'timeline') {
+                    } else if (next === 'books') {
+                      setLibPreset('books');
+                      if (!libDir.trim()) setLibDir('.');
+                    } else if (next === 'courses') {
+                      setLibPreset('courses');
+                    } else if (next === 'radio') {
+                      setLibPreset('radio');
+                    } else if (
+                      libPreset === 'timeline' ||
+                      libPreset === 'books' ||
+                      libPreset === 'courses' ||
+                      libPreset === 'radio'
+                    ) {
                       setLibPreset('movie');
                     }
                   }}
@@ -556,9 +621,21 @@ export function SettingsView({
                       value: 'timeline_year',
                       label: 'Contract C · Year / Event Timeline',
                     },
+                    {
+                      value: 'books',
+                      label: 'Contract D · Books (Category / Work)',
+                    },
+                    {
+                      value: 'courses',
+                      label: 'Contract E1 · Courses (Video + Materials)',
+                    },
+                    {
+                      value: 'radio',
+                      label: 'Contract E2 · Radio (Audio + Transcripts)',
+                    },
                   ]}
                 />
-                {libKind !== 'timeline_year' && (
+                {(libKind === 'cinema_folder' || libKind === 'cinema_tv') && (
                   <Choice
                     label="Category preset"
                     value={libPreset}
@@ -598,7 +675,9 @@ export function SettingsView({
                   disabled={
                     !libId.trim() ||
                     !libName.trim() ||
-                    (libKind !== 'timeline_year' && !libDir.trim())
+                    (libKind !== 'timeline_year' &&
+                      libKind !== 'books' &&
+                      !libDir.trim())
                   }
                 >
                   Add library

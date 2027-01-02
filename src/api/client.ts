@@ -3,6 +3,10 @@ import type {
   AlbumPreviewsResponse,
   AlbumSummary,
   Auth,
+  BookDetailResponse,
+  BooksListResponse,
+  BooksStatsResponse,
+  CinemaItem,
   CinemaTitle,
   CinemaTitleDetailResponse,
   ClientMediaCapabilities,
@@ -320,6 +324,25 @@ export function createClient(
         `/api/cinema/items/${encodeURIComponent(itemId)}/progress`,
         progress,
       ),
+    radioContinue: (seriesId?: string, limit = 12) =>
+      request<{ items: CinemaItem[] }>(
+        `/api/radio/continue${buildQuery({ series: seriesId, limit })}`,
+      ),
+
+    books: (params?: QueryParams) =>
+      request<BooksListResponse>(`/api/books${buildQuery(params)}`),
+    seriesBooks: (seriesId: string, params?: QueryParams) =>
+      request<BooksListResponse>(
+        `/api/series/${encodeURIComponent(seriesId)}/books${buildQuery(params)}`,
+      ),
+    booksStats: (seriesId?: string) =>
+      request<BooksStatsResponse>(
+        seriesId
+          ? `/api/series/${encodeURIComponent(seriesId)}/books/stats`
+          : '/api/books/stats',
+      ),
+    book: (id: string) =>
+      request<BookDetailResponse>(`/api/books/${encodeURIComponent(id)}`),
 
     models: (params?: QueryParams) =>
       request<PageResult<Model>>(`/api/models${buildQuery(params)}`),
@@ -424,3 +447,16 @@ export const timelineRawUrl = (assetId: string) =>
 
 export const timelineStreamUrl = (assetId: string, download = false) =>
   `/api/timeline/assets/${encodeURIComponent(assetId)}/stream${download ? '?download=1' : ''}`;
+
+export const bookCoverUrl = (bookId: string, version?: number | null) =>
+  `/api/books/${encodeURIComponent(bookId)}/cover${version ? `?v=${version}` : ''}`;
+
+export const bookFileDownloadUrl = (
+  bookId: string,
+  fileId: string,
+  inline = false,
+) =>
+  `/api/books/${encodeURIComponent(bookId)}/files/${encodeURIComponent(fileId)}/download${inline ? '?inline=1' : ''}`;
+
+export const attachmentUrl = (attId: string, download = false) =>
+  `/api/cinema/attachments/${encodeURIComponent(attId)}${download ? '?download=1' : ''}`;

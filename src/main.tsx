@@ -12,6 +12,11 @@ import {
   AvatarFallback,
   AvatarImage,
   ContentIsland,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
   LinkProvider,
   Sidebar,
   SidebarBrand,
@@ -45,12 +50,14 @@ import {
 import { LoadingScreen } from '@nocoo/basalt/components/loading-screen';
 import {
   ArrowUp,
+  BookOpen,
   Bookmark,
   Calendar,
   Camera,
   Film,
   GraduationCap,
   Heart,
+  Radio,
   RefreshCw,
   Search,
   Settings as SettingsIcon,
@@ -69,10 +76,14 @@ import type {
   AlbumDetail,
   AlbumSummary,
   AuthUser,
+  Book,
+  BookDetailResponse,
+  CinemaItem,
   CinemaTitle,
   CinemaTitleDetailResponse,
   ImageItem,
   LightboxPhoto,
+  MediaAttachment,
   Model,
   ModelDetailResponse,
   Series,
@@ -83,6 +94,7 @@ import type {
   TimelineEventDetailResponse,
 } from './api/types';
 import {
+  type MiniAudioState,
   type NavMode,
   type NavigationSnapshot,
   type Route,
@@ -94,6 +106,7 @@ import {
   computeFabDodgeOffset,
   createBrowserHistoryAdapter,
   createHistoryRouter,
+  createMiniAudioState,
   createPageStateCache,
   curationViewModel,
   emptyArchive,
@@ -109,7 +122,9 @@ import {
   CurationProvider,
   useCurationSummary,
 } from './components/curation-context';
+import { BookDetailModal } from './components/books-ui';
 import { GlobalSearch } from './components/GlobalSearch';
+import { MiniAudioPlayer } from './components/MiniAudioPlayer';
 import { AlbumSkeleton, Loading, issue } from './components/ui';
 import { CinemaPlayer, type PlaybackSource } from './components/CinemaPlayer';
 import { PinView } from './views/PinView';
@@ -122,6 +137,11 @@ import { CinemaView } from './views/CinemaView';
 import { CinemaTitleView } from './views/CinemaTitleView';
 import { TimelineView } from './views/TimelineView';
 import { TimelineEventView } from './views/TimelineEventView';
+import { BooksView } from './views/BooksView';
+import { CoursesView } from './views/CoursesView';
+import { CourseTitleView } from './views/CourseTitleView';
+import { RadioView } from './views/RadioView';
+import { RadioTitleView } from './views/RadioTitleView';
 import { LightboxView } from './views/LightboxView';
 import { SearchView } from './views/SearchView';
 import { SettingsView } from './views/SettingsView';
@@ -288,6 +308,13 @@ function App() {
     useState<TimelineEventDetailResponse | null>(null);
   const [album, setAlbum] = useState<AlbumDetail | null>(null);
   const [playerSource, setPlayerSource] = useState<PlaybackSource | null>(null);
+  const [miniAudio, setMiniAudio] = useState<MiniAudioState | null>(null);
+  const [attachmentImageModal, setAttachmentImageModal] =
+    useState<MediaAttachment | null>(null);
+  const [bookModalOpen, setBookModalOpen] = useState(false);
+  const [bookModalDetail, setBookModalDetail] =
+    useState<BookDetailResponse | null>(null);
+  const [bookModalLoading, setBookModalLoading] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxSession | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanRevision, setScanRevision] = useState(0);
@@ -769,23 +796,55 @@ function App() {
     async (config: {
       id: string;
       name: string;
-      domain?: 'cinema' | 'timeline';
+      domain?: 'cinema' | 'timeline' | 'books' | 'courses' | 'radio';
       uiPreset: SeriesUiPreset;
       rootId: string | null;
       dir: string;
-      kind: 'cinema_folder' | 'cinema_tv' | 'timeline_year';
+      kind:
+        | 'cinema_folder'
+        | 'cinema_tv'
+        | 'timeline_year'
+        | 'books'
+        | 'courses'
+        | 'radio';
       group: string;
     }) => {
       try {
-        const isTimeline =
-          config.domain === 'timeline' || config.kind === 'timeline_year';
+        const domain =
+          config.domain ||
+          (config.kind === 'timeline_year'
+            ? 'timeline'
+            : config.kind === 'books'
+              ? 'books'
+              : config.kind === 'courses'
+                ? 'courses'
+                : config.kind === 'radio'
+                  ? 'radio'
+                  : 'cinema');
+        const adapter =
+          domain === 'timeline'
+            ? 'timeline'
+            : domain === 'books'
+              ? 'books'
+              : domain === 'courses'
+                ? 'courses'
+                : domain === 'radio'
+                  ? 'radio'
+                  : 'cinema';
+        const uiPreset: SeriesUiPreset =
+          domain === 'timeline' ||
+          domain === 'books' ||
+          domain === 'courses' ||
+          domain === 'radio'
+            ? domain
+            : config.uiPreset;
         await client.saveSeries({
           id: config.id,
           name: config.name,
-          domain: isTimeline ? 'timeline' : 'cinema',
-          uiPreset: isTimeline ? 'timeline' : config.uiPreset,
+          domain,
+          uiPreset,
           rootId: config.rootId,
-          adapter: isTimeline ? 'timeline' : 'cinema',
+          adapter,
           enabled: true,
           sources: [
             {
@@ -796,9 +855,7 @@ function App() {
           ],
         });
         await refreshConfigAndArchive();
-        toast.success(
-          isTimeline ? 'Timeline library added' : 'Cinema library added',
-        );
+        toast.success(`${config.name} library added`);
         setScanning(true);
         try {
           await client.scan(config.id);
@@ -841,7 +898,13 @@ function App() {
 
   const openSeries = useCallback(
     (s: Series, mode: NavMode = 'push') => {
-      if (s.domain === 'cinema') {
+      if (s.domain === 'books') {
+        navigate({ page: 'books', id: s.id }, mode);
+      } else if (s.domain === 'courses') {
+        navigate({ page: 'courses', id: s.id }, mode);
+      } else if (s.domain === 'radio') {
+        navigate({ page: 'radio', id: s.id }, mode);
+      } else if (s.domain === 'cinema') {
         navigate({ page: 'cinema', id: s.id }, mode);
       } else if (s.domain === 'timeline') {
         navigate({ page: 'timeline', id: s.id, view: 'waterfall' }, mode);
@@ -902,9 +965,41 @@ function App() {
   const openTitle = useCallback(
     (t: CinemaTitle | string) => {
       const id = typeof t === 'string' ? t : t.id;
-      navigate({ page: 'title', id }, 'push');
+      if (typeof t !== 'string' && t.domain === 'courses') {
+        navigate({ page: 'course_title', id }, 'push');
+      } else if (typeof t !== 'string' && t.domain === 'radio') {
+        navigate({ page: 'radio_title', id }, 'push');
+      } else {
+        navigate({ page: 'title', id }, 'push');
+      }
     },
     [navigate],
+  );
+
+  const openBookDetail = useCallback(
+    (b: Book) => {
+      setBookModalDetail({
+        book: b,
+        files: [],
+        series:
+          archiveData.series.find((s) => s.id === b.series) || ({} as Series),
+      });
+      setBookModalOpen(true);
+      setBookModalLoading(true);
+      void client
+        .book(b.id)
+        .then((res) => setBookModalDetail(res))
+        .catch(handleError)
+        .finally(() => setBookModalLoading(false));
+    },
+    [archiveData.series, handleError],
+  );
+
+  const startAudioPlayback = useCallback(
+    (item: CinemaItem, playlist: CinemaItem[], posterUrl?: string | null) => {
+      setMiniAudio(createMiniAudioState(item, playlist, posterUrl));
+    },
+    [],
   );
 
   const openModel = useCallback(
@@ -974,8 +1069,16 @@ function App() {
 
   const enabledSeries = archiveData.series.filter((s) => s.enabled);
   const visualSeries = enabledSeries.filter(
-    (s) => s.domain !== 'cinema' && s.domain !== 'timeline',
+    (s) =>
+      s.domain !== 'cinema' &&
+      s.domain !== 'timeline' &&
+      s.domain !== 'books' &&
+      s.domain !== 'courses' &&
+      s.domain !== 'radio',
   );
+  const booksSeries = enabledSeries.filter((s) => s.domain === 'books');
+  const coursesSeries = enabledSeries.filter((s) => s.domain === 'courses');
+  const radioSeries = enabledSeries.filter((s) => s.domain === 'radio');
   const cinemaSeries = enabledSeries.filter((s) => s.domain === 'cinema');
   const timelineSeries = enabledSeries.filter((s) => s.domain === 'timeline');
   const defaultSeriesId =
@@ -983,14 +1086,20 @@ function App() {
   const activeSeriesId =
     route.page === 'series'
       ? route.id || defaultSeriesId
-      : route.page === 'cinema'
+      : route.page === 'cinema' ||
+          route.page === 'books' ||
+          route.page === 'courses' ||
+          route.page === 'radio'
         ? route.id
         : route.page === 'timeline'
           ? route.id
           : route.page === 'timeline_event' &&
               loadedTimelineEvent?.event.id === route.id
             ? loadedTimelineEvent.event.series
-            : route.page === 'title' && loadedTitle?.title.id === route.id
+            : (route.page === 'title' ||
+                  route.page === 'course_title' ||
+                  route.page === 'radio_title') &&
+                loadedTitle?.title.id === route.id
               ? loadedTitle.title.series
               : route.page === 'model' && route.series
                 ? route.series
@@ -1004,6 +1113,12 @@ function App() {
     trail.push({ label: 'Models' });
   } else if (route.page === 'series') {
     trail.push({ label: activeSeries?.name || 'Archive' });
+  } else if (route.page === 'books') {
+    trail.push({ label: activeSeries?.name || 'Books' });
+  } else if (route.page === 'courses') {
+    trail.push({ label: activeSeries?.name || 'Courses' });
+  } else if (route.page === 'radio') {
+    trail.push({ label: activeSeries?.name || 'Radio' });
   } else if (route.page === 'cinema') {
     trail.push({ label: activeSeries?.name || 'Cinema' });
   } else if (route.page === 'timeline') {
@@ -1035,6 +1150,26 @@ function App() {
       trail.push({ label: loadedTitle.title.title });
     } else {
       trail.push({ label: 'Cinema' });
+    }
+  } else if (route.page === 'course_title') {
+    if (loadedTitle?.title.id === route.id) {
+      trail.push({
+        label: loadedTitle.title.seriesName,
+        href: formatRoute({ page: 'courses', id: loadedTitle.title.series }),
+      });
+      trail.push({ label: loadedTitle.title.title });
+    } else {
+      trail.push({ label: 'Courses' });
+    }
+  } else if (route.page === 'radio_title') {
+    if (loadedTitle?.title.id === route.id) {
+      trail.push({
+        label: loadedTitle.title.seriesName,
+        href: formatRoute({ page: 'radio', id: loadedTitle.title.series }),
+      });
+      trail.push({ label: loadedTitle.title.title });
+    } else {
+      trail.push({ label: 'Radio' });
     }
   } else if (route.page === 'model') {
     if (route.series && activeSeries) {
@@ -1087,7 +1222,12 @@ function App() {
             : null,
         title:
           loadedTitle &&
-          loadedTitle.title.id === (route.page === 'title' ? route.id : '')
+          loadedTitle.title.id ===
+            (route.page === 'title' ||
+            route.page === 'course_title' ||
+            route.page === 'radio_title'
+              ? route.id
+              : '')
             ? {
                 series: loadedTitle.title.series,
                 seriesName: loadedTitle.title.seriesName,
@@ -1172,6 +1312,67 @@ function App() {
       </div>
 
       <SidebarNav aria-label="Studio navigation">
+        {booksSeries.length > 0 && (
+          <SidebarGroup label="Books" count={booksSeries.length}>
+            {booksSeries.map((item) => (
+              <SidebarItem
+                key={item.id}
+                icon={
+                  <BookOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+                }
+                label={item.name}
+                count={item.books || 0}
+                active={activeSeriesId === item.id && route.page === 'books'}
+                onClick={() => navigate({ page: 'books', id: item.id }, 'root')}
+              />
+            ))}
+          </SidebarGroup>
+        )}
+
+        {coursesSeries.length > 0 && (
+          <SidebarGroup label="Courses" count={coursesSeries.length}>
+            {coursesSeries.map((item) => (
+              <SidebarItem
+                key={item.id}
+                icon={
+                  <GraduationCap
+                    size={16}
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                }
+                label={item.name}
+                count={item.titles || 0}
+                active={
+                  activeSeriesId === item.id &&
+                  (route.page === 'courses' || route.page === 'course_title')
+                }
+                onClick={() =>
+                  navigate({ page: 'courses', id: item.id }, 'root')
+                }
+              />
+            ))}
+          </SidebarGroup>
+        )}
+
+        {radioSeries.length > 0 && (
+          <SidebarGroup label="Radio" count={radioSeries.length}>
+            {radioSeries.map((item) => (
+              <SidebarItem
+                key={item.id}
+                icon={<Radio size={16} strokeWidth={1.5} aria-hidden="true" />}
+                label={item.name}
+                count={item.titles || 0}
+                active={
+                  activeSeriesId === item.id &&
+                  (route.page === 'radio' || route.page === 'radio_title')
+                }
+                onClick={() => navigate({ page: 'radio', id: item.id }, 'root')}
+              />
+            ))}
+          </SidebarGroup>
+        )}
+
         {cinemaSeries.length > 0 && (
           <SidebarGroup label="Cinema" count={cinemaSeries.length}>
             {cinemaSeries.map((item) => (
@@ -1302,7 +1503,10 @@ function App() {
         aria-hidden={lightbox ? 'true' : undefined}
         style={{ display: 'contents' }}
       >
-        <AppShell layout="workspace" className="folio-shell">
+        <AppShell
+          layout="workspace"
+          className={miniAudio ? 'folio-shell has-mini-audio' : 'folio-shell'}
+        >
           <AppSkipLink href="#main-content">Skip to content</AppSkipLink>
 
           {!isMobile ? (
@@ -1395,6 +1599,86 @@ function App() {
                     onScan={scan}
                     onError={handleError}
                     onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'books' ? (
+                  <BooksView
+                    key={route.id}
+                    client={client}
+                    archive={archiveData}
+                    seriesId={route.id}
+                    scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    onScan={scan}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'courses' ? (
+                  <CoursesView
+                    key={route.id}
+                    client={client}
+                    archive={archiveData}
+                    seriesId={route.id}
+                    scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    onOpenTitle={(t) =>
+                      navigate({ page: 'course_title', id: t.id }, 'push')
+                    }
+                    onScan={scan}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'course_title' ? (
+                  <CourseTitleView
+                    key={route.id}
+                    client={client}
+                    titleId={route.id}
+                    scanRevision={scanRevision}
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    onPlayItem={(item, playlist) => {
+                      openVideoPlayer({ kind: 'cinema', item, playlist });
+                    }}
+                    onOpenAttachmentImage={setAttachmentImageModal}
+                    onLoaded={setLoadedTitle}
+                    onError={handleError}
+                  />
+                ) : route.page === 'radio' ? (
+                  <RadioView
+                    key={route.id}
+                    client={client}
+                    archive={archiveData}
+                    seriesId={route.id}
+                    scanRevision={scanRevision}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    onOpenTitle={(t) =>
+                      navigate({ page: 'radio_title', id: t.id }, 'push')
+                    }
+                    onPlayAudio={startAudioPlayback}
+                    onScan={scan}
+                    onError={handleError}
+                    onScrollTop={() => scrollIslandTop('smooth')}
+                  />
+                ) : route.page === 'radio_title' ? (
+                  <RadioTitleView
+                    key={route.id}
+                    client={client}
+                    titleId={route.id}
+                    scanRevision={scanRevision}
+                    activeAudioItemId={
+                      miniAudio?.queue[miniAudio.currentIndex]?.item.id || null
+                    }
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    onPlayAudio={startAudioPlayback}
+                    onOpenAttachmentImage={setAttachmentImageModal}
+                    onLoaded={setLoadedTitle}
+                    onError={handleError}
                   />
                 ) : route.page === 'cinema' ? (
                   <CinemaView
@@ -1576,6 +1860,7 @@ function App() {
                     onOpenSeries={(s) => openSeries(s, 'push')}
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
+                    onOpenBook={openBookDetail}
                     onOpenTimelineEvent={openTimelineEvent}
                     onOpenTimelineAsset={openTimelineAssetAny}
                     onOpenAlbum={openAlbum}
@@ -1609,6 +1894,7 @@ function App() {
                     onOpenSeries={(s) => openSeries(s, 'push')}
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
+                    onOpenBook={openBookDetail}
                     onOpenTimelineEvent={openTimelineEvent}
                     onOpenTimelineAsset={openTimelineAssetAny}
                     onOpenAlbum={openAlbum}
@@ -1641,7 +1927,7 @@ function App() {
                     onDeleteSeries={deleteSeries}
                   />
                 ) : (
-                  <Loading />
+                  <Loading variant="gallery" />
                 )}
               </ContentIsland>
               <ScrollTopFab containerRef={islandFrameRef} />
@@ -1657,6 +1943,7 @@ function App() {
         onSelectSeries={(s) => openSeries(s, 'push')}
         onSelectModel={(m) => openModel(m)}
         onSelectTitle={openTitle}
+        onSelectBook={openBookDetail}
         onSelectTimelineEvent={(ev) => openTimelineEvent(ev.id)}
         onSelectTimelineAsset={openTimelineAssetAny}
         onSelectAlbum={openAlbum}
@@ -1746,6 +2033,82 @@ function App() {
             if (document.fullscreenElement)
               void document.exitFullscreen().catch(() => {});
           }}
+        />
+      )}
+
+      <BookDetailModal
+        open={bookModalOpen}
+        onOpenChange={setBookModalOpen}
+        detail={bookModalDetail}
+        loading={bookModalLoading}
+      />
+
+      <Dialog
+        open={Boolean(attachmentImageModal)}
+        onOpenChange={(open) => {
+          if (!open) setAttachmentImageModal(null);
+        }}
+      >
+        <DialogContent className="attachment-preview-dialog">
+          {attachmentImageModal && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{attachmentImageModal.filename}</DialogTitle>
+                <DialogDescription>Companion visual material</DialogDescription>
+              </DialogHeader>
+              <div className="attachment-preview-stage">
+                <img
+                  src={attachmentImageModal.url}
+                  alt={attachmentImageModal.filename}
+                />
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {miniAudio && (
+        <MiniAudioPlayer
+          client={client}
+          state={miniAudio}
+          onChangeIndex={(currentIndex) =>
+            setMiniAudio((prev) => (prev ? { ...prev, currentIndex } : null))
+          }
+          onOpenShow={(titleId) =>
+            navigate({ page: 'radio_title', id: titleId }, 'push')
+          }
+          onOpenAttachmentImage={setAttachmentImageModal}
+          onProgressSynced={(itemId, positionSec, durationSec, completed) => {
+            const nextProgress = {
+              positionSec,
+              durationSec,
+              completed,
+              updatedAt: Date.now(),
+            };
+            setMiniAudio((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    queue: prev.queue.map((q) =>
+                      q.item.id === itemId
+                        ? { ...q, item: { ...q.item, progress: nextProgress } }
+                        : q,
+                    ),
+                  }
+                : null,
+            );
+            setLoadedTitle((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    items: prev.items.map((p) =>
+                      p.id === itemId ? { ...p, progress: nextProgress } : p,
+                    ),
+                  }
+                : null,
+            );
+          }}
+          onClose={() => setMiniAudio(null)}
         />
       )}
 

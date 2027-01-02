@@ -997,6 +997,9 @@ export class MetadataService {
         status: 404,
       });
     }
+    if (detail.series?.domain && detail.series.domain !== 'cinema') {
+      return { status: detail.title.matchStatus, detail, artworkDownloaded: 0 };
+    }
     if (detail.title.metadataLocked && !force) {
       return { status: detail.title.matchStatus, detail, artworkDownloaded: 0 };
     }

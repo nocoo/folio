@@ -7,8 +7,8 @@ export function modelDetailViewModel(client: Client) {
   };
 }
 
-export const plural = (count: number, word: string) =>
-  `${count.toLocaleString('en-US')} ${count === 1 || word.endsWith('s') ? word : `${word}s`}`;
+export const plural = (count: number, word: string, pluralWord?: string) =>
+  `${count.toLocaleString('en-US')} ${count === 1 ? word : (pluralWord ?? (word.endsWith('s') ? word : `${word}s`))}`;
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;
 

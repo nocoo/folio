@@ -14,3 +14,5 @@ export * from './navigationViewModel';
 export * from './cinemaViewModel';
 export * from './playerViewModel';
 export * from './timelineViewModel';
+export * from './booksViewModel';
+export * from './audioPlayerViewModel';

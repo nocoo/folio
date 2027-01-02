@@ -17,8 +17,10 @@ const photoCacheDir = path.resolve(
 const mediaRoot = path.join(fixtureRoot, 'media');
 const moviesRoot = path.join(fixtureRoot, 'movies');
 const timelineRoot = path.join(fixtureRoot, 'timeline');
+const booksRoot = path.join(fixtureRoot, 'books');
+const learningRoot = path.join(fixtureRoot, 'learning');
 const dataDir = path.join(fixtureRoot, 'data');
-const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v10');
+const markerFile = path.join(fixtureRoot, '.ready-studio-sqlite-v11');
 const port = Number(process.env.PORT || 7074);
 const host = process.env.HOST || '127.0.0.1';
 const shouldReset = process.argv.includes('--reset');
@@ -135,6 +137,270 @@ async function createSampleMp4(filePath, durationSec = 8) {
   } catch {
     await fs.writeFile(filePath, 'mock-mp4-fallback');
   }
+}
+
+async function createSampleMp3(filePath, durationSec = 8) {
+  try {
+    await execFileAsync(process.env.FFMPEG_BIN || 'ffmpeg', [
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      `sine=frequency=523.25:duration=${durationSec}`,
+      '-c:a',
+      'libmp3lame',
+      '-b:a',
+      '96k',
+      filePath,
+    ]);
+  } catch {
+    await fs.writeFile(
+      filePath,
+      Buffer.concat([
+        Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'),
+        Buffer.alloc(128, 0xff),
+      ]),
+    );
+  }
+}
+
+function buildStoredZip(entries) {
+  const localChunks = [];
+  const centralChunks = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const data = Buffer.isBuffer(entry.data)
+      ? entry.data
+      : Buffer.from(entry.data, 'utf8');
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(0, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+
+    localChunks.push(local, data);
+    centralChunks.push(central);
+    offset += local.length + data.length;
+  }
+
+  const centralDir = Buffer.concat(centralChunks);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localChunks, centralDir, eocd]);
+}
+
+function buildSyntheticEpub({ title, author, publisher, language, coverJpeg }) {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>${title}</dc:title>
+    <dc:creator>${author}</dc:creator>
+    <dc:publisher>${publisher}</dc:publisher>
+    <dc:language>${language}</dc:language>
+  </metadata>
+  <manifest>
+    <item id="cover-img" href="images/cover.jpg" media-type="image/jpeg" properties="cover-image"/>
+  </manifest>
+</package>`;
+  return buildStoredZip([
+    { name: 'mimetype', data: 'application/epub+zip' },
+    { name: 'META-INF/container.xml', data: containerXml },
+    { name: 'OEBPS/content.opf', data: opf },
+    { name: 'OEBPS/images/cover.jpg', data: coverJpeg },
+  ]);
+}
+
+async function seedBooksFixture(rootDir, photoPool) {
+  await fs.mkdir(rootDir, { recursive: true });
+  await fs.writeFile(
+    path.join(rootDir, 'README.md'),
+    '# Synthetic Books Fixture\n',
+  );
+
+  const mockPdf = Buffer.from(
+    '%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n',
+  );
+
+  const romeDir = path.join(rootDir, 'History', 'Ancient Rome');
+  await fs.mkdir(romeDir, { recursive: true });
+  await fs.writeFile(
+    path.join(romeDir, 'Ancient Rome.epub'),
+    buildSyntheticEpub({
+      title: 'The Rise of Ancient Rome',
+      author: 'Marcus Aurelius',
+      publisher: 'Classical Press',
+      language: 'en',
+      coverJpeg: photoPool[0],
+    }),
+  );
+  await fs.writeFile(path.join(romeDir, 'cover.jpg'), photoPool[1]);
+
+  const chronDir = path.join(rootDir, 'History', 'World Chronicles (3 Vols)');
+  await fs.mkdir(chronDir, { recursive: true });
+  await fs.writeFile(path.join(chronDir, 'Vol.01 Early Era.pdf'), mockPdf);
+  await fs.writeFile(path.join(chronDir, 'Vol.02 Middle Era.pdf'), mockPdf);
+  await fs.writeFile(path.join(chronDir, 'Vol.03 Modern Era.pdf'), mockPdf);
+
+  const silkDir = path.join(rootDir, 'History', 'Silk Road Notes');
+  await fs.mkdir(silkDir, { recursive: true });
+  await fs.writeFile(path.join(silkDir, 'Silk Road Notes.pdf'), mockPdf);
+
+  const quantumDir = path.join(rootDir, 'Science', 'Quantum Primer');
+  await fs.mkdir(quantumDir, { recursive: true });
+  await fs.writeFile(
+    path.join(quantumDir, 'Quantum Primer.epub'),
+    buildSyntheticEpub({
+      title: 'Quantum Primer for Curious Minds',
+      author: 'Dr. Clara Lin',
+      publisher: 'Folio Science',
+      language: 'en',
+      coverJpeg: photoPool[2 % photoPool.length],
+    }),
+  );
+
+  const comicDir = path.join(rootDir, 'Comics', 'Star Runner');
+  await fs.mkdir(comicDir, { recursive: true });
+  await fs.writeFile(path.join(comicDir, 'Vol.01.pdf'), mockPdf);
+  await fs.writeFile(path.join(comicDir, 'Vol.02.pdf'), mockPdf);
+  await fs.writeFile(path.join(comicDir, 'cover.png'), fixturePng(320));
+}
+
+async function seedLearningFixture(rootDir, photoPool, sampleMp4) {
+  const sampleMp3 = path.join(rootDir, '.sample-radio.mp3');
+  await fs.mkdir(rootDir, { recursive: true });
+  await createSampleMp3(sampleMp3, 8);
+  const mp3Buf = await fs.readFile(sampleMp3);
+  await fs.rm(sampleMp3, { force: true });
+
+  const mockPdf = Buffer.from(
+    '%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n',
+  );
+  const mockZip = buildStoredZip([
+    { name: 'starter.txt', data: 'Starter exercise assets\n' },
+  ]);
+
+  // Courses (Contract E1)
+  const typoDir = path.join(rootDir, 'courses', 'Intro to Typography');
+  await fs.mkdir(typoDir, { recursive: true });
+  await fs.copyFile(sampleMp4, path.join(typoDir, '01_Foundations.mp4'));
+  await fs.writeFile(path.join(typoDir, '01_Foundations.pdf'), mockPdf);
+  await fs.copyFile(sampleMp4, path.join(typoDir, '02_Grid_Systems.mp4'));
+  await fs.writeFile(path.join(typoDir, '02_Grid_Systems.pdf'), mockPdf);
+  await fs.writeFile(
+    path.join(typoDir, 'cover.jpg'),
+    photoPool[3 % photoPool.length],
+  );
+
+  const workshopDir = path.join(rootDir, 'courses', 'Video Editing Workshop');
+  await fs.mkdir(path.join(workshopDir, '01_Basics'), { recursive: true });
+  await fs.mkdir(path.join(workshopDir, '02_Color_Grading'), {
+    recursive: true,
+  });
+  await fs.copyFile(
+    sampleMp4,
+    path.join(workshopDir, '01_Basics', '01_Interface.mp4'),
+  );
+  await fs.copyFile(
+    sampleMp4,
+    path.join(workshopDir, '01_Basics', '02_Cutting.mp4'),
+  );
+  await fs.writeFile(
+    path.join(workshopDir, '01_Basics', 'Assets.zip'),
+    mockZip,
+  );
+  await fs.copyFile(
+    sampleMp4,
+    path.join(workshopDir, '02_Color_Grading', '01_Color_Wheels.mp4'),
+  );
+  await fs.writeFile(
+    path.join(workshopDir, '02_Color_Grading', 'Slides.pdf'),
+    mockPdf,
+  );
+
+  // Radio (Contract E2)
+  const techDir = path.join(rootDir, 'audio', 'Tech Weekly Brief');
+  await fs.mkdir(techDir, { recursive: true });
+  await fs.writeFile(path.join(techDir, '01_AI_Chips.mp3'), mp3Buf);
+  await fs.writeFile(path.join(techDir, '01_AI_Chips.pdf'), mockPdf);
+  await fs.writeFile(path.join(techDir, '02_Cloud_Costs.mp3'), mp3Buf);
+  await fs.writeFile(path.join(techDir, '02_Cloud_Costs.pdf'), mockPdf);
+  await fs.writeFile(
+    path.join(techDir, 'cover.jpg'),
+    photoPool[4 % photoPool.length],
+  );
+
+  const clubDir = path.join(rootDir, 'audio', 'Classic Reading Club');
+  await fs.mkdir(path.join(clubDir, '2024'), { recursive: true });
+  await fs.mkdir(path.join(clubDir, '2025'), { recursive: true });
+  await fs.writeFile(
+    path.join(clubDir, '2024', '0712_Urban_History.mp3'),
+    mp3Buf,
+  );
+  await fs.writeFile(
+    path.join(clubDir, '2024', '0712_Urban_History.png'),
+    fixturePng(420),
+  );
+  await fs.writeFile(
+    path.join(clubDir, '2024', '0801_Ocean_Trade.mp3'),
+    mp3Buf,
+  );
+  await fs.writeFile(
+    path.join(clubDir, '2024', '0801_Ocean_Trade.jpg'),
+    photoPool[5 % photoPool.length],
+  );
+  await fs.writeFile(
+    path.join(clubDir, '2025', '0101_New_Beginnings.mp3'),
+    mp3Buf,
+  );
+  await fs.writeFile(
+    path.join(clubDir, '2025', '0101_New_Beginnings.pdf'),
+    mockPdf,
+  );
 }
 
 async function createSampleMkv(srcMp4, dstMkv) {
@@ -493,6 +759,10 @@ async function seedFixture() {
 
   // Multi-year Timeline synthetic archive mirroring Contract C (year -> event -> photos/live/raw/videos).
   await seedTimelineFixture(timelineRoot, photoPool, sampleMp4);
+
+  // Books Contract D + Learning (Courses Contract E1 / Radio Contract E2) fixtures.
+  await seedBooksFixture(booksRoot, photoPool);
+  await seedLearningFixture(learningRoot, photoPool, sampleMp4);
 
   await fs.writeFile(markerFile, `${new Date().toISOString()}\n`);
   return true;
@@ -1223,11 +1493,56 @@ if (seeded || !server.folio.repo.getRoot('timeline')) {
     sources: [{ dir: '.', kind: 'timeline_year', group: 'Timeline' }],
   });
 }
+if (seeded || !server.folio.repo.getRoot('books')) {
+  server.folio.repo.upsertRoot({
+    id: 'books',
+    name: 'Books',
+    path: booksRoot,
+  });
+  server.folio.repo.upsertSeries({
+    id: 'books',
+    name: 'Books',
+    domain: 'books',
+    uiPreset: 'books',
+    rootId: 'books',
+    adapter: 'books',
+    enabled: true,
+    sources: [{ dir: '.', kind: 'books', group: 'Books' }],
+  });
+}
+if (seeded || !server.folio.repo.getRoot('learning')) {
+  server.folio.repo.upsertRoot({
+    id: 'learning',
+    name: 'Learning',
+    path: learningRoot,
+  });
+  server.folio.repo.upsertSeries({
+    id: 'courses',
+    name: 'Courses',
+    domain: 'courses',
+    uiPreset: 'courses',
+    rootId: 'learning',
+    adapter: 'courses',
+    enabled: true,
+    sources: [{ dir: 'courses', kind: 'courses', group: 'Courses' }],
+  });
+  server.folio.repo.upsertSeries({
+    id: 'radio',
+    name: 'Radio',
+    domain: 'radio',
+    uiPreset: 'radio',
+    rootId: 'learning',
+    adapter: 'radio',
+    enabled: true,
+    sources: [{ dir: 'audio', kind: 'radio', group: 'Radio' }],
+  });
+}
 if (
   seeded ||
   server.folio.repo.listAlbums().total === 0 ||
   server.folio.repo.listCinemaTitles().total === 0 ||
-  server.folio.repo.listTimelineEvents().total === 0
+  server.folio.repo.listTimelineEvents().total === 0 ||
+  server.folio.repo.listBooks().total === 0
 ) {
   await server.folio.refresh();
 }

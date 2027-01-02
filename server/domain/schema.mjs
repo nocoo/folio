@@ -1,4 +1,4 @@
-export const schemaVersion = 9;
+export const schemaVersion = 10;
 
 export const ENTITY_TYPES = Object.freeze([
   'series',
@@ -10,11 +10,19 @@ export const ENTITY_TYPES = Object.freeze([
   'media_item',
   'timeline_event',
   'timeline_asset',
+  'book',
 ]);
 
 export const CURATION_ACTIONS = Object.freeze(['like', 'mark']);
 
-export const VALID_DOMAINS = Object.freeze(['visual', 'cinema', 'timeline']);
+export const VALID_DOMAINS = Object.freeze([
+  'visual',
+  'cinema',
+  'timeline',
+  'books',
+  'courses',
+  'radio',
+]);
 
 export const VALID_UI_PRESETS = Object.freeze([
   'visual',
@@ -23,6 +31,9 @@ export const VALID_UI_PRESETS = Object.freeze([
   'education',
   'children',
   'timeline',
+  'books',
+  'courses',
+  'radio',
 ]);
 
 export const VALID_SOURCE_KINDS = Object.freeze([
@@ -32,6 +43,9 @@ export const VALID_SOURCE_KINDS = Object.freeze([
   'cinema_folder',
   'cinema_tv',
   'timeline_year',
+  'books',
+  'courses',
+  'radio',
 ]);
 
 export const VALID_ADAPTERS = Object.freeze([
@@ -39,6 +53,9 @@ export const VALID_ADAPTERS = Object.freeze([
   'generic',
   'cinema',
   'timeline',
+  'books',
+  'courses',
+  'radio',
 ]);
 
 export const VALID_TITLE_KINDS = Object.freeze(['movie', 'collection', 'show']);
@@ -48,6 +65,14 @@ export const VALID_TIMELINE_ASSET_KINDS = Object.freeze([
   'live_photo',
   'raw_photo',
   'video',
+]);
+
+export const VALID_ATTACHMENT_KINDS = Object.freeze([
+  'pdf',
+  'image',
+  'archive',
+  'document',
+  'other',
 ]);
 
 const integer = (value) => Number.isInteger(value) && value >= 0;
@@ -102,7 +127,13 @@ export function SeriesConfig(value) {
       ? 'movie'
       : domain === 'timeline'
         ? 'timeline'
-        : 'visual');
+        : domain === 'books'
+          ? 'books'
+          : domain === 'courses'
+            ? 'courses'
+            : domain === 'radio'
+              ? 'radio'
+              : 'visual');
   requireValue(VALID_UI_PRESETS.includes(uiPreset), 'uiPreset');
   const adapter =
     value.adapter ??
@@ -110,7 +141,13 @@ export function SeriesConfig(value) {
       ? 'cinema'
       : domain === 'timeline'
         ? 'timeline'
-        : 'generic');
+        : domain === 'books'
+          ? 'books'
+          : domain === 'courses'
+            ? 'courses'
+            : domain === 'radio'
+              ? 'radio'
+              : 'generic');
   requireValue(VALID_ADAPTERS.includes(adapter), 'adapter');
   if (
     value.rootId !== undefined &&

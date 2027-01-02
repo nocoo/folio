@@ -1,7 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
-import { Bookmark, Heart } from '@nocoo/basalt/icons';
+import {
+  BookOpen,
+  Bookmark,
+  Calendar,
+  Clapperboard,
+  Film,
+  FolderOpen,
+  Heart,
+  Image as ImageIcon,
+  Layers,
+  Users,
+} from '@nocoo/basalt/icons';
 import {
   type Client,
   THUMB_MEDIUM,
@@ -10,6 +21,7 @@ import {
 } from '../api/client';
 import type {
   AlbumSummary,
+  Book,
   CinemaTitle,
   CurationAction,
   EntityType,
@@ -42,10 +54,14 @@ import {
   CurationActions,
   FolioPageHeader,
   GalleryCard,
+  HorizontalScrollStrip,
   Loading,
   PageBar,
+  type StatStripItem,
+  format,
   issue,
 } from '../components/ui';
+import { BookCard } from '../components/books-ui';
 import { CinemaCard } from '../components/cinema-ui';
 import { TimelineEventCard } from '../components/TimelineEventCard';
 
@@ -75,6 +91,7 @@ export function CurationView({
   onOpenSeries,
   onOpenModel,
   onOpenTitle,
+  onOpenBook,
   onOpenTimelineEvent,
   onOpenTimelineAsset,
   onOpenAlbum,
@@ -92,6 +109,7 @@ export function CurationView({
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
   onOpenTitle?: (t: CinemaTitle) => void;
+  onOpenBook?: (b: Book) => void;
   onOpenTimelineEvent?: (eventId: string) => void;
   onOpenTimelineAsset?: (asset: TimelineAsset, list: TimelineAsset[]) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
@@ -116,7 +134,11 @@ export function CurationView({
   const [sort, setSort] = useState(() => initial?.sort ?? 'recent:desc');
   const [page, setPage] = useState(() => initial?.page ?? 1);
   const grid = useGridPagination(
-    tab === 'image' || tab === 'timeline_asset' ? 'photo' : 'gallery',
+    tab === 'image' || tab === 'timeline_asset'
+      ? 'photo'
+      : tab === 'title'
+        ? 'cinema'
+        : 'gallery',
     {
       initialPageSize: initial?.pageSize,
       onPageSizeChange: (prev, next) =>
@@ -245,6 +267,7 @@ export function CurationView({
   const seriesItems = (tab === 'series' ? result.items : []) as Series[];
   const modelItems = (tab === 'model' ? result.items : []) as Model[];
   const titleItems = (tab === 'title' ? result.items : []) as CinemaTitle[];
+  const bookItems = (tab === 'book' ? result.items : []) as Book[];
   const timelineEventItems = (
     tab === 'timeline_event' ? result.items : []
   ) as TimelineEvent[];
@@ -255,46 +278,144 @@ export function CurationView({
   const videoItems = (tab === 'video' ? result.items : []) as Video[];
   const imageItems = (tab === 'image' ? result.items : []) as ImageItem[];
 
+  const totalCurated =
+    (counts.series ?? 0) +
+    (counts.model ?? 0) +
+    (counts.title ?? 0) +
+    (counts.book ?? 0) +
+    (counts.timeline_event ?? 0) +
+    (counts.timeline_asset ?? 0) +
+    (counts.album ?? 0) +
+    (counts.video ?? 0) +
+    (counts.image ?? 0);
+
+  const layerStats: Array<StatStripItem & { count: number }> = [
+    {
+      key: 'series',
+      count: counts.series ?? 0,
+      icon: <Layers size={12} strokeWidth={1.6} />,
+      label: plural(counts.series ?? 0, 'series'),
+      title: 'Series',
+      value: format(counts.series ?? 0),
+    },
+    {
+      key: 'model',
+      count: counts.model ?? 0,
+      icon: <Users size={12} strokeWidth={1.6} />,
+      label: plural(counts.model ?? 0, 'model'),
+      title: 'Models',
+      value: format(counts.model ?? 0),
+    },
+    {
+      key: 'title',
+      count: counts.title ?? 0,
+      icon: <Clapperboard size={12} strokeWidth={1.6} />,
+      label: plural(counts.title ?? 0, 'title'),
+      title: 'Media titles',
+      value: format(counts.title ?? 0),
+    },
+    {
+      key: 'book',
+      count: counts.book ?? 0,
+      icon: <BookOpen size={12} strokeWidth={1.6} />,
+      label: plural(counts.book ?? 0, 'book'),
+      title: 'Books',
+      value: format(counts.book ?? 0),
+    },
+    {
+      key: 'timeline_event',
+      count: counts.timeline_event ?? 0,
+      icon: <Calendar size={12} strokeWidth={1.6} />,
+      label: plural(counts.timeline_event ?? 0, 'event'),
+      title: 'Events',
+      value: format(counts.timeline_event ?? 0),
+    },
+    {
+      key: 'timeline_asset',
+      count: counts.timeline_asset ?? 0,
+      icon: <ImageIcon size={12} strokeWidth={1.6} />,
+      label: plural(counts.timeline_asset ?? 0, 'timeline item'),
+      title: 'Timeline items',
+      value: format(counts.timeline_asset ?? 0),
+    },
+    {
+      key: 'album',
+      count: counts.album ?? 0,
+      icon: <FolderOpen size={12} strokeWidth={1.6} />,
+      label: plural(counts.album ?? 0, 'set'),
+      title: 'Photo sets',
+      value: format(counts.album ?? 0),
+    },
+    {
+      key: 'video',
+      count: counts.video ?? 0,
+      icon: <Film size={12} strokeWidth={1.6} />,
+      label: plural(counts.video ?? 0, 'film'),
+      title: 'Films',
+      value: format(counts.video ?? 0),
+    },
+    {
+      key: 'image',
+      count: counts.image ?? 0,
+      icon: <ImageIcon size={12} strokeWidth={1.6} />,
+      label: plural(counts.image ?? 0, 'photo'),
+      title: 'Photos',
+      value: format(counts.image ?? 0),
+    },
+  ];
+
+  const topLayerKeys = new Set(
+    layerStats
+      .filter((item) => item.count > 0)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 2)
+      .map((item) => item.key),
+  );
+
+  const headerStats: StatStripItem[] = [
+    {
+      key: 'total',
+      core: true,
+      icon: isLike ? (
+        <Heart size={12} strokeWidth={1.6} />
+      ) : (
+        <Bookmark size={12} strokeWidth={1.6} />
+      ),
+      label: `${format(totalCurated)} total`,
+      title: isLike ? 'Total liked' : 'Total marked',
+      value: format(totalCurated),
+      wide: true,
+    },
+    ...layerStats.map(({ count: _count, ...item }) => ({
+      ...item,
+      core: topLayerKeys.has(item.key),
+    })),
+  ];
+
   return (
     <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title={title}
+        stats={headerStats}
         onBack={onBack}
         backLabel={backLabel}
-        description={
-          <span className="stats-strip">
-            {[
-              plural(counts.series, 'series'),
-              plural(counts.model, 'model'),
-              ...(counts.title ? [plural(counts.title, 'title')] : []),
-              ...(counts.timeline_event
-                ? [plural(counts.timeline_event, 'event')]
-                : []),
-              ...(counts.timeline_asset
-                ? [plural(counts.timeline_asset, 'timeline item')]
-                : []),
-              plural(counts.album, 'set'),
-              plural(counts.video, 'film'),
-              plural(counts.image, 'photo'),
-            ].map((item, i) => (
-              <span key={item}>
-                {i > 0 && <i aria-hidden="true">·</i>}
-                {item}
-              </span>
-            ))}
-          </span>
-        }
       />
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as EntityType)}>
         <div className="tabs-toolbar">
-          <TabsList>
-            {CURATION_TABS.map((t) => (
-              <TabsTrigger key={t.value} value={t.value}>
-                {t.label} <Badge>{counts[t.value] ?? 0}</Badge>
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          <HorizontalScrollStrip
+            className="tabs-scroll-strip"
+            trackClassName="tabs-scroll-track"
+            syncKey={totalCurated}
+          >
+            <TabsList className="scroll-tabs-list">
+              {CURATION_TABS.map((t) => (
+                <TabsTrigger key={t.value} value={t.value}>
+                  {t.label} <Badge>{counts[t.value] ?? 0}</Badge>
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </HorizontalScrollStrip>
 
           <div className="toolbar-controls">
             <Choice
@@ -380,9 +501,17 @@ export function CurationView({
         <TabsContent value="title">
           {tab === 'title' &&
             (isTabLoading && !titleItems.length ? (
-              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+              <Loading
+                variant="cinema"
+                columns={grid.columns}
+                gridStyle={grid.gridStyle}
+              />
             ) : titleItems.length ? (
-              <div className="model-grid cinema-grid" style={grid.gridStyle}>
+              <div
+                className="model-grid cinema-grid"
+                style={grid.gridStyle}
+                data-refreshing={isTabLoading ? 'true' : undefined}
+              >
                 {titleItems.map((item) => (
                   <CinemaCard
                     key={item.id}
@@ -393,16 +522,46 @@ export function CurationView({
                 ))}
               </div>
             ) : (
-              empty('cinema titles')
+              empty('titles')
+            ))}
+        </TabsContent>
+
+        <TabsContent value="book">
+          {tab === 'book' &&
+            (isTabLoading && !bookItems.length ? (
+              <Loading
+                variant="cinema"
+                columns={grid.columns}
+                gridStyle={grid.gridStyle}
+              />
+            ) : bookItems.length ? (
+              <div
+                className="model-grid cinema-grid"
+                style={grid.gridStyle}
+                data-refreshing={isTabLoading ? 'true' : undefined}
+              >
+                {bookItems.map((b) => (
+                  <BookCard
+                    key={b.id}
+                    book={b}
+                    onClick={() => onOpenBook?.(b)}
+                  />
+                ))}
+              </div>
+            ) : (
+              empty('books')
             ))}
         </TabsContent>
 
         <TabsContent value="timeline_event">
           {tab === 'timeline_event' &&
             (isTabLoading && !timelineEventItems.length ? (
-              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+              <Loading variant="timeline_event" columns={4} />
             ) : timelineEventItems.length ? (
-              <div className="timeline-event-grid">
+              <div
+                className="timeline-event-grid"
+                data-refreshing={isTabLoading ? 'true' : undefined}
+              >
                 {timelineEventItems.map((ev, idx) => (
                   <TimelineEventCard
                     key={ev.id}
@@ -420,9 +579,17 @@ export function CurationView({
         <TabsContent value="timeline_asset">
           {tab === 'timeline_asset' &&
             (isTabLoading && !timelineAssetItems.length ? (
-              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+              <Loading
+                variant="photo"
+                columns={grid.columns}
+                gridStyle={grid.gridStyle}
+              />
             ) : timelineAssetItems.length ? (
-              <div className="curated-photo-grid" style={grid.gridStyle}>
+              <div
+                className="curated-photo-grid"
+                style={grid.gridStyle}
+                data-refreshing={isTabLoading ? 'true' : undefined}
+              >
                 {timelineAssetItems.map((asset, idx) => (
                   <div key={asset.id} className="curated-photo-card">
                     <button
@@ -531,9 +698,17 @@ export function CurationView({
         <TabsContent value="image">
           {tab === 'image' &&
             (isTabLoading && !imageItems.length ? (
-              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+              <Loading
+                variant="photo"
+                columns={grid.columns}
+                gridStyle={grid.gridStyle}
+              />
             ) : imageItems.length ? (
-              <div className="curated-photo-grid" style={grid.gridStyle}>
+              <div
+                className="curated-photo-grid"
+                style={grid.gridStyle}
+                data-refreshing={isTabLoading ? 'true' : undefined}
+              >
                 {imageItems.map((img, idx) => (
                   <div key={img.id} className="curated-photo-card">
                     <button

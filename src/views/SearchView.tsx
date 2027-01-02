@@ -9,7 +9,18 @@ import {
   TabsTrigger,
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
-import { Search, X } from '@nocoo/basalt/icons';
+import {
+  BookOpen,
+  Calendar,
+  Clapperboard,
+  Film,
+  FolderOpen,
+  Image as ImageIcon,
+  Layers,
+  Search,
+  Users,
+  X,
+} from '@nocoo/basalt/icons';
 import {
   type Client,
   THUMB_MEDIUM,
@@ -18,6 +29,7 @@ import {
 } from '../api/client';
 import type {
   AlbumSummary,
+  Book,
   CinemaTitle,
   EntityType,
   ImageItem,
@@ -44,10 +56,14 @@ import {
   CurationActions,
   FolioPageHeader,
   GalleryCard,
+  HorizontalScrollStrip,
   Loading,
   PageBar,
+  type StatStripItem,
+  format,
   issue,
 } from '../components/ui';
+import { BookCard } from '../components/books-ui';
 import { CinemaCard } from '../components/cinema-ui';
 import { TimelineEventCard } from '../components/TimelineEventCard';
 import { useCurationController } from '../components/curation-context';
@@ -72,6 +88,7 @@ export function SearchView({
   onOpenSeries,
   onOpenModel,
   onOpenTitle,
+  onOpenBook,
   onOpenTimelineEvent,
   onOpenTimelineAsset,
   onOpenAlbum,
@@ -91,6 +108,7 @@ export function SearchView({
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
   onOpenTitle?: (t: CinemaTitle) => void;
+  onOpenBook?: (b: Book) => void;
   onOpenTimelineEvent?: (eventId: string) => void;
   onOpenTimelineAsset?: (asset: TimelineAsset, list: TimelineAsset[]) => void;
   onOpenAlbum: (a: AlbumSummary) => void;
@@ -113,7 +131,11 @@ export function SearchView({
   );
   const [page, setPage] = useState(() => initial?.page ?? 1);
   const grid = useGridPagination(
-    tab === 'image' || tab === 'timeline_asset' ? 'photo' : 'gallery',
+    tab === 'image' || tab === 'timeline_asset'
+      ? 'photo'
+      : tab === 'title'
+        ? 'cinema'
+        : 'gallery',
     {
       initialPageSize: initial?.pageSize,
       onPageSizeChange: (prev, next) =>
@@ -204,6 +226,12 @@ export function SearchView({
               liked: t.liked,
               marked: t.marked,
             })),
+            ...(res.books || []).map((b: Book) => ({
+              type: 'book' as const,
+              id: b.id,
+              liked: b.liked,
+              marked: b.marked,
+            })),
             ...(res.timelineEvents || []).map((ev: TimelineEvent) => ({
               type: 'timeline_event' as const,
               id: ev.id,
@@ -268,30 +296,140 @@ export function SearchView({
     onUpdateRoute(input.trim(), tab);
   };
 
+  const trimmedQuery = query.trim();
+  const searchLayerStats: Array<StatStripItem & { count: number }> = [
+    {
+      key: 'series',
+      count: result.counts.series ?? 0,
+      icon: <Layers size={12} strokeWidth={1.6} />,
+      label: plural(result.counts.series ?? 0, 'series'),
+      title: 'Series',
+      value: format(result.counts.series ?? 0),
+    },
+    {
+      key: 'model',
+      count: result.counts.model ?? 0,
+      icon: <Users size={12} strokeWidth={1.6} />,
+      label: plural(result.counts.model ?? 0, 'model'),
+      title: 'Models',
+      value: format(result.counts.model ?? 0),
+    },
+    {
+      key: 'title',
+      count: result.counts.title ?? 0,
+      icon: <Clapperboard size={12} strokeWidth={1.6} />,
+      label: plural(result.counts.title ?? 0, 'title'),
+      title: 'Media titles',
+      value: format(result.counts.title ?? 0),
+    },
+    {
+      key: 'book',
+      count: result.counts.book ?? 0,
+      icon: <BookOpen size={12} strokeWidth={1.6} />,
+      label: plural(result.counts.book ?? 0, 'book'),
+      title: 'Books',
+      value: format(result.counts.book ?? 0),
+    },
+    {
+      key: 'timeline_event',
+      count: result.counts.timeline_event ?? 0,
+      icon: <Calendar size={12} strokeWidth={1.6} />,
+      label: plural(result.counts.timeline_event ?? 0, 'event'),
+      title: 'Events',
+      value: format(result.counts.timeline_event ?? 0),
+    },
+    {
+      key: 'timeline_asset',
+      count: result.counts.timeline_asset ?? 0,
+      icon: <ImageIcon size={12} strokeWidth={1.6} />,
+      label: plural(result.counts.timeline_asset ?? 0, 'timeline item'),
+      title: 'Timeline items',
+      value: format(result.counts.timeline_asset ?? 0),
+    },
+    {
+      key: 'album',
+      count: result.counts.album ?? 0,
+      icon: <FolderOpen size={12} strokeWidth={1.6} />,
+      label: plural(result.counts.album ?? 0, 'set'),
+      title: 'Photo sets',
+      value: format(result.counts.album ?? 0),
+    },
+    {
+      key: 'video',
+      count: result.counts.video ?? 0,
+      icon: <Film size={12} strokeWidth={1.6} />,
+      label: plural(result.counts.video ?? 0, 'film'),
+      title: 'Films',
+      value: format(result.counts.video ?? 0),
+    },
+    {
+      key: 'image',
+      count: result.counts.image ?? 0,
+      icon: <ImageIcon size={12} strokeWidth={1.6} />,
+      label: plural(result.counts.image ?? 0, 'photo'),
+      title: 'Photos',
+      value: format(result.counts.image ?? 0),
+    },
+  ];
+  const topSearchKeys = new Set(
+    searchLayerStats
+      .filter((item) => item.count > 0)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 1)
+      .map((item) => item.key),
+  );
+  const headerStats: StatStripItem[] = trimmedQuery
+    ? [
+        {
+          key: 'matches',
+          core: true,
+          icon: <Search size={12} strokeWidth={1.6} />,
+          label: `${format(result.counts.total)} ${result.counts.total === 1 ? 'match' : 'matches'}`,
+          title: 'Total matches',
+          value: format(result.counts.total),
+        },
+        {
+          key: 'query',
+          core: true,
+          label: `“${trimmedQuery}”`,
+          title: 'Query',
+          value: trimmedQuery,
+        },
+        ...searchLayerStats.map(({ count: _count, ...item }) => ({
+          ...item,
+          core: topSearchKeys.has(item.key),
+        })),
+      ]
+    : [
+        {
+          key: 'scope',
+          icon: <Search size={12} strokeWidth={1.6} />,
+          label: 'All layers',
+        },
+      ];
+
   return (
     <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title="Search"
+        stats={headerStats}
+        statsLoading={loading && !!trimmedQuery && result.counts.total === 0}
         onBack={onBack}
         backLabel={backLabel}
-        description={
-          query.trim()
-            ? `${result.counts.total.toLocaleString('en-US')} matches for “${query.trim()}”`
-            : 'Match across series, models, aliases, albums, films and photos.'
-        }
         filters={
           <form className="filters-row" onSubmit={submit}>
             <div className="search-field search-field-wide">
               <Search
-                size={15}
+                size={14}
                 strokeWidth={1.5}
                 className="search-icon"
                 aria-hidden="true"
               />
               <Input
                 type="search"
+                size="sm"
                 aria-label="Global search"
-                placeholder="Search everything…"
+                placeholder="Search series, models, titles, events, albums, films or photos…"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
               />
@@ -307,7 +445,7 @@ export function SearchView({
                     onUpdateRoute('', tab);
                   }}
                 >
-                  <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                  <X size={13} strokeWidth={1.5} aria-hidden="true" />
                 </Button>
               )}
             </div>
@@ -318,7 +456,7 @@ export function SearchView({
         }
       />
 
-      {!query.trim() ? (
+      {!trimmedQuery ? (
         <Empty
           className="empty"
           icon={<Search size={32} strokeWidth={1.5} aria-hidden="true" />}
@@ -331,17 +469,23 @@ export function SearchView({
             const next = v as EntityType;
             setTab(next);
             setPage(1);
-            onUpdateRoute(query.trim(), next);
+            onUpdateRoute(trimmedQuery, next);
           }}
         >
           <div className="tabs-toolbar">
-            <TabsList>
-              {CURATION_TABS.map((t) => (
-                <TabsTrigger key={t.value} value={t.value}>
-                  {t.label} <Badge>{result.counts[t.value] ?? 0}</Badge>
-                </TabsTrigger>
-              ))}
-            </TabsList>
+            <HorizontalScrollStrip
+              className="tabs-scroll-strip"
+              trackClassName="tabs-scroll-track"
+              syncKey={result.counts.total}
+            >
+              <TabsList className="scroll-tabs-list">
+                {CURATION_TABS.map((t) => (
+                  <TabsTrigger key={t.value} value={t.value}>
+                    {t.label} <Badge>{result.counts[t.value] ?? 0}</Badge>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </HorizontalScrollStrip>
           </div>
 
           {result.pagination && (
@@ -433,7 +577,11 @@ export function SearchView({
           <TabsContent value="title">
             {tab === 'title' &&
               (loading ? (
-                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+                <Loading
+                  variant="cinema"
+                  columns={grid.columns}
+                  gridStyle={grid.gridStyle}
+                />
               ) : (result.titles?.length || 0) > 0 ? (
                 <div className="model-grid cinema-grid" style={grid.gridStyle}>
                   {(result.titles || []).map((t) => (
@@ -451,7 +599,36 @@ export function SearchView({
                   icon={
                     <Search size={32} strokeWidth={1.5} aria-hidden="true" />
                   }
-                  title="No matching cinema titles"
+                  title="No matching titles"
+                />
+              ))}
+          </TabsContent>
+
+          <TabsContent value="book">
+            {tab === 'book' &&
+              (loading ? (
+                <Loading
+                  variant="cinema"
+                  columns={grid.columns}
+                  gridStyle={grid.gridStyle}
+                />
+              ) : (result.books?.length || 0) > 0 ? (
+                <div className="model-grid cinema-grid" style={grid.gridStyle}>
+                  {(result.books || []).map((b) => (
+                    <BookCard
+                      key={b.id}
+                      book={b}
+                      onClick={() => onOpenBook?.(b)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <Empty
+                  className="empty"
+                  icon={
+                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
+                  }
+                  title="No matching books"
                 />
               ))}
           </TabsContent>
@@ -459,7 +636,7 @@ export function SearchView({
           <TabsContent value="timeline_event">
             {tab === 'timeline_event' &&
               (loading ? (
-                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+                <Loading variant="timeline_event" columns={4} />
               ) : (result.timelineEvents?.length || 0) > 0 ? (
                 <div className="timeline-event-grid">
                   {(result.timelineEvents || []).map((ev, idx) => (
@@ -485,7 +662,11 @@ export function SearchView({
           <TabsContent value="timeline_asset">
             {tab === 'timeline_asset' &&
               (loading ? (
-                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+                <Loading
+                  variant="photo"
+                  columns={grid.columns}
+                  gridStyle={grid.gridStyle}
+                />
               ) : (result.timelineAssets?.length || 0) > 0 ? (
                 <div className="curated-photo-grid" style={grid.gridStyle}>
                   {(result.timelineAssets || []).map((asset, idx) => (
@@ -619,7 +800,11 @@ export function SearchView({
           <TabsContent value="image">
             {tab === 'image' &&
               (loading ? (
-                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+                <Loading
+                  variant="photo"
+                  columns={grid.columns}
+                  gridStyle={grid.gridStyle}
+                />
               ) : result.images.length ? (
                 <div className="curated-photo-grid" style={grid.gridStyle}>
                   {result.images.map((img, idx) => (

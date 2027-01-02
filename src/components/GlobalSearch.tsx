@@ -14,11 +14,14 @@ import {
 } from '@nocoo/basalt';
 import {
   ArrowRight,
+  BookOpen,
   Calendar,
   Camera,
   Film,
   FolderOpen,
+  GraduationCap,
   Image as ImageIcon,
+  Radio,
   Search,
   Users,
 } from '@nocoo/basalt/icons';
@@ -31,6 +34,7 @@ import {
 } from '../api/client';
 import type {
   AlbumSummary,
+  Book,
   CinemaTitle,
   ImageItem,
   Model,
@@ -50,6 +54,7 @@ export function GlobalSearch({
   onSelectSeries,
   onSelectModel,
   onSelectTitle,
+  onSelectBook,
   onSelectTimelineEvent,
   onSelectTimelineAsset,
   onSelectAlbum,
@@ -64,6 +69,7 @@ export function GlobalSearch({
   onSelectSeries: (s: Series) => void;
   onSelectModel: (m: Model) => void;
   onSelectTitle?: (t: CinemaTitle) => void;
+  onSelectBook?: (b: Book) => void;
   onSelectTimelineEvent?: (ev: TimelineEvent) => void;
   onSelectTimelineAsset?: (asset: TimelineAsset, list: TimelineAsset[]) => void;
   onSelectAlbum: (a: AlbumSummary) => void;
@@ -175,17 +181,29 @@ export function GlobalSearch({
                 <CommandItemMeta>
                   {s.domain === 'cinema'
                     ? plural(s.titles || 0, 'title')
-                    : s.domain === 'timeline'
-                      ? `${plural(s.timelineEvents || 0, 'event')} · ${plural(s.timelineAssets || 0, 'item')}`
-                      : `${plural(s.models, 'model')} · ${plural(s.albums, 'set')}`}
+                    : s.domain === 'courses'
+                      ? plural(s.titles || 0, 'course')
+                      : s.domain === 'radio'
+                        ? plural(s.titles || 0, 'show')
+                        : s.domain === 'books'
+                          ? plural(s.books || 0, 'book')
+                          : s.domain === 'timeline'
+                            ? `${plural(s.timelineEvents || 0, 'event')} · ${plural(s.timelineAssets || 0, 'item')}`
+                            : `${plural(s.models, 'model')} · ${plural(s.albums, 'set')}`}
                 </CommandItemMeta>
                 <CommandItemTrailing>
                   <Badge variant="outline">
                     {s.domain === 'cinema'
                       ? 'Cinema'
-                      : s.domain === 'timeline'
-                        ? 'Timeline'
-                        : 'Series'}
+                      : s.domain === 'courses'
+                        ? 'Courses'
+                        : s.domain === 'radio'
+                          ? 'Radio'
+                          : s.domain === 'books'
+                            ? 'Books'
+                            : s.domain === 'timeline'
+                              ? 'Timeline'
+                              : 'Series'}
                   </Badge>
                 </CommandItemTrailing>
               </CommandItem>
@@ -194,14 +212,24 @@ export function GlobalSearch({
         )}
 
         {matched && (result.titles?.length || 0) > 0 && onSelectTitle && (
-          <CommandGroup heading={`Cinema · ${result.counts.title || 0}`}>
+          <CommandGroup heading={`Titles · ${result.counts.title || 0}`}>
             {(result.titles || []).map((t) => (
               <CommandItem
                 key={`title:${t.id}`}
                 value={`title:${t.id}`}
                 onSelect={() => closeAnd(() => onSelectTitle(t))}
               >
-                <Film size={15} strokeWidth={1.5} aria-hidden="true" />
+                {t.domain === 'courses' ? (
+                  <GraduationCap
+                    size={15}
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                ) : t.domain === 'radio' ? (
+                  <Radio size={15} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <Film size={15} strokeWidth={1.5} aria-hidden="true" />
+                )}
                 <span className="search-item-label">{t.title}</span>
                 <CommandItemMeta>
                   {t.seriesName}
@@ -210,9 +238,37 @@ export function GlobalSearch({
                 </CommandItemMeta>
                 <CommandItemTrailing>
                   <Badge variant="outline">
-                    {t.primaryContainer
-                      ? t.primaryContainer.toUpperCase()
-                      : 'Cinema'}
+                    {t.domain === 'courses'
+                      ? 'Course'
+                      : t.domain === 'radio'
+                        ? 'Radio'
+                        : t.primaryContainer
+                          ? t.primaryContainer.toUpperCase()
+                          : 'Cinema'}
+                  </Badge>
+                </CommandItemTrailing>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+
+        {matched && (result.books?.length || 0) > 0 && onSelectBook && (
+          <CommandGroup heading={`Books · ${result.counts.book || 0}`}>
+            {(result.books || []).map((b) => (
+              <CommandItem
+                key={`book:${b.id}`}
+                value={`book:${b.id}`}
+                onSelect={() => closeAnd(() => onSelectBook(b))}
+              >
+                <BookOpen size={15} strokeWidth={1.5} aria-hidden="true" />
+                <span className="search-item-label">{b.title}</span>
+                <CommandItemMeta>
+                  {b.category}
+                  {b.author ? ` · ${b.author}` : ''}
+                </CommandItemMeta>
+                <CommandItemTrailing>
+                  <Badge variant="outline">
+                    {b.primaryFormat.toUpperCase()}
                   </Badge>
                 </CommandItemTrailing>
               </CommandItem>

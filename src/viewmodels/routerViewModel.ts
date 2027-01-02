@@ -7,6 +7,11 @@ export type Route =
   | { page: 'series'; id: string; view: SeriesViewMode }
   | { page: 'cinema'; id: string }
   | { page: 'title'; id: string }
+  | { page: 'books'; id: string }
+  | { page: 'courses'; id: string }
+  | { page: 'course_title'; id: string }
+  | { page: 'radio'; id: string }
+  | { page: 'radio_title'; id: string }
   | {
       page: 'timeline';
       id: string;
@@ -32,6 +37,7 @@ const VALID_TYPES = new Set<EntityType>([
   'media_item',
   'timeline_event',
   'timeline_asset',
+  'book',
 ]);
 
 function safeDecode(segment: string): string {
@@ -69,6 +75,25 @@ export function parseRoute(input: string): Route {
     }
     if (parts[1]) {
       return { page: 'cinema', id: parts[1] };
+    }
+  }
+  if (parts[0] === 'books' && parts[1]) {
+    return { page: 'books', id: parts[1] };
+  }
+  if (parts[0] === 'courses') {
+    if (parts[1] === 'titles' && parts[2]) {
+      return { page: 'course_title', id: parts[2] };
+    }
+    if (parts[1]) {
+      return { page: 'courses', id: parts[1] };
+    }
+  }
+  if (parts[0] === 'radio') {
+    if (parts[1] === 'titles' && parts[2]) {
+      return { page: 'radio_title', id: parts[2] };
+    }
+    if (parts[1]) {
+      return { page: 'radio', id: parts[1] };
     }
   }
   if (parts[0] === 'timeline') {
@@ -134,6 +159,16 @@ export function formatRoute(route: Route): string {
       return `/cinema/${encodeURIComponent(route.id)}`;
     case 'title':
       return `/cinema/titles/${encodeURIComponent(route.id)}`;
+    case 'books':
+      return `/books/${encodeURIComponent(route.id)}`;
+    case 'courses':
+      return `/courses/${encodeURIComponent(route.id)}`;
+    case 'course_title':
+      return `/courses/titles/${encodeURIComponent(route.id)}`;
+    case 'radio':
+      return `/radio/${encodeURIComponent(route.id)}`;
+    case 'radio_title':
+      return `/radio/titles/${encodeURIComponent(route.id)}`;
     case 'timeline': {
       const base = `/timeline/${encodeURIComponent(route.id)}`;
       const params = new URLSearchParams();

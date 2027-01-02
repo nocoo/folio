@@ -37,19 +37,25 @@ node bin/folio.mjs <command> [subcommand] [args...] [options]
 
 ### Global Search
 
-- `folio search <query> [--type <series|model|album|video|image>] [--limit <n>] [--page <n>] [--json]`
-  Matches tokens across all 5 entity layers (including `model_aliases`). Omit `--type` for grouped top matches; pass `--type` for paginated single-layer results (`limit` defaults to `50` in typed mode, `10` in grouped mode).
+- `folio search <query> [--type <series|model|album|video|image|title|timeline_event|timeline_asset|book>] [--limit <n>] [--page <n>] [--json]`
+  Matches tokens across all entity layers (including `model_aliases`, books, courses, radio, cinema, and timeline). Omit `--type` for grouped top matches; pass `--type` for paginated single-layer results (`limit` defaults to `50` in typed mode, `10` in grouped mode).
 
 ### Series & Source Mappings
 
 - `folio series list [--all] [--json]`
 - `folio series show <seriesId> [--json]`
-- `folio series add <seriesId> --name <name> [--adapter studio|generic] [--enabled|--disabled] [--photo-pattern <regex>] [--video-pattern <regex>] [--json]`
+- `folio series add <seriesId> --name <name> [--domain visual|cinema|timeline|books|courses|radio] [--preset <preset>] [--root <rootId>] [--dir <relDir>] [--group <groupName>] [--adapter studio|generic|cinema|timeline|books|courses|radio] [--enabled|--disabled] [--photo-pattern <regex>] [--video-pattern <regex>] [--json]`
 - `folio series enable <seriesId> [--json]`
 - `folio series disable <seriesId> [--json]`
 - `folio series rm <seriesId> [--json]`
-- `folio series source add <seriesId> --dir <relDir> --kind <photo|free|video> --group <groupName> [--json]`
+- `folio series source add <seriesId> --dir <relDir> --kind <photo|free|video|cinema_folder|cinema_tv|timeline_year|books|courses|radio> --group <groupName> [--json]`
 - `folio series source rm <seriesId> --dir <relDir> [--json]`
+
+### Books (Contract D)
+
+- `folio books stats [--series <id>] [--json]`
+- `folio books list [--series <id>] [--category <name>] [--format <epub|pdf>] [--multi-volume] [--author <name>] [--q <text>] [--letter <A-Z>] [--liked] [--marked] [--sort <name|latest|size|volumes|category>] [--order <asc|desc>] [--page <n>] [--limit <n>] [--json]`
+- `folio books show <bookId> [--json]`
 
 ### Models (Global Cross-Series)
 
@@ -70,7 +76,7 @@ node bin/folio.mjs <command> [subcommand] [args...] [options]
 
 ### Curations (`like` & `mark`)
 
-`entityType` is one of `series`, `model`, `album`, `video`, `image`.
+`entityType` is one of `series`, `model`, `album`, `video`, `image`, `title`, `media_item`, `timeline_event`, `timeline_asset`, `book`.
 
 - `folio like list [entityType] [--sort <recent|name>] [--order <asc|desc>] [--page <n>] [--limit <n>] [--json]`
 - `folio like add <entityType> <id...> [--note "<text>"] [--json]`

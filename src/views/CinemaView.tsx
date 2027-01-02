@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Skeleton, Spinner } from '@nocoo/basalt';
+import { Button, Input, Spinner } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { FilterChip } from '@nocoo/basalt/components/filter-bar';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
@@ -49,12 +49,13 @@ import {
   Choice,
   CurationActions,
   FolioPageHeader,
+  HorizontalScrollStrip,
   Loading,
   MultiFilter,
   PageBar,
   SetCountFilter,
   SortControl,
-  StatsStrip,
+  type StatStripItem,
   format,
 } from '../components/ui';
 import { CinemaCard, YearRangeFilter } from '../components/cinema-ui';
@@ -480,64 +481,115 @@ export function CinemaView({
     (facets?.kinds.collection ?? 0) > 0 ||
     (facets?.kinds.show ?? 0) > 0;
 
-  const summary = indexing ? (
-    <Skeleton height={14} width={280} />
-  ) : (
-    <StatsStrip
-      items={[
-        {
-          key: 'titles',
-          icon:
-            preset === 'tv' ? (
-              <Tv size={13} strokeWidth={1.6} />
-            ) : (
-              <Clapperboard size={13} strokeWidth={1.6} />
-            ),
-          label: plural(
-            active?.titles || 0,
-            preset === 'tv' ? 'show' : preset === 'movie' ? 'title' : 'item',
-          ),
-        },
-        ...(active?.seasons
-          ? [
-              {
-                key: 'seasons',
-                icon: <Layers size={13} strokeWidth={1.6} />,
-                label: plural(active.seasons, 'season'),
-              },
-            ]
-          : []),
-        {
-          key: 'mediaItems',
-          icon: <Film size={13} strokeWidth={1.6} />,
-          label: plural(
-            active?.mediaItems || 0,
-            preset === 'tv' ? 'episode' : 'video',
-          ),
-        },
-        ...(active?.subtitles
-          ? [
-              {
-                key: 'subtitles',
-                icon: <Subtitles size={13} strokeWidth={1.6} />,
-                label: plural(active.subtitles, 'subtitle'),
-              },
-            ]
-          : []),
-        {
-          key: 'size',
-          icon: <HardDrive size={13} strokeWidth={1.6} />,
-          label: formatBytes(active?.sizeBytes),
-        },
-      ]}
-    />
+  const hdrCount = useMemo(
+    () =>
+      Object.entries(facets?.hdrTags || {}).reduce(
+        (sum, [tag, count]) => (tag && tag !== 'SDR' ? sum + count : sum),
+        0,
+      ),
+    [facets],
   );
+  const uhdCount = facets?.resolutions?.['4K'] || 0;
+
+  const headerStats: StatStripItem[] = [
+    {
+      key: 'titles',
+      core: true,
+      icon:
+        preset === 'tv' ? (
+          <Tv size={12} strokeWidth={1.6} />
+        ) : (
+          <Clapperboard size={12} strokeWidth={1.6} />
+        ),
+      label: plural(
+        active?.titles || 0,
+        preset === 'tv' ? 'show' : preset === 'movie' ? 'title' : 'item',
+      ),
+      title: preset === 'tv' ? 'Shows' : 'Titles',
+      value: format(active?.titles || 0),
+    },
+    {
+      key: 'mediaItems',
+      core: true,
+      icon: <Film size={12} strokeWidth={1.6} />,
+      label: plural(
+        active?.mediaItems || 0,
+        preset === 'tv' ? 'episode' : 'video',
+      ),
+      title: preset === 'tv' ? 'Episodes' : 'Videos',
+      value: format(active?.mediaItems || 0),
+    },
+    {
+      key: 'size',
+      core: true,
+      icon: <HardDrive size={12} strokeWidth={1.6} />,
+      label: formatBytes(active?.sizeBytes),
+      title: 'Storage',
+      value: formatBytes(active?.sizeBytes),
+    },
+    ...(active?.seasons
+      ? [
+          {
+            key: 'seasons',
+            icon: <Layers size={12} strokeWidth={1.6} />,
+            label: plural(active.seasons, 'season'),
+            title: 'Seasons',
+            value: format(active.seasons),
+          },
+        ]
+      : []),
+    ...(active?.subtitles
+      ? [
+          {
+            key: 'subtitles',
+            icon: <Subtitles size={12} strokeWidth={1.6} />,
+            label: plural(active.subtitles, 'subtitle'),
+            title: 'Subtitles',
+            value: format(active.subtitles),
+          },
+        ]
+      : []),
+    ...(uhdCount > 0
+      ? [
+          {
+            key: 'uhd',
+            icon: <Clapperboard size={12} strokeWidth={1.6} />,
+            label: `${format(uhdCount)} 4K`,
+            title: '4K UHD',
+            value: format(uhdCount),
+          },
+        ]
+      : []),
+    ...(hdrCount > 0
+      ? [
+          {
+            key: 'hdr',
+            icon: <Sparkles size={12} strokeWidth={1.6} />,
+            label: `${format(hdrCount)} HDR`,
+            title: 'HDR / DoVi',
+            value: format(hdrCount),
+          },
+        ]
+      : []),
+    ...(metaStatus && metaStatus.summary.total > 0
+      ? [
+          {
+            key: 'matched',
+            icon: <Sparkles size={12} strokeWidth={1.6} />,
+            label: `${format(metaStatus.summary.matched)}/${format(metaStatus.summary.total)} matched`,
+            title: 'Metadata',
+            value: `${format(metaStatus.summary.matched)} / ${format(metaStatus.summary.total)}`,
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title={active?.name || 'Cinema'}
-        description={summary}
+        stats={headerStats}
+        statsLoading={indexing}
         onBack={onBack}
         backLabel={backLabel}
         actions={
@@ -581,16 +633,21 @@ export function CinemaView({
         }
         filters={
           <div className="archive-filters">
-            <div className="filters-row">
+            <HorizontalScrollStrip
+              className="filters-strip"
+              trackClassName="filters-row"
+              syncKey={`${resolutionOptions.length}:${containerOptions.length}:${kindOptions.length}:${groupOptions.length}:${showItemCountFilter}`}
+            >
               <div className="search-field">
                 <Search
-                  size={15}
+                  size={14}
                   strokeWidth={1.5}
                   className="search-icon"
                   aria-hidden="true"
                 />
                 <Input
                   type="search"
+                  size="sm"
                   aria-label="Filter titles in library"
                   placeholder="Search title, original name, year or file"
                   value={search}
@@ -604,7 +661,7 @@ export function CinemaView({
                     aria-label="Clear search"
                     onClick={() => setSearch('')}
                   >
-                    <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <X size={13} strokeWidth={1.5} aria-hidden="true" />
                   </Button>
                 )}
               </div>
@@ -614,6 +671,7 @@ export function CinemaView({
                   label="Filter by year"
                   placeholder="All years"
                   className="filter-select"
+                  size="sm"
                   value={yearRange}
                   onChange={setYearRange}
                 />
@@ -627,6 +685,7 @@ export function CinemaView({
                   searchPlaceholder="Filter resolution…"
                   emptyLabel="No matching resolution"
                   className="filter-select"
+                  size="sm"
                   options={resolutionOptions}
                   value={selectedResolutions}
                   onChange={setSelectedResolutions}
@@ -641,6 +700,7 @@ export function CinemaView({
                   searchPlaceholder="Filter format…"
                   emptyLabel="No matching format"
                   className="filter-select"
+                  size="sm"
                   options={containerOptions}
                   value={selectedContainers}
                   onChange={setSelectedContainers}
@@ -655,6 +715,7 @@ export function CinemaView({
                   searchPlaceholder="Filter type…"
                   emptyLabel="No matching type"
                   className="filter-select"
+                  size="sm"
                   options={kindOptions}
                   value={selectedKinds}
                   onChange={setSelectedKinds}
@@ -669,6 +730,7 @@ export function CinemaView({
                   searchPlaceholder="Filter groups…"
                   emptyLabel="No matching groups"
                   className="filter-select"
+                  size="sm"
                   options={groupOptions}
                   value={selectedGroups}
                   onChange={setSelectedGroups}
@@ -680,6 +742,7 @@ export function CinemaView({
                   label="Filter by video count"
                   placeholder={preset === 'tv' ? 'All episodes' : 'All counts'}
                   className="filter-select"
+                  size="sm"
                   value={itemCountRange}
                   onChange={setItemCountRange}
                 />
@@ -688,6 +751,7 @@ export function CinemaView({
               <Choice
                 label="Filter subtitles"
                 className="filter-select"
+                size="sm"
                 value={subtitlesFilter}
                 change={setSubtitlesFilter}
                 options={[
@@ -701,6 +765,7 @@ export function CinemaView({
               <Choice
                 label="Filter playback & HDR"
                 className="filter-select"
+                size="sm"
                 value={specFilter}
                 change={setSpecFilter}
                 options={[
@@ -716,6 +781,7 @@ export function CinemaView({
               <Choice
                 label="Filter curation"
                 className="filter-select"
+                size="sm"
                 value={curationFilter}
                 change={setCurationFilter}
                 options={[
@@ -728,6 +794,7 @@ export function CinemaView({
               <Choice
                 label="Filter metadata status"
                 className="filter-select"
+                size="sm"
                 value={matchStatusFilter}
                 change={setMatchStatusFilter}
                 options={matchStatusOptions}
@@ -735,14 +802,25 @@ export function CinemaView({
 
               <SortControl
                 label="Sort titles"
+                size="sm"
                 value={sort}
                 fields={sortFields}
                 onChange={setSort}
               />
-            </div>
+            </HorizontalScrollStrip>
 
             {hasChipFilters && (
-              <div className="active-filter-chips">
+              <HorizontalScrollStrip
+                trackClassName="active-filter-chips"
+                syncKey={
+                  selectedResolutions.length +
+                  selectedContainers.length +
+                  selectedKinds.length +
+                  selectedGroups.length +
+                  (yearActive ? 1 : 0) +
+                  (itemCountActive ? 1 : 0)
+                }
+              >
                 {yearActive && (
                   <FilterChip
                     label="Year"
@@ -815,7 +893,7 @@ export function CinemaView({
                 >
                   Clear filters
                 </Button>
-              </div>
+              </HorizontalScrollStrip>
             )}
 
             <AlphabetBar value={letter} onChange={setLetter} />
@@ -855,9 +933,17 @@ export function CinemaView({
         />
 
         {indexing || (loading && !result.items.length) ? (
-          <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+          <Loading
+            variant="cinema"
+            columns={grid.columns}
+            gridStyle={grid.gridStyle}
+          />
         ) : result.items.length ? (
-          <div className="model-grid cinema-grid" style={grid.gridStyle}>
+          <div
+            className="model-grid cinema-grid"
+            style={grid.gridStyle}
+            data-refreshing={loading ? 'true' : undefined}
+          >
             {result.items.map((item) => (
               <CinemaCard
                 key={item.id}

@@ -4,12 +4,18 @@ import { StudioSeriesAdapter } from './studio.mjs';
 import { GenericSeriesAdapter } from './generic.mjs';
 import { CinemaSeriesAdapter } from './cinema.mjs';
 import { TimelineSeriesAdapter } from './timeline.mjs';
+import { BooksSeriesAdapter } from './books.mjs';
+import { CoursesSeriesAdapter } from './courses.mjs';
+import { RadioSeriesAdapter } from './radio.mjs';
 
 export {
   StudioSeriesAdapter,
   GenericSeriesAdapter,
   CinemaSeriesAdapter,
   TimelineSeriesAdapter,
+  BooksSeriesAdapter,
+  CoursesSeriesAdapter,
+  RadioSeriesAdapter,
 };
 export {
   SeriesAdapter,
@@ -38,6 +44,9 @@ export class SeriesRegistry {
       generic: GenericSeriesAdapter,
       cinema: CinemaSeriesAdapter,
       timeline: TimelineSeriesAdapter,
+      books: BooksSeriesAdapter,
+      courses: CoursesSeriesAdapter,
+      radio: RadioSeriesAdapter,
       ...adapters,
     };
     this.series = new Map();

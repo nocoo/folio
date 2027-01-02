@@ -7,15 +7,35 @@ export type EntityType =
   | 'title'
   | 'media_item'
   | 'timeline_event'
-  | 'timeline_asset';
+  | 'timeline_asset'
+  | 'book';
 export type CurationAction = 'like' | 'mark';
-export type SeriesDomain = 'visual' | 'cinema' | 'timeline';
+export type SeriesDomain =
+  'visual' | 'cinema' | 'timeline' | 'books' | 'courses' | 'radio';
 export type SeriesUiPreset =
-  'visual' | 'movie' | 'tv' | 'education' | 'children' | 'timeline';
+  | 'visual'
+  | 'movie'
+  | 'tv'
+  | 'education'
+  | 'children'
+  | 'timeline'
+  | 'books'
+  | 'courses'
+  | 'radio';
 export type SeriesSourceKind =
-  'photo' | 'free' | 'video' | 'cinema_folder' | 'cinema_tv' | 'timeline_year';
+  | 'photo'
+  | 'free'
+  | 'video'
+  | 'cinema_folder'
+  | 'cinema_tv'
+  | 'timeline_year'
+  | 'books'
+  | 'courses'
+  | 'radio';
 export type CinemaTitleKind = 'movie' | 'collection' | 'show';
 export type TimelineAssetKind = 'photo' | 'live_photo' | 'raw_photo' | 'video';
+export type BookFormat = 'epub' | 'pdf';
+export type AttachmentKind = 'pdf' | 'image' | 'archive' | 'document' | 'other';
 
 export type MediaRoot = {
   id: string;
@@ -45,6 +65,7 @@ export type CurationCounts = {
   media_item?: number;
   timeline_event?: number;
   timeline_asset?: number;
+  book?: number;
   total: number;
 };
 
@@ -90,6 +111,9 @@ export type Series = {
   timelineVideos?: number;
   timelineRaws?: number;
   timelineRawOnly?: number;
+  books?: number;
+  bookCategories?: number;
+  bookFiles?: number;
   sizeBytes?: number;
   cover: string | null;
   coverIndex: number;
@@ -295,10 +319,27 @@ export type MetadataScrapeResponse = {
   job: MetadataJobState;
 };
 
+export type MediaAttachment = {
+  id: string;
+  seriesId: string;
+  titleId: string;
+  seasonId: string | null;
+  itemId: string | null;
+  filename: string;
+  ext: string;
+  kind: AttachmentKind;
+  relPath: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  url: string;
+  downloadUrl: string;
+};
+
 export type CinemaItem = {
   id: string;
   series: string;
   seriesName: string;
+  domain?: SeriesDomain;
   titleId: string;
   titleName: string;
   seasonId: string | null;
@@ -310,6 +351,7 @@ export type CinemaItem = {
   episodeName?: string;
   episodeOverview?: string;
   stillUrl?: string | null;
+  posterUrl?: string | null;
   voteAverage?: number | null;
   runtimeMin?: number | null;
   airDate: string | null;
@@ -325,6 +367,7 @@ export type CinemaItem = {
   webPlayable: boolean;
   subtitleCount: number;
   subtitles: CinemaSubtitle[];
+  attachments?: MediaAttachment[];
   progress?: WatchProgress | null;
   sizeBytes: number;
   mtimeMs: number;
@@ -352,6 +395,7 @@ export type CinemaTitle = {
   id: string;
   series: string;
   seriesName: string;
+  domain?: SeriesDomain;
   uiPreset: SeriesUiPreset;
   kind: CinemaTitleKind;
   group: string;
@@ -374,6 +418,7 @@ export type CinemaTitle = {
   webPlayable: boolean;
   seasonCount: number;
   itemCount: number;
+  attachmentCount?: number;
   sizeBytes: number;
   latestMtimeMs: number;
   overview: string;
@@ -436,7 +481,82 @@ export type CinemaTitleDetailResponse = {
   title: CinemaTitle;
   series: Series;
   seasons: CinemaSeason[];
+  attachments?: MediaAttachment[];
   items: CinemaItem[];
+};
+
+export type Book = {
+  id: string;
+  series: string;
+  seriesName: string;
+  sourceDir: string;
+  category: string;
+  folderName: string;
+  title: string;
+  opfTitle: string;
+  initialLetter: string;
+  author: string;
+  publisher: string;
+  language: string;
+  primaryFormat: BookFormat;
+  formats: BookFormat[];
+  volumeCount: number;
+  isMultiVolume: boolean;
+  sizeBytes: number;
+  latestMtimeMs: number;
+  hasCover: boolean;
+  coverSource: 'local' | 'epub' | null;
+  coverUrl: string | null;
+  relDir: string;
+  liked: boolean;
+  marked: boolean;
+  curatedAt?: number;
+  note?: string | null;
+};
+
+export type BookFile = {
+  id: string;
+  bookId: string;
+  seriesId: string;
+  idx: number;
+  filename: string;
+  title: string;
+  format: BookFormat;
+  relPath: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  downloadUrl: string;
+};
+
+export type BookDetailResponse = {
+  book: Book;
+  files: BookFile[];
+  series: Series;
+};
+
+export type BooksStatsResponse = {
+  series?: Series;
+  totalWorks: number;
+  totalFiles: number;
+  totalSizeBytes: number;
+  formats: {
+    epub: { works: number; files: number; sizeBytes: number };
+    pdf: { works: number; files: number; sizeBytes: number };
+  };
+  coverCoverage: { withCover: number; withoutCover: number; pct: number };
+  volumes: { single: number; multi: number };
+  categories: {
+    name: string;
+    works: number;
+    files: number;
+    sizeBytes: number;
+    pct: number;
+  }[];
+  authors: { name: string; works: number }[];
+};
+
+export type BooksListResponse = PageResult<Book> & {
+  series?: Series;
 };
 
 export type ModelSeriesStat = {
@@ -730,6 +850,8 @@ export type ArchiveStats = {
   timelineEvents?: number;
   timelineYears?: number;
   timelineAssets?: number;
+  books?: number;
+  bookFiles?: number;
   sizeBytes?: number;
   curations: CurationSummary;
   lastScan: ScanRun | null;
@@ -784,6 +906,7 @@ export type SearchResponse = {
   titles?: CinemaTitle[];
   timelineEvents?: TimelineEvent[];
   timelineAssets?: TimelineAsset[];
+  books?: Book[];
   pagination?: {
     total: number;
     page: number;

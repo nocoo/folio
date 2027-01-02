@@ -61,6 +61,12 @@ export const timelineEventIdFor = (seriesId, relDir) =>
   hashId(`tl-event:${seriesId}/${relDir}`);
 export const timelineAssetIdFor = (seriesId, relPath) =>
   hashId(`tl-asset:${seriesId}/${relPath}`);
+export const bookIdFor = (seriesId, relDir) =>
+  hashId(`book:${seriesId}/${relDir}`);
+export const bookFileIdFor = (bookId, relPath) =>
+  hashId(`bookfile:${bookId}/${relPath}`);
+export const attachmentIdFor = (titleId, relPath) =>
+  hashId(`att:${titleId}/${relPath}`);
 
 function normalizeFilterList(list, single) {
   const out = [];
@@ -131,7 +137,7 @@ CREATE TABLE IF NOT EXISTS series_sources (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   series_id  TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
   dir        TEXT NOT NULL,
-  kind       TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video', 'cinema_folder', 'cinema_tv', 'timeline_year')),
+  kind       TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video', 'cinema_folder', 'cinema_tv', 'timeline_year', 'books', 'courses', 'radio')),
   group_name TEXT NOT NULL,
   found      INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
@@ -429,8 +435,69 @@ CREATE TABLE IF NOT EXISTS timeline_assets (
   UNIQUE(series_id, rel_path)
 );
 
+CREATE TABLE IF NOT EXISTS media_attachments (
+  id         TEXT PRIMARY KEY,
+  series_id  TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  title_id   TEXT NOT NULL REFERENCES media_titles(id) ON DELETE CASCADE,
+  season_id  TEXT REFERENCES media_seasons(id) ON DELETE CASCADE,
+  item_id    TEXT REFERENCES media_items(id) ON DELETE CASCADE,
+  filename   TEXT NOT NULL,
+  ext        TEXT NOT NULL DEFAULT '',
+  kind       TEXT NOT NULL CHECK (kind IN ('pdf', 'image', 'archive', 'document', 'other')),
+  rel_path   TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  mtime_ms   INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(title_id, rel_path)
+);
+
+CREATE TABLE IF NOT EXISTS books (
+  id              TEXT PRIMARY KEY,
+  series_id       TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  source_dir      TEXT,
+  category        TEXT NOT NULL,
+  category_sort   TEXT NOT NULL DEFAULT '',
+  folder_name     TEXT NOT NULL,
+  title           TEXT NOT NULL,
+  opf_title       TEXT NOT NULL DEFAULT '',
+  initial_letter  TEXT NOT NULL DEFAULT '',
+  sort_key        TEXT NOT NULL DEFAULT '',
+  author          TEXT NOT NULL DEFAULT '',
+  publisher       TEXT NOT NULL DEFAULT '',
+  language        TEXT NOT NULL DEFAULT '',
+  primary_format  TEXT NOT NULL CHECK (primary_format IN ('epub', 'pdf')),
+  formats_json    TEXT NOT NULL DEFAULT '[]',
+  volume_count    INTEGER NOT NULL DEFAULT 0,
+  is_multi_volume INTEGER NOT NULL DEFAULT 0,
+  size_bytes      INTEGER NOT NULL DEFAULT 0,
+  latest_mtime_ms INTEGER NOT NULL DEFAULT 0,
+  has_cover       INTEGER NOT NULL DEFAULT 0,
+  cover_source    TEXT,
+  cover_rel_path  TEXT,
+  cover_cache_rel TEXT,
+  cover_mtime_ms  INTEGER,
+  rel_dir         TEXT NOT NULL,
+  present         INTEGER NOT NULL DEFAULT 1,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  UNIQUE(series_id, rel_dir)
+);
+
+CREATE TABLE IF NOT EXISTS book_files (
+  id         TEXT PRIMARY KEY,
+  book_id    TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  series_id  TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  idx        INTEGER NOT NULL,
+  filename   TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  format     TEXT NOT NULL CHECK (format IN ('epub', 'pdf')),
+  rel_path   TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  mtime_ms   INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(book_id, rel_path)
+);
+
 CREATE TABLE IF NOT EXISTS curations (
-  entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image', 'title', 'media_item', 'timeline_event', 'timeline_asset')),
+  entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image', 'title', 'media_item', 'timeline_event', 'timeline_asset', 'book')),
   entity_id   TEXT NOT NULL,
   action      TEXT NOT NULL CHECK (action IN ('like', 'mark')),
   note        TEXT,
@@ -486,6 +553,14 @@ CREATE INDEX IF NOT EXISTS idx_tl_assets_series_year ON timeline_assets(series_i
 CREATE INDEX IF NOT EXISTS idx_tl_assets_event_idx ON timeline_assets(event_id, idx ASC);
 CREATE INDEX IF NOT EXISTS idx_tl_assets_series_kind ON timeline_assets(series_id, kind);
 CREATE INDEX IF NOT EXISTS idx_tl_assets_filename ON timeline_assets(filename COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_media_attachments_title ON media_attachments(title_id);
+CREATE INDEX IF NOT EXISTS idx_media_attachments_item ON media_attachments(item_id);
+CREATE INDEX IF NOT EXISTS idx_books_series_cat ON books(series_id, category_sort);
+CREATE INDEX IF NOT EXISTS idx_books_series_sort ON books(series_id, sort_key);
+CREATE INDEX IF NOT EXISTS idx_books_series_format ON books(series_id, primary_format);
+CREATE INDEX IF NOT EXISTS idx_books_series_mtime ON books(series_id, latest_mtime_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_books_series_size ON books(series_id, size_bytes DESC);
+CREATE INDEX IF NOT EXISTS idx_book_files_book ON book_files(book_id, idx);
 `;
 
 const ORPHAN_CURATION_PREDICATE = `
@@ -498,6 +573,7 @@ const ORPHAN_CURATION_PREDICATE = `
   OR (entity_type = 'media_item' AND NOT EXISTS (SELECT 1 FROM media_items mi WHERE mi.id = curations.entity_id AND mi.present = 1))
   OR (entity_type = 'timeline_event' AND NOT EXISTS (SELECT 1 FROM timeline_events te WHERE te.id = curations.entity_id AND te.present = 1))
   OR (entity_type = 'timeline_asset' AND NOT EXISTS (SELECT 1 FROM timeline_assets ta WHERE ta.id = curations.entity_id AND ta.present = 1))
+  OR (entity_type = 'book' AND NOT EXISTS (SELECT 1 FROM books b WHERE b.id = curations.entity_id AND b.present = 1))
 `;
 
 const VISIBLE_CURATION_PREDICATE = `
@@ -510,6 +586,7 @@ const VISIBLE_CURATION_PREDICATE = `
   OR (c.entity_type = 'media_item' AND EXISTS (SELECT 1 FROM media_items mi JOIN series s ON s.id = mi.series_id WHERE mi.id = c.entity_id AND mi.present = 1 AND s.enabled = 1))
   OR (c.entity_type = 'timeline_event' AND EXISTS (SELECT 1 FROM timeline_events te JOIN series s ON s.id = te.series_id WHERE te.id = c.entity_id AND te.present = 1 AND s.enabled = 1))
   OR (c.entity_type = 'timeline_asset' AND EXISTS (SELECT 1 FROM timeline_assets ta JOIN series s ON s.id = ta.series_id WHERE ta.id = c.entity_id AND ta.present = 1 AND s.enabled = 1))
+  OR (c.entity_type = 'book' AND EXISTS (SELECT 1 FROM books b JOIN series s ON s.id = b.series_id WHERE b.id = c.entity_id AND b.present = 1 AND s.enabled = 1))
 `;
 
 function escapeLike(value) {
@@ -790,29 +867,29 @@ export class FolioRepository {
       this.db.exec('ALTER TABLE series ADD COLUMN root_id TEXT;');
     }
 
-    // Upgrade legacy CHECK constraints on series_sources and curations when migrating from v6/v7 -> v8.
+    // Upgrade legacy CHECK constraints on series_sources and curations when migrating from v6/v7/v8/v9 -> v10.
     const sourcesSql =
       this.db
         .prepare(
           "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'series_sources'",
         )
         .get()?.sql || '';
-    if (sourcesSql && !sourcesSql.includes('timeline_year')) {
+    if (sourcesSql && !sourcesSql.includes("'books'")) {
       this.db.exec(`
-        CREATE TABLE series_sources_v8 (
+        CREATE TABLE series_sources_v10 (
           id         INTEGER PRIMARY KEY AUTOINCREMENT,
           series_id  TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
           dir        TEXT NOT NULL,
-          kind       TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video', 'cinema_folder', 'cinema_tv', 'timeline_year')),
+          kind       TEXT NOT NULL CHECK (kind IN ('photo', 'free', 'video', 'cinema_folder', 'cinema_tv', 'timeline_year', 'books', 'courses', 'radio')),
           group_name TEXT NOT NULL,
           found      INTEGER NOT NULL DEFAULT 0,
           sort_order INTEGER NOT NULL DEFAULT 0,
           UNIQUE(series_id, dir)
         );
-        INSERT INTO series_sources_v8 (id, series_id, dir, kind, group_name, found, sort_order)
+        INSERT INTO series_sources_v10 (id, series_id, dir, kind, group_name, found, sort_order)
         SELECT id, series_id, dir, kind, group_name, found, sort_order FROM series_sources;
         DROP TABLE series_sources;
-        ALTER TABLE series_sources_v8 RENAME TO series_sources;
+        ALTER TABLE series_sources_v10 RENAME TO series_sources;
         CREATE INDEX IF NOT EXISTS idx_sources_series ON series_sources(series_id, sort_order);
       `);
     }
@@ -823,20 +900,20 @@ export class FolioRepository {
           "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'curations'",
         )
         .get()?.sql || '';
-    if (curationsSql && !curationsSql.includes("'timeline_event'")) {
+    if (curationsSql && !curationsSql.includes("'book'")) {
       this.db.exec(`
-        CREATE TABLE curations_v8 (
-          entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image', 'title', 'media_item', 'timeline_event', 'timeline_asset')),
+        CREATE TABLE curations_v10 (
+          entity_type TEXT NOT NULL CHECK (entity_type IN ('series', 'model', 'album', 'video', 'image', 'title', 'media_item', 'timeline_event', 'timeline_asset', 'book')),
           entity_id   TEXT NOT NULL,
           action      TEXT NOT NULL CHECK (action IN ('like', 'mark')),
           note        TEXT,
           created_at  INTEGER NOT NULL,
           PRIMARY KEY (entity_type, entity_id, action)
         );
-        INSERT INTO curations_v8 (entity_type, entity_id, action, note, created_at)
+        INSERT INTO curations_v10 (entity_type, entity_id, action, note, created_at)
         SELECT entity_type, entity_id, action, note, created_at FROM curations;
         DROP TABLE curations;
-        ALTER TABLE curations_v8 RENAME TO curations;
+        ALTER TABLE curations_v10 RENAME TO curations;
         CREATE INDEX IF NOT EXISTS idx_curations_action_type ON curations(action, entity_type, created_at DESC);
       `);
     }
@@ -1148,7 +1225,8 @@ export class FolioRepository {
         `SELECT EXISTS (SELECT 1 FROM albums WHERE present = 1)
              OR EXISTS (SELECT 1 FROM videos WHERE present = 1)
              OR EXISTS (SELECT 1 FROM media_titles WHERE present = 1)
-             OR EXISTS (SELECT 1 FROM timeline_events WHERE present = 1) AS has_media`,
+             OR EXISTS (SELECT 1 FROM timeline_events WHERE present = 1)
+             OR EXISTS (SELECT 1 FROM books WHERE present = 1) AS has_media`,
       )
       .get();
     return !!row.has_media;
@@ -1161,6 +1239,7 @@ export class FolioRepository {
              OR EXISTS (SELECT 1 FROM videos)
              OR EXISTS (SELECT 1 FROM media_titles)
              OR EXISTS (SELECT 1 FROM timeline_events)
+             OR EXISTS (SELECT 1 FROM books)
              OR EXISTS (SELECT 1 FROM scan_runs WHERE status IN ('ok', 'partial')) AS has_data`,
       )
       .get();
@@ -1295,7 +1374,8 @@ export class FolioRepository {
          OR (entity_type = 'title' AND entity_id IN (SELECT id FROM media_titles WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)))
          OR (entity_type = 'media_item' AND entity_id IN (SELECT id FROM media_items WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)))
          OR (entity_type = 'timeline_event' AND entity_id IN (SELECT id FROM timeline_events WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)))
-         OR (entity_type = 'timeline_asset' AND entity_id IN (SELECT id FROM timeline_assets WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)));
+         OR (entity_type = 'timeline_asset' AND entity_id IN (SELECT id FROM timeline_assets WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)))
+         OR (entity_type = 'book' AND entity_id IN (SELECT id FROM books WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL)));
       DELETE FROM images;
       DELETE FROM albums;
       DELETE FROM videos;
@@ -1303,6 +1383,7 @@ export class FolioRepository {
       DELETE FROM models;
       DELETE FROM media_titles WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL);
       DELETE FROM timeline_events WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL);
+      DELETE FROM books WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL);
       UPDATE series_sources SET found = 0 WHERE series_id IN (SELECT id FROM series WHERE root_id IS NULL);
     `);
     this.bumpCurationRevision();
@@ -1591,12 +1672,23 @@ export class FolioRepository {
     );
     const cinemaDirs = new Set(
       configured
-        .filter((s) => s.kind === 'cinema_folder' || s.kind === 'cinema_tv')
+        .filter(
+          (s) =>
+            s.kind === 'cinema_folder' ||
+            s.kind === 'cinema_tv' ||
+            s.kind === 'courses' ||
+            s.kind === 'radio',
+        )
         .map((s) => s.dir.toLocaleLowerCase('en-US')),
     );
     const timelineDirs = new Set(
       configured
         .filter((s) => s.kind === 'timeline_year')
+        .map((s) => s.dir.toLocaleLowerCase('en-US')),
+    );
+    const bookDirs = new Set(
+      configured
+        .filter((s) => s.kind === 'books')
         .map((s) => s.dir.toLocaleLowerCase('en-US')),
     );
     const affectedModels = new Set();
@@ -1670,6 +1762,17 @@ export class FolioRepository {
       }
     }
 
+    const delBook = this.db.prepare('DELETE FROM books WHERE id = ?');
+    for (const row of this.db
+      .prepare('SELECT id, source_dir, rel_dir FROM books WHERE series_id = ?')
+      .all(seriesId)) {
+      const owner = (row.source_dir || '.').toLocaleLowerCase('en-US');
+      if (!bookDirs.has(owner)) {
+        delBook.run(row.id);
+        changed = true;
+      }
+    }
+
     if (changed) {
       this.pruneUnmanagedEmptyModels();
       for (const modelId of affectedModels) {
@@ -1689,24 +1792,51 @@ export class FolioRepository {
         typeof config?.id === 'string'
           ? this.db.prepare('SELECT * FROM series WHERE id = ?').get(config.id)
           : null;
+      const defaultDomainForAdapter = (a) =>
+        a === 'cinema'
+          ? 'cinema'
+          : a === 'timeline'
+            ? 'timeline'
+            : a === 'books'
+              ? 'books'
+              : a === 'courses'
+                ? 'courses'
+                : a === 'radio'
+                  ? 'radio'
+                  : 'visual';
+      const defaultPresetForDomain = (d) =>
+        d === 'cinema'
+          ? 'movie'
+          : d === 'timeline'
+            ? 'timeline'
+            : d === 'books'
+              ? 'books'
+              : d === 'courses'
+                ? 'courses'
+                : d === 'radio'
+                  ? 'radio'
+                  : 'visual';
+      const defaultAdapterForDomain = (d) =>
+        d === 'cinema'
+          ? 'cinema'
+          : d === 'timeline'
+            ? 'timeline'
+            : d === 'books'
+              ? 'books'
+              : d === 'courses'
+                ? 'courses'
+                : d === 'radio'
+                  ? 'radio'
+                  : 'generic';
+
       const domain =
         config.domain !== undefined
           ? config.domain
-          : existing?.domain ||
-            (config.adapter === 'cinema'
-              ? 'cinema'
-              : config.adapter === 'timeline'
-                ? 'timeline'
-                : 'visual');
+          : existing?.domain || defaultDomainForAdapter(config.adapter);
       const uiPreset =
         config.uiPreset !== undefined
           ? config.uiPreset
-          : existing?.ui_preset ||
-            (domain === 'cinema'
-              ? 'movie'
-              : domain === 'timeline'
-                ? 'timeline'
-                : 'visual');
+          : existing?.ui_preset || defaultPresetForDomain(domain);
       const rootId =
         config.rootId !== undefined
           ? config.rootId || null
@@ -1719,12 +1849,7 @@ export class FolioRepository {
         adapter:
           config.adapter !== undefined
             ? config.adapter
-            : existing?.adapter ||
-              (domain === 'cinema'
-                ? 'cinema'
-                : domain === 'timeline'
-                  ? 'timeline'
-                  : 'generic'),
+            : existing?.adapter || defaultAdapterForDomain(domain),
         enabled:
           config.enabled !== undefined
             ? config.enabled
@@ -1782,12 +1907,7 @@ export class FolioRepository {
           domain,
           uiPreset,
           rootId,
-          valid.adapter ||
-            (domain === 'cinema'
-              ? 'cinema'
-              : domain === 'timeline'
-                ? 'timeline'
-                : 'generic'),
+          valid.adapter || defaultAdapterForDomain(domain),
           valid.enabled === false ? 0 : 1,
           valid.photoPattern || null,
           valid.videoPattern || null,
@@ -2026,6 +2146,15 @@ export class FolioRepository {
          FROM timeline_events WHERE series_id = ? AND present = 1`,
       )
       .get(row.id);
+    const bookStats = this.db
+      .prepare(
+        `SELECT COUNT(*) AS books,
+                COUNT(DISTINCT category) AS categories,
+                COALESCE(SUM(volume_count), 0) AS book_files,
+                COALESCE(SUM(size_bytes), 0) AS book_bytes
+         FROM books WHERE series_id = ? AND present = 1`,
+      )
+      .get(row.id);
     const rootInfo = row.root_id ? this.getRoot(row.root_id) : null;
     const coverRow = this.db
       .prepare(
@@ -2085,11 +2214,15 @@ export class FolioRepository {
       timelineVideos: Number(timelineStats.tl_videos),
       timelineRaws: Number(timelineStats.raws),
       timelineRawOnly: Number(timelineStats.raw_only),
+      books: Number(bookStats.books),
+      bookCategories: Number(bookStats.categories),
+      bookFiles: Number(bookStats.book_files),
       sizeBytes:
         Number(albumStats.album_bytes) +
         Number(videoStats.video_bytes) +
         Number(cinemaStats.cinema_bytes) +
-        Number(timelineStats.tl_bytes),
+        Number(timelineStats.tl_bytes) +
+        Number(bookStats.book_bytes),
       cover: coverRow ? coverRow.id : null,
       coverIndex: coverRow ? coverRow.cover_index : 0,
       ...(tlCoverRow ? { coverAssetId: tlCoverRow.cover_asset_id } : {}),
@@ -3390,6 +3523,10 @@ export class FolioRepository {
       return !!this.db
         .prepare('SELECT 1 FROM timeline_assets WHERE id = ? AND present = 1')
         .get(entityId);
+    if (entityType === 'book')
+      return !!this.db
+        .prepare('SELECT 1 FROM books WHERE id = ? AND present = 1')
+        .get(entityId);
     return false;
   }
 
@@ -3955,6 +4092,7 @@ export class FolioRepository {
       id: row.id,
       series: row.series_id,
       seriesName: row.series_name || row.series_id,
+      domain: row.series_domain || 'cinema',
       uiPreset: row.ui_preset || 'movie',
       kind: row.kind,
       group: row.group_name,
@@ -4013,7 +4151,13 @@ export class FolioRepository {
     };
   }
 
-  #formatCinemaItemRow(row, subtitles = [], progress = null, artMap = null) {
+  #formatCinemaItemRow(
+    row,
+    subtitles = [],
+    progress = null,
+    artMap = null,
+    attachments = [],
+  ) {
     let streams = null;
     if (row.streams_json) {
       try {
@@ -4027,6 +4171,7 @@ export class FolioRepository {
       id: row.id,
       series: row.series_id,
       seriesName: row.series_name || row.series_id,
+      domain: row.series_domain || 'cinema',
       titleId: row.title_id,
       titleName: row.title_name || '',
       seasonId: row.season_id || null,
@@ -4059,11 +4204,30 @@ export class FolioRepository {
       webPlayable: !!row.web_playable,
       subtitleCount: Number(row.subtitle_count || 0),
       subtitles,
+      attachments,
       progress,
       sizeBytes: Number(row.size_bytes || 0),
       mtimeMs: Number(row.mtime_ms || 0),
       liked: !!row.liked,
       marked: !!row.marked,
+    };
+  }
+
+  #formatMediaAttachmentRow(r) {
+    return {
+      id: r.id,
+      seriesId: r.series_id,
+      titleId: r.title_id,
+      seasonId: r.season_id || null,
+      itemId: r.item_id || null,
+      filename: r.filename,
+      ext: r.ext || '',
+      kind: r.kind,
+      relPath: r.rel_path,
+      sizeBytes: Number(r.size_bytes || 0),
+      mtimeMs: Number(r.mtime_ms || 0),
+      url: `/api/cinema/attachments/${encodeURIComponent(r.id)}?v=${Math.floor(Number(r.mtime_ms || 0))}`,
+      downloadUrl: `/api/cinema/attachments/${encodeURIComponent(r.id)}?download=1`,
     };
   }
 
@@ -4381,7 +4545,7 @@ export class FolioRepository {
     const meta = pageMeta(Number(total), paging.page, paging.pageSize);
     const rows = this.db
       .prepare(
-        `SELECT t.*, s.name AS series_name, s.ui_preset,
+        `SELECT t.*, s.name AS series_name, s.domain AS series_domain, s.ui_preset,
                 ${curationExistsSql('title', 't.id', 'like')} AS liked,
                 ${curationExistsSql('title', 't.id', 'mark')} AS marked
          ${fromSql}
@@ -4394,9 +4558,23 @@ export class FolioRepository {
       'title',
       rows.map((r) => r.id),
     );
+    const attCounts = new Map();
+    if (rows.length) {
+      const ids = rows.map((r) => r.id);
+      for (const ac of this.db
+        .prepare(
+          `SELECT title_id, COUNT(*) AS c FROM media_attachments WHERE title_id IN (${sqlPlaceholders(ids)}) GROUP BY title_id`,
+        )
+        .all(...ids)) {
+        attCounts.set(ac.title_id, Number(ac.c || 0));
+      }
+    }
 
     return {
-      items: rows.map((r) => this.#formatCinemaTitleRow(r, artMap)),
+      items: rows.map((r) => ({
+        ...this.#formatCinemaTitleRow(r, artMap),
+        attachmentCount: attCounts.get(r.id) || 0,
+      })),
       total: meta.total,
       page: meta.page,
       pageSize: meta.pageSize,
@@ -4410,7 +4588,7 @@ export class FolioRepository {
   getCinemaTitle(titleId) {
     const row = this.db
       .prepare(
-        `SELECT t.*, s.name AS series_name, s.ui_preset,
+        `SELECT t.*, s.name AS series_name, s.domain AS series_domain, s.ui_preset,
                 ${curationExistsSql('title', 't.id', 'like')} AS liked,
                 ${curationExistsSql('title', 't.id', 'mark')} AS marked
          FROM media_titles t
@@ -4470,9 +4648,28 @@ export class FolioRepository {
       subsByItem.set(sr.item_id, list);
     }
 
+    const attRows = this.db
+      .prepare(
+        `SELECT * FROM media_attachments
+         WHERE title_id = ?
+         ORDER BY filename COLLATE NOCASE ASC`,
+      )
+      .all(titleId);
+    const allAttachments = attRows.map((ar) =>
+      this.#formatMediaAttachmentRow(ar),
+    );
+    const attsByItem = new Map();
+    for (const att of allAttachments) {
+      if (att.itemId) {
+        const list = attsByItem.get(att.itemId) || [];
+        list.push(att);
+        attsByItem.set(att.itemId, list);
+      }
+    }
+
     const itemRows = this.db
       .prepare(
-        `SELECT mi.*, s.name AS series_name, t.title AS title_name, ms.season_number,
+        `SELECT mi.*, s.name AS series_name, s.domain AS series_domain, t.title AS title_name, ms.season_number,
                 ${curationExistsSql('media_item', 'mi.id', 'like')} AS liked,
                 ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked
          FROM media_items mi
@@ -4504,15 +4701,20 @@ export class FolioRepository {
     );
 
     return {
-      title: this.#formatCinemaTitleRow(row, titleArtMap, true),
+      title: {
+        ...this.#formatCinemaTitleRow(row, titleArtMap, true),
+        attachmentCount: allAttachments.length,
+      },
       series,
       seasons,
+      attachments: allAttachments,
       items: itemRows.map((ir) =>
         this.#formatCinemaItemRow(
           ir,
           subsByItem.get(ir.id) || [],
           progressByItem.get(ir.id) || null,
           itemArtMap,
+          attsByItem.get(ir.id) || [],
         ),
       ),
     };
@@ -4521,7 +4723,7 @@ export class FolioRepository {
   getCinemaItem(itemId) {
     const row = this.db
       .prepare(
-        `SELECT mi.*, s.name AS series_name, t.title AS title_name, ms.season_number,
+        `SELECT mi.*, s.name AS series_name, s.domain AS series_domain, t.title AS title_name, ms.season_number,
                 ${curationExistsSql('media_item', 'mi.id', 'like')} AS liked,
                 ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked
          FROM media_items mi
@@ -4548,6 +4750,12 @@ export class FolioRepository {
         webReady: !!sr.web_ready,
         sizeBytes: Number(sr.size_bytes || 0),
       }));
+    const attRows = this.db
+      .prepare(
+        'SELECT * FROM media_attachments WHERE item_id = ? ORDER BY filename COLLATE NOCASE ASC',
+      )
+      .all(itemId)
+      .map((ar) => this.#formatMediaAttachmentRow(ar));
     const pr = this.db
       .prepare('SELECT * FROM watch_progress WHERE item_id = ?')
       .get(itemId);
@@ -4559,7 +4767,89 @@ export class FolioRepository {
           updatedAt: Number(pr.updated_at || 0),
         }
       : null;
-    return this.#formatCinemaItemRow(row, subRows, progress);
+    return this.#formatCinemaItemRow(row, subRows, progress, null, attRows);
+  }
+
+  getMediaAttachment(attId) {
+    const row = this.db
+      .prepare(
+        `SELECT ma.*
+         FROM media_attachments ma
+         JOIN media_titles t ON t.id = ma.title_id
+         WHERE ma.id = ? AND t.present = 1`,
+      )
+      .get(attId);
+    return row ? this.#formatMediaAttachmentRow(row) : null;
+  }
+
+  listContinueListening({ seriesId = null, limit = 12 } = {}) {
+    const safeLimit = Math.min(
+      40,
+      Math.max(1, Math.trunc(Number(limit) || 12)),
+    );
+    const where = [
+      "s.domain = 'radio'",
+      's.enabled = 1',
+      't.present = 1',
+      'mi.present = 1',
+      'wp.position_sec > 0',
+      'wp.completed = 0',
+    ];
+    const params = [];
+    if (seriesId) {
+      where.push('mi.series_id = ?');
+      params.push(seriesId);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT mi.*, s.name AS series_name, s.domain AS series_domain, t.title AS title_name, ms.season_number,
+                wp.position_sec, wp.duration_sec AS wp_duration_sec, wp.completed, wp.updated_at AS wp_updated_at,
+                ${curationExistsSql('media_item', 'mi.id', 'like')} AS liked,
+                ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked
+         FROM watch_progress wp
+         JOIN media_items mi ON mi.id = wp.item_id
+         JOIN media_titles t ON t.id = mi.title_id
+         JOIN series s ON s.id = mi.series_id
+         LEFT JOIN media_seasons ms ON ms.id = mi.season_id
+         WHERE ${where.join(' AND ')}
+         ORDER BY wp.updated_at DESC
+         LIMIT ?`,
+      )
+      .all(...params, safeLimit);
+    if (!rows.length) return [];
+    const titleArtMap = this.#loadArtworkMap('title', [
+      ...new Set(rows.map((r) => r.title_id)),
+    ]);
+    const itemIds = rows.map((r) => r.id);
+    const attsByItem = new Map();
+    for (const ar of this.db
+      .prepare(
+        `SELECT * FROM media_attachments WHERE item_id IN (${sqlPlaceholders(itemIds)}) ORDER BY filename COLLATE NOCASE ASC`,
+      )
+      .all(...itemIds)) {
+      const list = attsByItem.get(ar.item_id) || [];
+      list.push(this.#formatMediaAttachmentRow(ar));
+      attsByItem.set(ar.item_id, list);
+    }
+    return rows.map((r) => {
+      const progress = {
+        positionSec: Number(r.position_sec || 0),
+        durationSec: Number(r.wp_duration_sec || r.duration_sec || 0),
+        completed: !!r.completed,
+        updatedAt: Number(r.wp_updated_at || 0),
+      };
+      const item = this.#formatCinemaItemRow(
+        r,
+        [],
+        progress,
+        null,
+        attsByItem.get(r.id) || [],
+      );
+      return {
+        ...item,
+        posterUrl: titleArtMap.get(r.title_id)?.poster?.url || null,
+      };
+    });
   }
 
   getCinemaSubtitle(subId) {
@@ -4720,7 +5010,7 @@ export class FolioRepository {
     limit = 0,
     now = Date.now(),
   } = {}) {
-    const where = ['t.present = 1', 's.enabled = 1'];
+    const where = ['t.present = 1', 's.enabled = 1', "s.domain = 'cinema'"];
     const params = [];
     if (titleId) {
       where.push('t.id = ?');
@@ -5145,8 +5435,8 @@ export class FolioRepository {
 
   getMetadataSummary(seriesId = null) {
     const where = seriesId
-      ? 't.present = 1 AND t.series_id = ?'
-      : 't.present = 1 AND s.enabled = 1';
+      ? "t.present = 1 AND s.domain = 'cinema' AND t.series_id = ?"
+      : "t.present = 1 AND s.enabled = 1 AND s.domain = 'cinema'";
     const params = seriesId ? [seriesId] : [];
     const byStatus = {
       pending: 0,
@@ -5304,7 +5594,396 @@ export class FolioRepository {
            updated_at = excluded.updated_at`,
       )
       .run(item.id, item.title_id, pos, dur, isCompleted, now);
+    if (dur > 0 && !item.duration_sec) {
+      this.db
+        .prepare('UPDATE media_items SET duration_sec = ? WHERE id = ?')
+        .run(dur, item.id);
+    }
     return this.getWatchProgress(item.id);
+  }
+
+  // ── Books (Contract D) ────────────────────────────────────────────────────
+
+  getBookCache(seriesId) {
+    const map = new Map();
+    const rows = this.db
+      .prepare(
+        `SELECT rel_dir, size_bytes, latest_mtime_ms, cover_source, cover_cache_rel, cover_mtime_ms,
+                opf_title, author, publisher, language
+         FROM books
+         WHERE series_id = ?`,
+      )
+      .all(seriesId);
+    for (const r of rows) {
+      map.set(r.rel_dir, {
+        sizeBytes: Number(r.size_bytes || 0),
+        latestMtimeMs: Number(r.latest_mtime_ms || 0),
+        coverSource: r.cover_source || null,
+        coverCacheRel: r.cover_cache_rel || null,
+        coverMtimeMs: Number(r.cover_mtime_ms || 0),
+        opfTitle: r.opf_title || '',
+        author: r.author || '',
+        publisher: r.publisher || '',
+        language: r.language || '',
+      });
+    }
+    return map;
+  }
+
+  #formatBookRow(r) {
+    let formats = [];
+    if (r.formats_json) {
+      try {
+        const parsed = JSON.parse(r.formats_json);
+        if (Array.isArray(parsed)) formats = parsed;
+      } catch {
+        formats = [];
+      }
+    }
+    const hasCover = !!r.has_cover;
+    const coverVersion = Math.floor(
+      Number(r.cover_mtime_ms || r.latest_mtime_ms || 0),
+    );
+    return {
+      id: r.id,
+      series: r.series_id,
+      seriesName: r.series_name || r.series_id,
+      sourceDir: r.source_dir || '.',
+      category: r.category,
+      folderName: r.folder_name,
+      title: r.title,
+      opfTitle: r.opf_title || '',
+      initialLetter: r.initial_letter || '',
+      author: r.author || '',
+      publisher: r.publisher || '',
+      language: r.language || '',
+      primaryFormat: r.primary_format,
+      formats,
+      volumeCount: Number(r.volume_count || 0),
+      isMultiVolume: !!r.is_multi_volume,
+      sizeBytes: Number(r.size_bytes || 0),
+      latestMtimeMs: Number(r.latest_mtime_ms || 0),
+      hasCover,
+      coverSource: r.cover_source || null,
+      coverUrl: hasCover
+        ? `/api/books/${encodeURIComponent(r.id)}/cover?v=${coverVersion}`
+        : null,
+      relDir: r.rel_dir,
+      liked: !!r.liked,
+      marked: !!r.marked,
+    };
+  }
+
+  getBooksStats({ seriesId = null } = {}) {
+    return this.#readSnapshot(() => {
+      const where = ['b.present = 1', 's.enabled = 1'];
+      const params = [];
+      if (seriesId) {
+        where.push('b.series_id = ?');
+        params.push(seriesId);
+      }
+      const whereSql = where.join(' AND ');
+      const fromSql = 'FROM books b JOIN series s ON s.id = b.series_id';
+
+      const agg = this.db
+        .prepare(
+          `SELECT COUNT(*) AS total_works,
+                  COALESCE(SUM(b.volume_count), 0) AS total_files,
+                  COALESCE(SUM(b.size_bytes), 0) AS total_bytes,
+                  COALESCE(SUM(CASE WHEN b.has_cover = 1 THEN 1 ELSE 0 END), 0) AS with_cover,
+                  COALESCE(SUM(CASE WHEN b.is_multi_volume = 1 THEN 1 ELSE 0 END), 0) AS multi_vol
+           ${fromSql}
+           WHERE ${whereSql}`,
+        )
+        .get(...params);
+
+      const totalWorks = Number(agg.total_works || 0);
+      const totalFiles = Number(agg.total_files || 0);
+      const totalSizeBytes = Number(agg.total_bytes || 0);
+      const withCover = Number(agg.with_cover || 0);
+      const multi = Number(agg.multi_vol || 0);
+
+      const formatRows = this.db
+        .prepare(
+          `SELECT bf.format,
+                  COUNT(DISTINCT bf.book_id) AS works,
+                  COUNT(*) AS files,
+                  COALESCE(SUM(bf.size_bytes), 0) AS size_bytes
+           FROM book_files bf
+           JOIN books b ON b.id = bf.book_id
+           JOIN series s ON s.id = b.series_id
+           WHERE ${whereSql}
+           GROUP BY bf.format`,
+        )
+        .all(...params);
+      const formats = {
+        epub: { works: 0, files: 0, sizeBytes: 0 },
+        pdf: { works: 0, files: 0, sizeBytes: 0 },
+      };
+      for (const r of formatRows) {
+        if (formats[r.format]) {
+          formats[r.format] = {
+            works: Number(r.works || 0),
+            files: Number(r.files || 0),
+            sizeBytes: Number(r.size_bytes || 0),
+          };
+        }
+      }
+
+      const categoryRows = this.db
+        .prepare(
+          `SELECT b.category AS name,
+                  COUNT(*) AS works,
+                  COALESCE(SUM(b.volume_count), 0) AS files,
+                  COALESCE(SUM(b.size_bytes), 0) AS size_bytes
+           ${fromSql}
+           WHERE ${whereSql}
+           GROUP BY b.category
+           ORDER BY works DESC, b.category_sort ASC, b.category COLLATE NOCASE ASC`,
+        )
+        .all(...params);
+
+      const categories = categoryRows.map((c) => ({
+        name: c.name,
+        works: Number(c.works || 0),
+        files: Number(c.files || 0),
+        sizeBytes: Number(c.size_bytes || 0),
+        pct:
+          totalWorks > 0
+            ? Math.round((Number(c.works || 0) / totalWorks) * 1000) / 10
+            : 0,
+      }));
+
+      const authorRows = this.db
+        .prepare(
+          `SELECT b.author AS name, COUNT(*) AS works
+           ${fromSql}
+           WHERE ${whereSql} AND b.author != ''
+           GROUP BY b.author
+           ORDER BY works DESC, b.author COLLATE NOCASE ASC
+           LIMIT 50`,
+        )
+        .all(...params);
+
+      return {
+        totalWorks,
+        totalFiles,
+        totalSizeBytes,
+        formats,
+        coverCoverage: {
+          withCover,
+          withoutCover: Math.max(0, totalWorks - withCover),
+          pct:
+            totalWorks > 0
+              ? Math.round((withCover / totalWorks) * 1000) / 10
+              : 0,
+        },
+        volumes: {
+          single: Math.max(0, totalWorks - multi),
+          multi,
+        },
+        categories,
+        authors: authorRows.map((a) => ({
+          name: a.name,
+          works: Number(a.works || 0),
+        })),
+      };
+    });
+  }
+
+  listBooks({
+    seriesId = null,
+    category = null,
+    format = null,
+    multiVolume = null,
+    author = null,
+    q = '',
+    letter = '',
+    liked = false,
+    marked = false,
+    sort = 'name',
+    order = null,
+    page = 1,
+    pageSize = DEFAULT_PAGE_SIZE,
+  } = {}) {
+    const paging = clampPage(page, pageSize);
+    const params = [];
+    const where = ['b.present = 1', 's.enabled = 1'];
+
+    if (seriesId) {
+      where.push('b.series_id = ?');
+      params.push(seriesId);
+    }
+    if (category && category !== 'all') {
+      where.push('b.category = ?');
+      params.push(category);
+    }
+    if (format && (format === 'epub' || format === 'pdf')) {
+      where.push('b.primary_format = ?');
+      params.push(format);
+    }
+    if (multiVolume === true || multiVolume === 'true' || multiVolume === '1') {
+      where.push('b.is_multi_volume = 1');
+    } else if (
+      multiVolume === false ||
+      multiVolume === 'false' ||
+      multiVolume === '0'
+    ) {
+      where.push('b.is_multi_volume = 0');
+    }
+    if (author && author !== 'all') {
+      where.push('b.author = ?');
+      params.push(author);
+    }
+    if (letter && letter !== 'all') {
+      const upper = String(letter).toUpperCase();
+      if (upper === '#') where.push("b.initial_letter = '#'");
+      else if (/^[A-Z]$/.test(upper)) {
+        where.push('b.initial_letter = ?');
+        params.push(upper);
+      }
+    }
+    if (liked) where.push(curationExistsSql('book', 'b.id', 'like'));
+    if (marked) where.push(curationExistsSql('book', 'b.id', 'mark'));
+
+    const tokens = queryTokens(q);
+    if (tokens.length) {
+      where.push(
+        tokenWhere(
+          [
+            'b.title',
+            'b.opf_title',
+            'b.folder_name',
+            'b.category',
+            'b.author',
+            'b.publisher',
+            {
+              sql: "EXISTS (SELECT 1 FROM book_files bf WHERE bf.book_id = b.id AND bf.filename LIKE ? ESCAPE '\\')",
+            },
+          ],
+          tokens,
+          params,
+        ),
+      );
+    }
+
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+    let orderBy;
+    switch (sort) {
+      case 'latest':
+        orderBy = `b.latest_mtime_ms ${dir('DESC')}, b.sort_key ASC, b.id ASC`;
+        break;
+      case 'size':
+        orderBy = `b.size_bytes ${dir('DESC')}, b.sort_key ASC, b.id ASC`;
+        break;
+      case 'volumes':
+        orderBy = `b.volume_count ${dir('DESC')}, b.sort_key ASC, b.id ASC`;
+        break;
+      case 'category':
+        orderBy = `b.category_sort ${dir('ASC')}, b.sort_key ASC, b.id ASC`;
+        break;
+      default:
+        orderBy = `b.sort_key ${dir('ASC')}, b.id ASC`;
+        break;
+    }
+
+    const fromSql = 'FROM books b JOIN series s ON s.id = b.series_id';
+    const whereSql = where.join(' AND ');
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS c ${fromSql} WHERE ${whereSql}`)
+      .get(...params).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const rows = this.db
+      .prepare(
+        `SELECT b.*, s.name AS series_name,
+                ${curationExistsSql('book', 'b.id', 'like')} AS liked,
+                ${curationExistsSql('book', 'b.id', 'mark')} AS marked
+         ${fromSql}
+         WHERE ${whereSql}
+         ORDER BY ${orderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, meta.pageSize, meta.offset);
+
+    return {
+      items: rows.map((r) => this.#formatBookRow(r)),
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+    };
+  }
+
+  getBook(bookId) {
+    const row = this.db
+      .prepare(
+        `SELECT b.*, s.name AS series_name,
+                ${curationExistsSql('book', 'b.id', 'like')} AS liked,
+                ${curationExistsSql('book', 'b.id', 'mark')} AS marked
+         FROM books b
+         JOIN series s ON s.id = b.series_id
+         WHERE b.id = ? AND b.present = 1 AND s.enabled = 1`,
+      )
+      .get(bookId);
+    if (!row) return null;
+    const series = this.getSeries(row.series_id);
+    const files = this.db
+      .prepare(
+        `SELECT * FROM book_files
+         WHERE book_id = ?
+         ORDER BY idx ASC, filename COLLATE NOCASE ASC`,
+      )
+      .all(bookId)
+      .map((f) => ({
+        id: f.id,
+        bookId: f.book_id,
+        seriesId: f.series_id,
+        idx: Number(f.idx),
+        filename: f.filename,
+        title: f.title,
+        format: f.format,
+        relPath: f.rel_path,
+        sizeBytes: Number(f.size_bytes || 0),
+        mtimeMs: Number(f.mtime_ms || 0),
+        downloadUrl: `/api/books/${encodeURIComponent(f.book_id)}/files/${encodeURIComponent(f.id)}/download`,
+      }));
+    return {
+      book: {
+        ...this.#formatBookRow(row),
+        coverRelPath: row.cover_rel_path || null,
+        coverCacheRel: row.cover_cache_rel || null,
+      },
+      files,
+      series,
+    };
+  }
+
+  getBookFile(bookId, fileId) {
+    const row = this.db
+      .prepare(
+        `SELECT bf.*, b.series_id
+         FROM book_files bf
+         JOIN books b ON b.id = bf.book_id
+         JOIN series s ON s.id = b.series_id
+         WHERE bf.book_id = ? AND bf.id = ? AND b.present = 1 AND s.enabled = 1`,
+      )
+      .get(bookId, fileId);
+    if (!row) return null;
+    return {
+      id: row.id,
+      bookId: row.book_id,
+      seriesId: row.series_id,
+      idx: Number(row.idx),
+      filename: row.filename,
+      title: row.title,
+      format: row.format,
+      relPath: row.rel_path,
+      sizeBytes: Number(row.size_bytes || 0),
+      mtimeMs: Number(row.mtime_ms || 0),
+    };
   }
 
   getPlaybackSecret() {
@@ -5399,6 +6078,7 @@ export class FolioRepository {
         media_item: 0,
         timeline_event: 0,
         timeline_asset: 0,
+        book: 0,
         total: 0,
       });
       const out = {
@@ -5627,7 +6307,7 @@ export class FolioRepository {
           : `c.created_at ${dir('DESC')}, t.id ASC`;
       const rows = this.db
         .prepare(
-          `SELECT t.*, s.name AS series_name, s.ui_preset,
+          `SELECT t.*, s.name AS series_name, s.domain AS series_domain, s.ui_preset,
                   c.created_at AS curated_at, c.note,
                   ${curationExistsSql('title', 't.id', 'like')} AS liked,
                   ${curationExistsSql('title', 't.id', 'mark')} AS marked
@@ -5646,6 +6326,50 @@ export class FolioRepository {
       return {
         items: rows.map((r) => ({
           ...this.#formatCinemaTitleRow(r, artMap),
+          curatedAt: r.curated_at,
+          note: r.note ?? null,
+        })),
+        total: meta.total,
+        page: meta.page,
+        pageSize: meta.pageSize,
+        pages: meta.pages,
+        start: meta.start,
+        end: meta.end,
+      };
+    }
+
+    if (entityType === 'book') {
+      const total = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM curations c
+           JOIN books b ON b.id = c.entity_id
+           JOIN series s ON s.id = b.series_id
+           WHERE c.action = ? AND c.entity_type = 'book' AND b.present = 1 AND s.enabled = 1`,
+        )
+        .get(action).c;
+      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+      const orderBy =
+        sort === 'name'
+          ? `b.sort_key ${dir('ASC')}, b.id ASC`
+          : `c.created_at ${dir('DESC')}, b.id ASC`;
+      const rows = this.db
+        .prepare(
+          `SELECT b.*, s.name AS series_name,
+                  c.created_at AS curated_at, c.note,
+                  ${curationExistsSql('book', 'b.id', 'like')} AS liked,
+                  ${curationExistsSql('book', 'b.id', 'mark')} AS marked
+           FROM curations c
+           JOIN books b ON b.id = c.entity_id
+           JOIN series s ON s.id = b.series_id
+           WHERE c.action = ? AND c.entity_type = 'book' AND b.present = 1 AND s.enabled = 1
+           ORDER BY ${orderBy}
+           LIMIT ? OFFSET ?`,
+        )
+        .all(action, meta.pageSize, meta.offset);
+      return {
+        items: rows.map((r) => ({
+          ...this.#formatBookRow(r),
           curatedAt: r.curated_at,
           note: r.note ?? null,
         })),
@@ -5880,6 +6604,7 @@ export class FolioRepository {
       media_item: 0,
       timeline_event: 0,
       timeline_asset: 0,
+      book: 0,
       total: 0,
     };
     if (!clean) {
@@ -5894,6 +6619,7 @@ export class FolioRepository {
         titles: [],
         timelineEvents: [],
         timelineAssets: [],
+        books: [],
       };
     }
 
@@ -5964,6 +6690,11 @@ export class FolioRepository {
       page: activeTypes.includes('timeline_asset') ? paging.page : 1,
       pageSize: activeTypes.includes('timeline_asset') ? paging.pageSize : 1,
     });
+    const bookRes = this.listBooks({
+      q: clean,
+      page: activeTypes.includes('book') ? paging.page : 1,
+      pageSize: activeTypes.includes('book') ? paging.pageSize : 1,
+    });
 
     const counts = {
       series: seriesMatches.length,
@@ -5975,6 +6706,7 @@ export class FolioRepository {
       media_item: 0,
       timeline_event: timelineEventRes.total,
       timeline_asset: timelineAssetRes.total,
+      book: bookRes.total,
       total:
         seriesMatches.length +
         modelRes.total +
@@ -5983,7 +6715,8 @@ export class FolioRepository {
         imageRes.total +
         titleRes.total +
         timelineEventRes.total +
-        timelineAssetRes.total,
+        timelineAssetRes.total +
+        bookRes.total,
     };
 
     return {
@@ -6001,6 +6734,7 @@ export class FolioRepository {
       timelineAssets: activeTypes.includes('timeline_asset')
         ? timelineAssetRes.items
         : [],
+      books: activeTypes.includes('book') ? bookRes.items : [],
       ...(mode === 'page' && activeTypes.length === 1
         ? {
             pagination:
@@ -6034,11 +6768,17 @@ export class FolioRepository {
                                 timelineAssetRes.page,
                                 timelineAssetRes.pageSize,
                               )
-                            : pageMeta(
-                                imageRes.total,
-                                imageRes.page,
-                                imageRes.pageSize,
-                              ),
+                            : activeTypes[0] === 'book'
+                              ? pageMeta(
+                                  bookRes.total,
+                                  bookRes.page,
+                                  bookRes.pageSize,
+                                )
+                              : pageMeta(
+                                  imageRes.total,
+                                  imageRes.page,
+                                  imageRes.pageSize,
+                                ),
           }
         : {}),
     };
@@ -6098,6 +6838,15 @@ export class FolioRepository {
            WHERE e.present = 1 AND s.enabled = 1`,
         )
         .get();
+      const bookStats = this.db
+        .prepare(
+          `SELECT COUNT(*) AS books,
+                  COALESCE(SUM(b.volume_count), 0) AS book_files,
+                  COALESCE(SUM(b.size_bytes), 0) AS book_bytes
+           FROM books b JOIN series s ON s.id = b.series_id
+           WHERE b.present = 1 AND s.enabled = 1`,
+        )
+        .get();
       return {
         series: Number(seriesCount),
         models: Number(modelCount),
@@ -6111,11 +6860,14 @@ export class FolioRepository {
         timelineEvents: Number(timelineStats.events),
         timelineYears: Number(timelineStats.years),
         timelineAssets: Number(timelineStats.assets),
+        books: Number(bookStats.books),
+        bookFiles: Number(bookStats.book_files),
         sizeBytes:
           Number(albumStats.album_bytes) +
           Number(videoStats.video_bytes) +
           Number(cinemaStats.cinema_bytes) +
-          Number(timelineStats.tl_bytes),
+          Number(timelineStats.tl_bytes) +
+          Number(bookStats.book_bytes),
         curations: this.getCurationSummary(),
         lastScan: this.lastScanRun(),
         indexRevision: this.getIndexRevision(),

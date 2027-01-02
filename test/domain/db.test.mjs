@@ -361,6 +361,7 @@ test('all 5 entity curations, global search across all layers and doctor diagnos
       media_item: 0,
       timeline_event: 0,
       timeline_asset: 0,
+      book: 0,
       total: 5,
     });
     expect(summary.marks.image).toBe(1);
@@ -1581,7 +1582,7 @@ test('multi-root Cinema Contract A/B scanning, faceted filtering, sorting, curat
     try {
       expect(
         migrated.db.prepare('PRAGMA user_version').get().user_version,
-      ).toBe(9);
+      ).toBe(10);
       expect(migrated.getSeries('studio').domain).toBe('visual');
       // Upgraded CHECK constraint accepts cinema_folder, timeline_year, and timeline curations!
       migrated.upsertSeries({

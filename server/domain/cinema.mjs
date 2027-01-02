@@ -3,24 +3,45 @@ import { initialLetter, pinyinSortKey } from './pinyin.mjs';
 
 export const CINEMA_VIDEO_EXT =
   /\.(mkv|mp4|m4v|avi|rmvb|rm|mov|wmv|flv|ts|m2ts|webm|mpg|mpeg)$/i;
+export const RADIO_AUDIO_EXT = /\.(mp3|m4a|aac|flac|ogg|wav)$/i;
 export const SUBTITLE_EXT = /\.(srt|ass|ssa|vtt|sub|idx|sup)$/i;
 export const ARTWORK_EXT = /\.(jpe?g|png|webp|avif)$/i;
+export const ATTACHMENT_EXT = /\.(pdf|png|jpe?g|webp|zip|docx?)$/i;
 
 const IGNORED_NAME = (name) =>
   !name ||
   name.startsWith('._') ||
   name === '.DS_Store' ||
   name === '@eaDir' ||
+  name === '#recycle' ||
+  name.endsWith('.part') ||
   name.startsWith('.');
 
 export const validCinemaVideo = (name) =>
   !IGNORED_NAME(name) && CINEMA_VIDEO_EXT.test(name);
+
+export const validRadioAudio = (name) =>
+  !IGNORED_NAME(name) && RADIO_AUDIO_EXT.test(name);
 
 export const validSubtitle = (name) =>
   !IGNORED_NAME(name) && SUBTITLE_EXT.test(name);
 
 export const validArtwork = (name) =>
   !IGNORED_NAME(name) && ARTWORK_EXT.test(name);
+
+export const validAttachment = (name) =>
+  !IGNORED_NAME(name) && ATTACHMENT_EXT.test(name);
+
+export function classifyAttachmentKind(filename) {
+  const ext = path.extname(String(filename || '')).toLowerCase();
+  if (ext === '.pdf') return 'pdf';
+  if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp') {
+    return 'image';
+  }
+  if (ext === '.zip') return 'archive';
+  if (ext === '.doc' || ext === '.docx') return 'document';
+  return 'other';
+}
 
 export const RESOLUTION_RANK = Object.freeze({
   '4K': 5,
@@ -448,7 +469,15 @@ export function parseEpisodeFile(filename) {
     stem,
     container,
     webPlayable:
-      container === 'mp4' || container === 'm4v' || container === 'webm',
+      container === 'mp4' ||
+      container === 'm4v' ||
+      container === 'webm' ||
+      container === 'mp3' ||
+      container === 'm4a' ||
+      container === 'aac' ||
+      container === 'flac' ||
+      container === 'ogg' ||
+      container === 'wav',
     seasonNumber,
     episodeNumber,
     airDate,
@@ -579,6 +608,36 @@ export function classifyLocalArtwork(filename) {
     return 'still';
   }
   return null;
+}
+
+export function matchAttachmentToItem(attachmentFilename, items) {
+  if (!items.length) return null;
+  const attExt = path.extname(attachmentFilename);
+  const attStem = (
+    attExt ? attachmentFilename.slice(0, -attExt.length) : attachmentFilename
+  )
+    .replace(/\.+$/, '')
+    .toLowerCase();
+  if (!attStem) return null;
+
+  let best = null;
+  let bestLen = -1;
+  for (const item of items) {
+    const itemStem = item.stem.toLowerCase();
+    if (
+      attStem === itemStem ||
+      attStem.startsWith(`${itemStem}.`) ||
+      attStem.startsWith(`${itemStem}_`) ||
+      attStem.startsWith(`${itemStem}-`) ||
+      attStem.startsWith(`${itemStem} `)
+    ) {
+      if (itemStem.length > bestLen) {
+        best = item;
+        bestLen = itemStem.length;
+      }
+    }
+  }
+  return best;
 }
 
 function decodeXmlEntities(str) {

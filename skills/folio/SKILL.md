@@ -30,9 +30,12 @@ series (L1: slug id, e.g. "studio")
       └── videos (L3b: id = hash(series + "/" + rel_path))
 ```
 
-- **Curations (`like` / `mark`)** apply uniformly to all entity types: `series`, `model`, `album`, `video`, `image`, `title`, `media_item`, `timeline_event`, and `timeline_asset`.
+- **Curations (`like` / `mark`)** apply uniformly to all entity types: `series`, `model`, `album`, `video`, `image`, `title`, `media_item`, `timeline_event`, `timeline_asset`, and `book`.
 - **Cinema Libraries (`domain = "cinema"`)** attach to any registered physical `media_roots` volume and index either **Contract A** (`cinema_folder`: 1-level `<dir>/<FolderName>/<1..N videos + subtitles>`) or **Contract B** (`cinema_tv`: 3-level `<dir>/<ShowName>/<S01..Sxx|Specials>/<episodes + subtitles>`).
 - **Timeline Archives (`domain = "timeline"`)** attach to any registered read-only `media_roots` volume and index **Contract C** (`timeline_year`: strict `^\d{4}$` year directories -> event folders -> photos, Live Photos `.jpg/.heic+.mov`, companion `raw/*` + `.xmp`, pure RAW `.CR3/.CR2/.DNG/...`, and standalone videos).
+- **Books Libraries (`domain = "books"`)** attach to a `media_roots` volume and index **Contract D** (`books`: strict 2-level `<Category>/<WorkFolder>/<*.epub|*.pdf + cover.*>`), extracting EPUB OPF metadata & embedded covers into `DATA_DIR/cache/book-covers/`.
+- **Courses Libraries (`domain = "courses"`)** attach to a `media_roots` volume and index **Contract E1** (`courses`: <=2-level `<CourseFolder>/[<ChapterDir>/]<videos + subtitles + companion attachments>`), skipping TMDB scraping.
+- **Radio Libraries (`domain = "radio"`)** attach to a `media_roots` volume and index **Contract E2** (`radio`: <=2-level `<ShowFolder>/[<SeasonOrYearDir>/]<audio + same-stem transcript PDF / mindmap images>`), skipping TMDB scraping.
 - **Aliases (`model_aliases`)** map normalized alternate names to a target `model.id`. Future scans resolve aliases automatically so merged models never split again.
 
 ## Core Bot Workflows
@@ -94,7 +97,26 @@ node bin/folio.mjs timeline event <eventId> --data-dir "$DATA_DIR" --json
 node bin/folio.mjs timeline assets --series timeline --kind live_photo --data-dir "$DATA_DIR" --json
 ```
 
-### 2d. Cinema Metadata & Poster Cache (TMDB)
+### 2d. Onboard Books (Contract D), Courses (Contract E1), and Radio (Contract E2)
+
+```sh
+# Books (Contract D: 2-level <Category>/<Work>/<*.epub|*.pdf>)
+node bin/folio.mjs root add books --name "Books" --path "$BOOKS_ROOT" --data-dir "$DATA_DIR" --json
+node bin/folio.mjs series add books --name "Books" --domain books --root books --adapter books --data-dir "$DATA_DIR" --json
+node bin/folio.mjs scan --series books --data-dir "$DATA_DIR" --json
+
+node bin/folio.mjs books stats --series books --data-dir "$DATA_DIR" --json
+node bin/folio.mjs books list --series books --format epub --data-dir "$DATA_DIR" --json
+node bin/folio.mjs books show <bookId> --data-dir "$DATA_DIR" --json
+
+# Courses & Radio sharing one Learning root (Contract E1 & E2)
+node bin/folio.mjs root add learning --name "Learning" --path "$LEARNING_ROOT" --data-dir "$DATA_DIR" --json
+node bin/folio.mjs series add courses --name "Courses" --domain courses --root learning --dir courses --group "Courses" --data-dir "$DATA_DIR" --json
+node bin/folio.mjs series add radio --name "Radio" --domain radio --root learning --dir audio --group "Radio" --data-dir "$DATA_DIR" --json
+node bin/folio.mjs scan --data-dir "$DATA_DIR" --json
+```
+
+### 2e. Cinema Metadata & Poster Cache (TMDB)
 
 Configure a TMDB v4 Read Access Token (or v3 API Key) and optional HTTP proxy / reverse proxy, test connectivity, and run resumable metadata & poster caching into `DATA_DIR/cache/artwork/`:
 

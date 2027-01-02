@@ -26,6 +26,7 @@ const BOOL_FLAGS = new Set([
   'has-live',
   'has-video',
   'raw-only',
+  'multi-volume',
 ]);
 
 const VALUE_FLAGS = new Set([
@@ -67,6 +68,9 @@ const VALUE_FLAGS = new Set([
   'tmdb',
   'mode',
   'match-status',
+  'category',
+  'format',
+  'author',
 ]);
 
 const GLOBAL_FLAGS = new Set(['data-dir', 'media-root', 'json', 'help']);
@@ -106,6 +110,9 @@ const COMMAND_ARITY = {
   'timeline:events': [2, 2],
   'timeline:event': [3, 3],
   'timeline:assets': [2, 2],
+  'books:list': [2, 2],
+  'books:stats': [2, 2],
+  'books:show': [3, 3],
   'models:list': [2, 2],
   'models:show': [3, 3],
   'models:rename': [4, 4],
@@ -145,6 +152,8 @@ const COMMAND_FLAGS = {
     'disabled',
     'photo-pattern',
     'video-pattern',
+    'dir',
+    'group',
   ],
   'root:list': [],
   'root:add': ['name', 'path'],
@@ -213,6 +222,23 @@ const COMMAND_FLAGS = {
     'page',
     'limit',
   ],
+  'books:list': [
+    'series',
+    'category',
+    'format',
+    'multi-volume',
+    'author',
+    'q',
+    'letter',
+    'liked',
+    'marked',
+    'sort',
+    'order',
+    'page',
+    'limit',
+  ],
+  'books:stats': ['series'],
+  'books:show': [],
   'series:enable': [],
   'series:disable': [],
   'series:rm': [],
@@ -443,6 +469,7 @@ Commands:
   titles ...             list | show
   metadata ...           status | test | scrape | review | match | unmatch | unlock | clear-cache
   timeline ...           years | events | event | assets
+  books ...              list | stats | show
   models ...             list | show | rename | merge | alias list|add|rm
   albums ...             list | show
   videos ...             list
@@ -566,6 +593,7 @@ export async function runCli(argv, options = {}) {
         seriesId: flags.series ? String(flags.series) : null,
         readDimensions: flags.dimensions ? readImageDimensions : null,
         readExifMeta: readExifMetaSync,
+        dataDir,
       });
       emit(result);
       return 0;
@@ -729,6 +757,48 @@ export async function runCli(argv, options = {}) {
       throw usageError('Usage: folio timeline <years|events|event|assets>');
     }
 
+    if (cmd === 'books') {
+      if (sub === 'stats') {
+        emit(
+          repo.getBooksStats({
+            seriesId: flags.series ? String(flags.series) : null,
+          }),
+        );
+        return 0;
+      }
+      if (sub === 'list') {
+        emit(
+          repo.listBooks({
+            seriesId: flags.series ? String(flags.series) : null,
+            category: flags.category ? String(flags.category) : null,
+            format: flags.format ? String(flags.format) : null,
+            multiVolume: flags['multi-volume'] ? true : null,
+            author: flags.author ? String(flags.author) : null,
+            q: flags.q ? String(flags.q) : '',
+            letter: flags.letter ? String(flags.letter) : '',
+            liked: !!flags.liked,
+            marked: !!flags.marked,
+            sort: flags.sort ? String(flags.sort) : 'name',
+            order: flags.order ? String(flags.order) : null,
+            page: Number(flags.page || 1),
+            pageSize: Number(flags.limit || DEFAULT_PAGE_SIZE),
+          }),
+        );
+        return 0;
+      }
+      if (sub === 'show') {
+        const id = requireArg(positionals[2], '<bookId>');
+        const detail = repo.getBook(id);
+        if (!detail)
+          throw Object.assign(new Error(`Book not found: ${id}`), {
+            status: 404,
+          });
+        emit(detail);
+        return 0;
+      }
+      throw usageError('Usage: folio books <list|stats|show>');
+    }
+
     if (cmd === 'series') {
       if (sub === 'list') {
         emit(repo.listSeries({ includeDisabled: !!flags.all }));
@@ -759,13 +829,32 @@ export async function runCli(argv, options = {}) {
           patch.photoPattern = String(flags['photo-pattern']);
         if (flags['video-pattern'] !== undefined)
           patch.videoPattern = String(flags['video-pattern']);
-        if (
-          !existingSeries &&
-          (patch.domain === 'timeline' || patch.adapter === 'timeline')
-        ) {
+        if (flags.dir !== undefined) {
+          const defaultKind =
+            patch.domain === 'books' || patch.adapter === 'books'
+              ? 'books'
+              : patch.domain === 'courses' || patch.adapter === 'courses'
+                ? 'courses'
+                : patch.domain === 'radio' || patch.adapter === 'radio'
+                  ? 'radio'
+                  : patch.domain === 'timeline' || patch.adapter === 'timeline'
+                    ? 'timeline_year'
+                    : 'cinema_folder';
           patch.sources = [
-            { dir: '.', kind: 'timeline_year', group: 'Timeline' },
+            {
+              dir: String(flags.dir),
+              kind: defaultKind,
+              group: flags.group ? String(flags.group) : String(name),
+            },
           ];
+        } else if (!existingSeries) {
+          if (patch.domain === 'timeline' || patch.adapter === 'timeline') {
+            patch.sources = [
+              { dir: '.', kind: 'timeline_year', group: 'Timeline' },
+            ];
+          } else if (patch.domain === 'books' || patch.adapter === 'books') {
+            patch.sources = [{ dir: '.', kind: 'books', group: 'Books' }];
+          }
         }
         emit(repo.upsertSeries(patch));
         return 0;
@@ -785,7 +874,10 @@ export async function runCli(argv, options = {}) {
         const seriesId = requireArg(positionals[3], '<seriesId>');
         if (op === 'add') {
           const dir = requireArg(flags.dir, '--dir <relDir>');
-          const kind = requireArg(flags.kind, '--kind <photo|free|video>');
+          const kind = requireArg(
+            flags.kind,
+            '--kind <photo|free|video|cinema_folder|cinema_tv|timeline_year|books|courses|radio>',
+          );
           const group = requireArg(flags.group, '--group <groupName>');
           emit(
             repo.addSeriesSource(seriesId, {

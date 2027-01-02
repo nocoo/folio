@@ -511,6 +511,7 @@ test('server-backed 5-layer curation viewmodel handles optimistic toggle and err
     'series',
     'model',
     'title',
+    'book',
     'timeline_event',
     'timeline_asset',
     'album',

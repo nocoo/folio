@@ -15,6 +15,7 @@ export function emptySearchResponse(query = ''): SearchResponse {
     titles: [],
     timelineEvents: [],
     timelineAssets: [],
+    books: [],
   };
 }
 

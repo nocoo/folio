@@ -318,6 +318,18 @@ export function resolveFallbackBackRoute(
       label: `Back to ${context.title.seriesName || context.title.series}`,
     };
   }
+  if (route.page === 'course_title' && context.title) {
+    return {
+      route: { page: 'courses', id: context.title.series },
+      label: `Back to ${context.title.seriesName || context.title.series}`,
+    };
+  }
+  if (route.page === 'radio_title' && context.title) {
+    return {
+      route: { page: 'radio', id: context.title.series },
+      label: `Back to ${context.title.seriesName || context.title.series}`,
+    };
+  }
   if (route.page === 'album' && context.album) {
     return {
       route: {

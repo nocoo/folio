@@ -3,6 +3,9 @@ import path from 'node:path';
 import {
   albumIdFor,
   artworkIdFor,
+  attachmentIdFor,
+  bookFileIdFor,
+  bookIdFor,
   hashId,
   imageIdFor,
   mediaItemIdFor,
@@ -13,6 +16,16 @@ import {
   titleIdFor,
   videoIdFor,
 } from './db.mjs';
+import {
+  bookFormatOf,
+  formatBookIndexFields,
+  isIgnoredBookEntry,
+  parseBookFileTitle,
+  parseEpubMetadataAndCover,
+  validBookCover,
+  validBookFile,
+  writeCachedBookCover,
+} from './books.mjs';
 import {
   TIMELINE_IGNORED_SUBDIRS,
   TIMELINE_RAW_SUBDIRS,
@@ -28,7 +41,9 @@ import {
   parseTimelineEventName,
 } from './timeline.mjs';
 import {
+  classifyAttachmentKind,
   classifyLocalArtwork,
+  matchAttachmentToItem,
   matchSubtitleToItem,
   parseCinemaName,
   parseEpisodeFile,
@@ -37,7 +52,9 @@ import {
   parseSubtitleMeta,
   pickBestHdr,
   pickBestResolution,
+  validAttachment,
   validCinemaVideo,
+  validRadioAudio,
   validSubtitle,
 } from './cinema.mjs';
 import { initialLetter, pinyinSortKey } from './pinyin.mjs';
@@ -1225,6 +1242,831 @@ async function scanCinemaSeriesDisk({ adapter, baseReal }) {
   };
 }
 
+async function scanLearningSeriesDisk({ adapter, baseReal, mode }) {
+  const isRadio = mode === 'radio';
+  const isItemFile = isRadio ? validRadioAudio : validCinemaVideo;
+  const acceptedKinds = isRadio
+    ? new Set(['radio', 'cinema_folder', 'cinema_tv'])
+    : new Set(['courses', 'cinema_folder', 'cinema_tv']);
+
+  const sourceStatus = [];
+  const readableSources = [];
+  const titles = [];
+  const readErrors = [];
+  const failedTitleDirs = new Set();
+
+  const sources = adapter.sources?.length
+    ? adapter.sources
+    : [
+        {
+          dir: '.',
+          kind: isRadio ? 'radio' : 'courses',
+          group: adapter.name || (isRadio ? 'Radio' : 'Courses'),
+        },
+      ];
+
+  for (const source of sources) {
+    if (!acceptedKinds.has(source.kind)) continue;
+    const located = await resolveSourceDetailed(baseReal, source);
+    if (located.status !== 'found') {
+      if (located.status === 'io') {
+        readErrors.push({
+          seriesId: adapter.id,
+          sourceDir: source.dir,
+          relPath: source.dir,
+          code: located.error?.code || 'IO_ERROR',
+          message: located.error?.message || 'Unable to read source directory',
+        });
+      }
+      sourceStatus.push({ dir: source.dir, found: false });
+      continue;
+    }
+    sourceStatus.push({ dir: source.dir, found: true });
+
+    let topEntries;
+    try {
+      topEntries = await fs.readdir(located.path, { withFileTypes: true });
+    } catch (error) {
+      readErrors.push({
+        seriesId: adapter.id,
+        sourceDir: source.dir,
+        relPath: located.name || source.dir,
+        code: error?.code || 'IO_ERROR',
+        message: error?.message || 'Unable to list source directory',
+      });
+      continue;
+    }
+
+    readableSources.push({
+      dir: source.dir,
+      locatedName: located.name,
+      kind: source.kind,
+    });
+
+    const folderEntries = topEntries
+      .filter(
+        (e) =>
+          !ignore(e.name) &&
+          !e.name.startsWith('.') &&
+          e.name !== '#recycle' &&
+          (e.isDirectory() || e.isSymbolicLink()),
+      )
+      .sort((a, b) => naturalSort(a.name, b.name));
+
+    for (const folder of folderEntries) {
+      const folderRel = joinRel(located.name, folder.name);
+      const folderCheck = await containedDirDetailed(
+        baseReal,
+        path.join(located.path, folder.name),
+      );
+      if (!folderCheck.ok) {
+        if (folderCheck.reason === 'io') {
+          failedTitleDirs.add(folderRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: folderRel,
+            code: folderCheck.error?.code || 'IO_ERROR',
+            message: folderCheck.error?.message || 'Unable to inspect folder',
+          });
+        }
+        continue;
+      }
+
+      let entries;
+      try {
+        entries = await fs.readdir(folderCheck.path, { withFileTypes: true });
+      } catch (error) {
+        failedTitleDirs.add(folderRel);
+        readErrors.push({
+          seriesId: adapter.id,
+          sourceDir: source.dir,
+          relPath: folderRel,
+          code: error?.code || 'IO_ERROR',
+          message: error?.message || 'Unable to read folder',
+        });
+        continue;
+      }
+
+      const titleId = titleIdFor(adapter.id, folderRel);
+      const rootItems = [];
+      const rootSubs = [];
+      const rootAttachments = [];
+      const artworks = [];
+      const chapterDirs = [];
+
+      for (const entry of entries) {
+        if (
+          ignore(entry.name) ||
+          entry.name.startsWith('.') ||
+          entry.name === '#recycle' ||
+          entry.name.endsWith('.part')
+        ) {
+          continue;
+        }
+        const abs = path.join(folderCheck.path, entry.name);
+        if (entry.isDirectory() || entry.isSymbolicLink()) {
+          if (/^(?:subs?|subtitles?|字幕)$/iu.test(entry.name)) {
+            if (!isRadio) {
+              const subDir = await containedDirDetailed(baseReal, abs);
+              if (subDir.ok) {
+                const nested = await readSubtitleSubdir(
+                  baseReal,
+                  subDir.path,
+                  `${folderRel}/${entry.name}`,
+                );
+                rootSubs.push(...nested);
+              }
+            }
+          } else {
+            const subDir = await containedDirDetailed(baseReal, abs);
+            if (subDir.ok) {
+              chapterDirs.push({ name: entry.name, abs: subDir.path });
+            }
+          }
+          continue;
+        }
+        if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+
+        if (isItemFile(entry.name)) {
+          const stat = await containedFileStatDetailed(baseReal, abs);
+          if (!stat.ok) continue;
+          const parsedEp = parseEpisodeFile(entry.name);
+          rootItems.push({
+            ...parsedEp,
+            relPath: `${folderRel}/${entry.name}`,
+            sizeBytes: stat.sizeBytes,
+            mtimeMs: stat.mtimeMs,
+            subtitles: [],
+          });
+        } else if (!isRadio && validSubtitle(entry.name)) {
+          const stat = await containedFileStatDetailed(baseReal, abs);
+          if (!stat.ok) continue;
+          rootSubs.push({
+            filename: entry.name,
+            relPath: `${folderRel}/${entry.name}`,
+            sizeBytes: stat.sizeBytes,
+            mtimeMs: stat.mtimeMs,
+            ...parseSubtitleMeta(entry.name),
+          });
+        } else {
+          const role = classifyLocalArtwork(entry.name);
+          if (role) {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (stat.ok) {
+              artworks.push({
+                role,
+                relPath: `${folderRel}/${entry.name}`,
+                mtimeMs: stat.mtimeMs,
+              });
+            }
+          } else if (validAttachment(entry.name)) {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (stat.ok) {
+              rootAttachments.push({
+                filename: entry.name,
+                ext: path.extname(entry.name).replace(/^\./, '').toLowerCase(),
+                kind: classifyAttachmentKind(entry.name),
+                relPath: `${folderRel}/${entry.name}`,
+                sizeBytes: stat.sizeBytes,
+                mtimeMs: stat.mtimeMs,
+              });
+            }
+          }
+        }
+      }
+
+      chapterDirs.sort((a, b) => naturalSort(a.name, b.name));
+
+      const seasons = [];
+      const allItems = [];
+      const allAttachments = [];
+
+      for (let cIdx = 0; cIdx < chapterDirs.length; cIdx++) {
+        const ch = chapterDirs[cIdx];
+        const seasonRel = `${folderRel}/${ch.name}`;
+        let cEntries;
+        try {
+          cEntries = await fs.readdir(ch.abs, { withFileTypes: true });
+        } catch (error) {
+          failedTitleDirs.add(folderRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: seasonRel,
+            code: error?.code || 'IO_ERROR',
+            message: error?.message || 'Unable to read chapter directory',
+          });
+          continue;
+        }
+
+        const rawItems = [];
+        const rawSubs = [];
+        const rawAtts = [];
+
+        for (const entry of cEntries) {
+          if (
+            ignore(entry.name) ||
+            entry.name.startsWith('.') ||
+            entry.name === '#recycle' ||
+            entry.name.endsWith('.part')
+          ) {
+            continue;
+          }
+          const abs = path.join(ch.abs, entry.name);
+          if (
+            !isRadio &&
+            (entry.isDirectory() || entry.isSymbolicLink()) &&
+            /^(?:subs?|subtitles?|字幕)$/iu.test(entry.name)
+          ) {
+            const subDir = await containedDirDetailed(baseReal, abs);
+            if (subDir.ok) {
+              rawSubs.push(
+                ...(await readSubtitleSubdir(
+                  baseReal,
+                  subDir.path,
+                  `${seasonRel}/${entry.name}`,
+                )),
+              );
+            }
+            continue;
+          }
+          if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+
+          if (isItemFile(entry.name)) {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (!stat.ok) continue;
+            const parsedEp = parseEpisodeFile(entry.name);
+            rawItems.push({
+              ...parsedEp,
+              relPath: `${seasonRel}/${entry.name}`,
+              sizeBytes: stat.sizeBytes,
+              mtimeMs: stat.mtimeMs,
+              subtitles: [],
+            });
+          } else if (!isRadio && validSubtitle(entry.name)) {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (!stat.ok) continue;
+            rawSubs.push({
+              filename: entry.name,
+              relPath: `${seasonRel}/${entry.name}`,
+              sizeBytes: stat.sizeBytes,
+              mtimeMs: stat.mtimeMs,
+              ...parseSubtitleMeta(entry.name),
+            });
+          } else if (
+            validAttachment(entry.name) &&
+            !classifyLocalArtwork(entry.name)
+          ) {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (stat.ok) {
+              rawAtts.push({
+                filename: entry.name,
+                ext: path.extname(entry.name).replace(/^\./, '').toLowerCase(),
+                kind: classifyAttachmentKind(entry.name),
+                relPath: `${seasonRel}/${entry.name}`,
+                sizeBytes: stat.sizeBytes,
+                mtimeMs: stat.mtimeMs,
+              });
+            }
+          }
+        }
+
+        if (rawItems.length === 0) continue;
+
+        rawItems.sort(
+          (a, b) =>
+            (a.episodeNumber ?? Number.MAX_SAFE_INTEGER) -
+              (b.episodeNumber ?? Number.MAX_SAFE_INTEGER) ||
+            (a.airDate || '').localeCompare(b.airDate || '') ||
+            naturalSort(a.filename, b.filename),
+        );
+
+        for (const sub of rawSubs) {
+          const owner = matchSubtitleToItem(sub.filename, rawItems);
+          if (owner) owner.subtitles.push(sub);
+        }
+
+        const seasonNumber = seasons.length + 1;
+        const seasonId = seasonIdFor(titleId, seasonNumber);
+        let seasonSize = 0;
+
+        const mappedChapterItems = rawItems.map((it, idx) => {
+          seasonSize += it.sizeBytes;
+          const itemId = mediaItemIdFor(adapter.id, it.relPath);
+          return {
+            raw: it,
+            item: {
+              id: itemId,
+              seriesId: adapter.id,
+              titleId,
+              seasonId,
+              episodeNumber: it.episodeNumber ?? idx + 1,
+              partIndex: idx + 1,
+              filename: it.filename,
+              title: it.title,
+              sortKey: pinyinSortKey(it.title),
+              airDate: it.airDate,
+              relPath: it.relPath,
+              container: it.container,
+              resolution: it.resolution,
+              hdrTag: it.hdrTag,
+              videoCodec: it.videoCodecTag,
+              audioCodec: it.audioTag,
+              webPlayable: it.webPlayable,
+              sizeBytes: it.sizeBytes,
+              mtimeMs: it.mtimeMs,
+              subtitles: it.subtitles.map((sub) => ({
+                id: subtitleIdFor(itemId, sub.relPath),
+                itemId,
+                titleId,
+                ...sub,
+              })),
+            },
+          };
+        });
+
+        for (const { item } of mappedChapterItems) {
+          allItems.push(item);
+        }
+
+        for (const att of rawAtts) {
+          const ownerRaw = matchAttachmentToItem(att.filename, rawItems);
+          const ownerItemId = ownerRaw
+            ? mappedChapterItems.find((x) => x.raw === ownerRaw)?.item.id ||
+              null
+            : null;
+          allAttachments.push({
+            id: attachmentIdFor(titleId, att.relPath),
+            seriesId: adapter.id,
+            titleId,
+            seasonId,
+            itemId: ownerItemId,
+            ...att,
+          });
+        }
+
+        seasons.push({
+          id: seasonId,
+          titleId,
+          seasonNumber,
+          name: ch.name,
+          title: ch.name,
+          relDir: seasonRel,
+          itemCount: rawItems.length,
+          sizeBytes: seasonSize,
+        });
+      }
+
+      if (rootItems.length > 0) {
+        rootItems.sort(
+          (a, b) =>
+            (a.episodeNumber ?? Number.MAX_SAFE_INTEGER) -
+              (b.episodeNumber ?? Number.MAX_SAFE_INTEGER) ||
+            (a.airDate || '').localeCompare(b.airDate || '') ||
+            naturalSort(a.filename, b.filename),
+        );
+        for (const sub of rootSubs) {
+          const owner = matchSubtitleToItem(sub.filename, rootItems);
+          if (owner) owner.subtitles.push(sub);
+        }
+      }
+
+      if (allItems.length === 0 && rootItems.length === 0) continue;
+
+      const parsed = parseCinemaName(folder.name);
+      const titleText = parsed.title || folder.name;
+      const mappedRootItems = rootItems.map((it, idx) => {
+        const itemId = mediaItemIdFor(adapter.id, it.relPath);
+        return {
+          raw: it,
+          item: {
+            id: itemId,
+            seriesId: adapter.id,
+            titleId,
+            seasonId: null,
+            episodeNumber: it.episodeNumber ?? idx + 1,
+            partIndex: idx + 1,
+            filename: it.filename,
+            title:
+              seasons.length === 0 && rootItems.length === 1
+                ? titleText
+                : it.title,
+            sortKey: pinyinSortKey(
+              seasons.length === 0 && rootItems.length === 1
+                ? titleText
+                : it.title,
+            ),
+            airDate: it.airDate,
+            relPath: it.relPath,
+            container: it.container,
+            resolution: it.resolution,
+            hdrTag: it.hdrTag,
+            videoCodec: it.videoCodecTag,
+            audioCodec: it.audioTag,
+            webPlayable: it.webPlayable,
+            sizeBytes: it.sizeBytes,
+            mtimeMs: it.mtimeMs,
+            subtitles: it.subtitles.map((sub) => ({
+              id: subtitleIdFor(itemId, sub.relPath),
+              itemId,
+              titleId,
+              ...sub,
+            })),
+          },
+        };
+      });
+
+      for (const { item } of mappedRootItems) {
+        allItems.push(item);
+      }
+
+      for (const att of rootAttachments) {
+        const ownerRaw = matchAttachmentToItem(att.filename, rootItems);
+        const ownerItemId = ownerRaw
+          ? mappedRootItems.find((x) => x.raw === ownerRaw)?.item.id || null
+          : null;
+        allAttachments.push({
+          id: attachmentIdFor(titleId, att.relPath),
+          seriesId: adapter.id,
+          titleId,
+          seasonId: null,
+          itemId: ownerItemId,
+          ...att,
+        });
+      }
+
+      const summary = summarizeCinemaItems(allItems, parsed);
+      const kind =
+        seasons.length > 0
+          ? 'show'
+          : allItems.length === 1
+            ? 'movie'
+            : 'collection';
+
+      titles.push({
+        id: titleId,
+        seriesId: adapter.id,
+        kind,
+        group: source.group,
+        sourceDir: source.dir,
+        relDir: folderRel,
+        rawName: folder.name,
+        title: titleText,
+        originalTitle: parsed.originalTitle,
+        initialLetter: initialLetter(titleText),
+        sortKey: pinyinSortKey(titleText),
+        year: parsed.year,
+        ...summary,
+        seasonCount: seasons.length,
+        itemCount: allItems.length,
+        overview: '',
+        rating: null,
+        genres: [],
+        collectionName: null,
+        tmdbId: null,
+        imdbId: null,
+        metadataSource: 'folder',
+        seasons,
+        items: allItems,
+        attachments: allAttachments,
+        artworks,
+      });
+    }
+  }
+
+  return {
+    isCinema: true,
+    sourceStatus,
+    readableSources,
+    titles,
+    albums: [],
+    videos: [],
+    unparsed: [],
+    readErrors,
+    failedAlbumPaths: new Set(),
+    failedVideoPaths: new Set(),
+    failedTitleDirs,
+  };
+}
+
+async function scanBooksSeriesDisk({ adapter, baseReal, repo, dataDir }) {
+  const sourceStatus = [];
+  const readableSources = [];
+  const books = [];
+  const readErrors = [];
+  const failedBookDirs = new Set();
+  const bookCache = repo ? repo.getBookCache(adapter.id) : new Map();
+
+  const sources = adapter.sources?.length
+    ? adapter.sources
+    : [{ dir: '.', kind: 'books', group: adapter.name || 'Books' }];
+
+  for (const source of sources) {
+    if (source.kind !== 'books') continue;
+    const located = await resolveSourceDetailed(baseReal, source);
+    if (located.status !== 'found') {
+      if (located.status === 'io') {
+        readErrors.push({
+          seriesId: adapter.id,
+          sourceDir: source.dir,
+          relPath: source.dir,
+          code: located.error?.code || 'IO_ERROR',
+          message: located.error?.message || 'Unable to read books root',
+        });
+      }
+      sourceStatus.push({ dir: source.dir, found: false });
+      continue;
+    }
+    sourceStatus.push({ dir: source.dir, found: true });
+
+    let categoryEntries;
+    try {
+      categoryEntries = await fs.readdir(located.path, { withFileTypes: true });
+    } catch (error) {
+      readErrors.push({
+        seriesId: adapter.id,
+        sourceDir: source.dir,
+        relPath: located.name || source.dir,
+        code: error?.code || 'IO_ERROR',
+        message: error?.message || 'Unable to list books directory',
+      });
+      continue;
+    }
+
+    readableSources.push({
+      dir: source.dir,
+      locatedName: located.name,
+      kind: source.kind,
+    });
+
+    const categories = categoryEntries
+      .filter(
+        (e) =>
+          !isIgnoredBookEntry(e.name) &&
+          (e.isDirectory() || e.isSymbolicLink()),
+      )
+      .sort((a, b) => naturalSort(a.name, b.name));
+
+    for (const catEntry of categories) {
+      const catRel = joinRel(located.name, catEntry.name);
+      const catCheck = await containedDirDetailed(
+        baseReal,
+        path.join(located.path, catEntry.name),
+      );
+      if (!catCheck.ok) {
+        if (catCheck.reason === 'io') {
+          failedBookDirs.add(catRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: catRel,
+            code: catCheck.error?.code || 'IO_ERROR',
+            message: catCheck.error?.message || 'Unable to inspect category',
+          });
+        }
+        continue;
+      }
+
+      let workEntries;
+      try {
+        workEntries = await fs.readdir(catCheck.path, { withFileTypes: true });
+      } catch (error) {
+        failedBookDirs.add(catRel);
+        readErrors.push({
+          seriesId: adapter.id,
+          sourceDir: source.dir,
+          relPath: catRel,
+          code: error?.code || 'IO_ERROR',
+          message: error?.message || 'Unable to read category directory',
+        });
+        continue;
+      }
+
+      const works = workEntries
+        .filter(
+          (e) =>
+            !isIgnoredBookEntry(e.name) &&
+            (e.isDirectory() || e.isSymbolicLink()),
+        )
+        .sort((a, b) => naturalSort(a.name, b.name));
+
+      for (const workEntry of works) {
+        const workRel = joinRel(catRel, workEntry.name);
+        const workCheck = await containedDirDetailed(
+          baseReal,
+          path.join(catCheck.path, workEntry.name),
+        );
+        if (!workCheck.ok) {
+          if (workCheck.reason === 'io') {
+            failedBookDirs.add(workRel);
+            readErrors.push({
+              seriesId: adapter.id,
+              sourceDir: source.dir,
+              relPath: workRel,
+              code: workCheck.error?.code || 'IO_ERROR',
+              message:
+                workCheck.error?.message || 'Unable to inspect book folder',
+            });
+          }
+          continue;
+        }
+
+        let files;
+        try {
+          files = await fs.readdir(workCheck.path, { withFileTypes: true });
+        } catch (error) {
+          failedBookDirs.add(workRel);
+          readErrors.push({
+            seriesId: adapter.id,
+            sourceDir: source.dir,
+            relPath: workRel,
+            code: error?.code || 'IO_ERROR',
+            message: error?.message || 'Unable to read book directory',
+          });
+          continue;
+        }
+
+        const rawBookFiles = [];
+        const localCovers = [];
+
+        for (const f of files) {
+          if (isIgnoredBookEntry(f.name)) continue;
+          if (!f.isFile() && !f.isSymbolicLink()) continue;
+          const abs = path.join(workCheck.path, f.name);
+          if (validBookFile(f.name)) {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (!stat.ok) continue;
+            rawBookFiles.push({
+              filename: f.name,
+              title: parseBookFileTitle(f.name),
+              format: bookFormatOf(f.name),
+              relPath: `${workRel}/${f.name}`,
+              absPath: stat.realPath,
+              sizeBytes: stat.sizeBytes,
+              mtimeMs: stat.mtimeMs,
+            });
+          } else if (validBookCover(f.name)) {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (stat.ok) {
+              localCovers.push({
+                filename: f.name,
+                relPath: `${workRel}/${f.name}`,
+                mtimeMs: stat.mtimeMs,
+              });
+            }
+          }
+        }
+
+        if (rawBookFiles.length === 0) continue;
+
+        rawBookFiles.sort((a, b) => naturalSort(a.filename, b.filename));
+        localCovers.sort((a, b) => naturalSort(a.filename, b.filename));
+
+        const bookId = bookIdFor(adapter.id, workRel);
+        const formats = [...new Set(rawBookFiles.map((f) => f.format))];
+        const primaryFormat = formats.includes('epub') ? 'epub' : 'pdf';
+        const sizeBytes = rawBookFiles.reduce((s, f) => s + f.sizeBytes, 0);
+        let latestMtimeMs = rawBookFiles.reduce(
+          (m, f) => Math.max(m, f.mtimeMs),
+          0,
+        );
+        const localCover = localCovers[0] || null;
+        if (localCover && localCover.mtimeMs > latestMtimeMs) {
+          latestMtimeMs = localCover.mtimeMs;
+        }
+
+        const cached = bookCache.get(workRel);
+        let opfTitle = '';
+        let author = '';
+        let publisher = '';
+        let language = '';
+        let hasCover = Boolean(localCover);
+        let coverSource = localCover ? 'local' : null;
+        let coverRelPath = localCover ? localCover.relPath : null;
+        let coverCacheRel = null;
+        let coverMtimeMs = localCover ? localCover.mtimeMs : 0;
+
+        const firstEpub = rawBookFiles.find((f) => f.format === 'epub') || null;
+        const canReuseCached =
+          cached &&
+          cached.sizeBytes === sizeBytes &&
+          cached.latestMtimeMs === latestMtimeMs &&
+          (!firstEpub ||
+            localCover ||
+            cached.coverSource !== 'epub' ||
+            (cached.coverCacheRel &&
+              dataDir &&
+              (await fs
+                .stat(path.join(dataDir, 'cache', cached.coverCacheRel))
+                .then((s) => s.isFile() && s.size > 0)
+                .catch(() => false))));
+
+        if (canReuseCached) {
+          opfTitle = cached.opfTitle;
+          author = cached.author;
+          publisher = cached.publisher;
+          language = cached.language;
+          if (
+            !localCover &&
+            cached.coverSource === 'epub' &&
+            cached.coverCacheRel
+          ) {
+            hasCover = true;
+            coverSource = 'epub';
+            coverCacheRel = cached.coverCacheRel;
+            coverMtimeMs = cached.coverMtimeMs || latestMtimeMs;
+          }
+        } else if (firstEpub) {
+          const epubMeta = await parseEpubMetadataAndCover(firstEpub.absPath, {
+            extractCover: !localCover && Boolean(dataDir),
+          });
+          opfTitle = epubMeta.opfTitle || '';
+          author = epubMeta.author || '';
+          publisher = epubMeta.publisher || '';
+          language = epubMeta.language || '';
+          if (
+            !localCover &&
+            epubMeta.coverBuffer &&
+            epubMeta.coverExt &&
+            dataDir
+          ) {
+            const relKey = await writeCachedBookCover(
+              dataDir,
+              bookId,
+              epubMeta.coverBuffer,
+              epubMeta.coverExt,
+            );
+            if (relKey) {
+              hasCover = true;
+              coverSource = 'epub';
+              coverCacheRel = relKey;
+              coverMtimeMs = firstEpub.mtimeMs;
+            }
+          }
+        }
+
+        const idxFields = formatBookIndexFields(workEntry.name, catEntry.name);
+        books.push({
+          id: bookId,
+          seriesId: adapter.id,
+          sourceDir: source.dir || '.',
+          category: catEntry.name,
+          categorySort: idxFields.categorySort,
+          folderName: workEntry.name,
+          title: workEntry.name,
+          opfTitle,
+          initialLetter: idxFields.initialLetter,
+          sortKey: idxFields.sortKey,
+          author,
+          publisher,
+          language,
+          primaryFormat,
+          formats,
+          volumeCount: rawBookFiles.length,
+          isMultiVolume: rawBookFiles.length > 1,
+          sizeBytes,
+          latestMtimeMs,
+          hasCover,
+          coverSource,
+          coverRelPath,
+          coverCacheRel,
+          coverMtimeMs,
+          relDir: workRel,
+          files: rawBookFiles.map((f, idx) => ({
+            id: bookFileIdFor(bookId, f.relPath),
+            bookId,
+            seriesId: adapter.id,
+            idx: idx + 1,
+            filename: f.filename,
+            title: f.title,
+            format: f.format,
+            relPath: f.relPath,
+            sizeBytes: f.sizeBytes,
+            mtimeMs: f.mtimeMs,
+          })),
+        });
+      }
+    }
+  }
+
+  return {
+    isBooks: true,
+    sourceStatus,
+    readableSources,
+    books,
+    titles: [],
+    albums: [],
+    videos: [],
+    unparsed: [],
+    readErrors,
+    failedAlbumPaths: new Set(),
+    failedVideoPaths: new Set(),
+    failedTitleDirs: new Set(),
+    failedBookDirs,
+  };
+}
+
 async function scanTimelineSeriesDisk({
   adapter,
   baseReal,
@@ -1721,7 +2563,13 @@ export async function scan({
   seriesId = null,
   readDimensions = null,
   readExifMeta = null,
+  dataDir = null,
 }) {
+  const effectiveDataDir =
+    dataDir ||
+    (repo.dbPath && repo.dbPath !== ':memory:'
+      ? path.dirname(repo.dbPath)
+      : null);
   // Validate requested series before starting a scan run.
   const targetSeriesConfig = seriesId ? repo.getSeries(seriesId) : null;
   if (seriesId) {
@@ -1787,14 +2635,19 @@ export async function scan({
             diskSnapshots.push({
               adapter,
               scanned: {
-                isCinema: adapter.domain === 'cinema',
+                isCinema:
+                  adapter.domain === 'cinema' ||
+                  adapter.domain === 'courses' ||
+                  adapter.domain === 'radio',
                 isTimeline: adapter.domain === 'timeline',
+                isBooks: adapter.domain === 'books',
                 sourceStatus: adapter.sources.map((s) => ({
                   dir: s.dir,
                   found: false,
                 })),
                 readableSources: [],
                 events: [],
+                books: [],
                 titles: [],
                 albums: [],
                 videos: [],
@@ -1812,6 +2665,7 @@ export async function scan({
                 failedVideoPaths: new Set(),
                 failedTitleDirs: new Set(),
                 failedEventDirs: new Set(),
+                failedBookDirs: new Set(),
               },
             });
             continue;
@@ -1827,14 +2681,19 @@ export async function scan({
             diskSnapshots.push({
               adapter,
               scanned: {
-                isCinema: adapter.domain === 'cinema',
+                isCinema:
+                  adapter.domain === 'cinema' ||
+                  adapter.domain === 'courses' ||
+                  adapter.domain === 'radio',
                 isTimeline: adapter.domain === 'timeline',
+                isBooks: adapter.domain === 'books',
                 sourceStatus: adapter.sources.map((s) => ({
                   dir: s.dir,
                   found: false,
                 })),
                 readableSources: [],
                 events: [],
+                books: [],
                 titles: [],
                 albums: [],
                 videos: [],
@@ -1852,6 +2711,7 @@ export async function scan({
                 failedVideoPaths: new Set(),
                 failedTitleDirs: new Set(),
                 failedEventDirs: new Set(),
+                failedBookDirs: new Set(),
               },
             });
             continue;
@@ -1863,8 +2723,26 @@ export async function scan({
       const isTimeline =
         adapter.domain === 'timeline' ||
         adapter.sources.some((s) => s.kind === 'timeline_year');
+      const isBooks =
+        !isTimeline &&
+        (adapter.domain === 'books' ||
+          adapter.sources.some((s) => s.kind === 'books'));
+      const isCourses =
+        !isTimeline &&
+        !isBooks &&
+        (adapter.domain === 'courses' ||
+          adapter.sources.some((s) => s.kind === 'courses'));
+      const isRadio =
+        !isTimeline &&
+        !isBooks &&
+        !isCourses &&
+        (adapter.domain === 'radio' ||
+          adapter.sources.some((s) => s.kind === 'radio'));
       const isCinema =
         !isTimeline &&
+        !isBooks &&
+        !isCourses &&
+        !isRadio &&
         (adapter.domain === 'cinema' ||
           adapter.sources.some(
             (s) => s.kind === 'cinema_folder' || s.kind === 'cinema_tv',
@@ -1877,14 +2755,36 @@ export async function scan({
             readDimensions,
             readExifMeta,
           })
-        : isCinema
-          ? await scanCinemaSeriesDisk({ adapter, baseReal: effectiveBaseReal })
-          : await scanSeriesDisk({
+        : isBooks
+          ? await scanBooksSeriesDisk({
               adapter,
               baseReal: effectiveBaseReal,
               repo,
-              readDimensions,
-            });
+              dataDir: effectiveDataDir,
+            })
+          : isCourses
+            ? await scanLearningSeriesDisk({
+                adapter,
+                baseReal: effectiveBaseReal,
+                mode: 'courses',
+              })
+            : isRadio
+              ? await scanLearningSeriesDisk({
+                  adapter,
+                  baseReal: effectiveBaseReal,
+                  mode: 'radio',
+                })
+              : isCinema
+                ? await scanCinemaSeriesDisk({
+                    adapter,
+                    baseReal: effectiveBaseReal,
+                  })
+                : await scanSeriesDisk({
+                    adapter,
+                    baseReal: effectiveBaseReal,
+                    repo,
+                    readDimensions,
+                  });
       if (repo.closed) return null;
       diskSnapshots.push({ adapter, scanned });
     }
@@ -1918,6 +2818,11 @@ export async function scan({
     let updatedTimelineEvents = 0;
     let removedTimelineEvents = 0;
     let totalTimelineAssets = 0;
+    let addedBooks = 0;
+    let updatedBooks = 0;
+    let removedBooks = 0;
+    let totalBookFiles = 0;
+    let totalAttachments = 0;
     const unparsed = [];
     const readErrors = [];
 
@@ -2092,12 +2997,53 @@ export async function scan({
             .all(adapter.id)
             .map((r) => [r.id, r]),
         );
+        const existingBooks = new Map(
+          repo.db
+            .prepare(
+              'SELECT id, source_dir, rel_dir, volume_count, size_bytes, latest_mtime_ms, has_cover FROM books WHERE series_id = ?',
+            )
+            .all(adapter.id)
+            .map((r) => [r.id, r]),
+        );
         perSeriesState.set(adapter.id, {
           existingAlbumMap,
           existingVideos,
           existingTitles,
           existingTimelineEvents,
+          existingBooks,
         });
+
+        if (scanned.isBooks) {
+          const configuredBookDirs = new Set(
+            adapter.sources
+              .filter((s) => s.kind === 'books')
+              .map((s) => s.dir.toLocaleLowerCase('en-US')),
+          );
+          if (!configuredBookDirs.size) configuredBookDirs.add('.');
+          const readableBookDirs = new Set(
+            scanned.readableSources.map((s) =>
+              s.dir.toLocaleLowerCase('en-US'),
+            ),
+          );
+          const scannedBookIds = new Set(
+            (scanned.books || []).map((b) => b.id),
+          );
+          const delBook = repo.db.prepare('DELETE FROM books WHERE id = ?');
+          for (const [id, row] of existingBooks) {
+            if (scannedBookIds.has(id)) continue;
+            const owner = (row.source_dir || '.').toLocaleLowerCase('en-US');
+            const detached = !configuredBookDirs.has(owner);
+            const inReadable = readableBookDirs.has(owner);
+            const catDir = row.rel_dir.split('/')[0];
+            const failed =
+              scanned.failedBookDirs?.has(row.rel_dir) ||
+              scanned.failedBookDirs?.has(catDir);
+            if (detached || (inReadable && !failed)) {
+              removedBooks += Number(delBook.run(id).changes);
+            }
+          }
+          continue;
+        }
 
         if (scanned.isTimeline) {
           const configuredTimelineDirs = new Set(
@@ -2137,10 +3083,20 @@ export async function scan({
           const configuredCinemaDirs = new Set(
             adapter.sources
               .filter(
-                (s) => s.kind === 'cinema_folder' || s.kind === 'cinema_tv',
+                (s) =>
+                  s.kind === 'cinema_folder' ||
+                  s.kind === 'cinema_tv' ||
+                  s.kind === 'courses' ||
+                  s.kind === 'radio',
               )
               .map((s) => s.dir.toLocaleLowerCase('en-US')),
           );
+          if (
+            !configuredCinemaDirs.size &&
+            (adapter.domain === 'courses' || adapter.domain === 'radio')
+          ) {
+            configuredCinemaDirs.add('.');
+          }
           const readableCinemaDirs = new Set(
             scanned.readableSources.map((s) =>
               s.dir.toLocaleLowerCase('en-US'),
@@ -2370,6 +3326,78 @@ export async function scan({
       const delSub = repo.db.prepare(
         'DELETE FROM media_subtitles WHERE id = ?',
       );
+      const upsertAttachment = repo.db.prepare(`
+        INSERT INTO media_attachments (
+          id, series_id, title_id, season_id, item_id, filename, ext, kind, rel_path, size_bytes, mtime_ms
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          season_id = excluded.season_id,
+          item_id = excluded.item_id,
+          filename = excluded.filename,
+          ext = excluded.ext,
+          kind = excluded.kind,
+          rel_path = excluded.rel_path,
+          size_bytes = excluded.size_bytes,
+          mtime_ms = excluded.mtime_ms
+      `);
+      const delAttachment = repo.db.prepare(
+        'DELETE FROM media_attachments WHERE id = ?',
+      );
+
+      const upsertBook = repo.db.prepare(`
+        INSERT INTO books (
+          id, series_id, source_dir, category, category_sort, folder_name,
+          title, opf_title, initial_letter, sort_key, author, publisher, language,
+          primary_format, formats_json, volume_count, is_multi_volume,
+          size_bytes, latest_mtime_ms, has_cover, cover_source, cover_rel_path,
+          cover_cache_rel, cover_mtime_ms, rel_dir, present, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          source_dir = excluded.source_dir,
+          category = excluded.category,
+          category_sort = excluded.category_sort,
+          folder_name = excluded.folder_name,
+          title = excluded.title,
+          opf_title = excluded.opf_title,
+          initial_letter = excluded.initial_letter,
+          sort_key = excluded.sort_key,
+          author = excluded.author,
+          publisher = excluded.publisher,
+          language = excluded.language,
+          primary_format = excluded.primary_format,
+          formats_json = excluded.formats_json,
+          volume_count = excluded.volume_count,
+          is_multi_volume = excluded.is_multi_volume,
+          size_bytes = excluded.size_bytes,
+          latest_mtime_ms = excluded.latest_mtime_ms,
+          has_cover = excluded.has_cover,
+          cover_source = excluded.cover_source,
+          cover_rel_path = excluded.cover_rel_path,
+          cover_cache_rel = excluded.cover_cache_rel,
+          cover_mtime_ms = excluded.cover_mtime_ms,
+          rel_dir = excluded.rel_dir,
+          present = 1,
+          updated_at = excluded.updated_at
+      `);
+      const upsertBookFile = repo.db.prepare(`
+        INSERT INTO book_files (
+          id, book_id, series_id, idx, filename, title, format, rel_path, size_bytes, mtime_ms
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          idx = excluded.idx,
+          filename = excluded.filename,
+          title = excluded.title,
+          format = excluded.format,
+          rel_path = excluded.rel_path,
+          size_bytes = excluded.size_bytes,
+          mtime_ms = excluded.mtime_ms
+      `);
+      const delBookFile = repo.db.prepare(
+        'DELETE FROM book_files WHERE id = ?',
+      );
 
       const upsertTimelineEvent = repo.db.prepare(`
         INSERT INTO timeline_events (
@@ -2454,7 +3482,78 @@ export async function scan({
           existingVideos,
           existingTitles,
           existingTimelineEvents,
+          existingBooks,
         } = perSeriesState.get(adapter.id);
+
+        if (scanned.isBooks) {
+          for (const b of scanned.books || []) {
+            const prev = existingBooks.get(b.id);
+            if (!prev) addedBooks++;
+            else if (
+              prev.volume_count !== b.volumeCount ||
+              prev.size_bytes !== b.sizeBytes ||
+              prev.latest_mtime_ms !== b.latestMtimeMs ||
+              Boolean(prev.has_cover) !== b.hasCover
+            ) {
+              updatedBooks++;
+            }
+
+            upsertBook.run(
+              b.id,
+              b.seriesId,
+              b.sourceDir,
+              b.category,
+              b.categorySort,
+              b.folderName,
+              b.title,
+              b.opfTitle,
+              b.initialLetter,
+              b.sortKey,
+              b.author,
+              b.publisher,
+              b.language,
+              b.primaryFormat,
+              JSON.stringify(b.formats),
+              b.volumeCount,
+              b.isMultiVolume ? 1 : 0,
+              b.sizeBytes,
+              b.latestMtimeMs,
+              b.hasCover ? 1 : 0,
+              b.coverSource,
+              b.coverRelPath,
+              b.coverCacheRel,
+              b.coverMtimeMs,
+              b.relDir,
+              now,
+              now,
+            );
+
+            const seenFiles = new Set();
+            for (const bf of b.files) {
+              seenFiles.add(bf.id);
+              upsertBookFile.run(
+                bf.id,
+                bf.bookId,
+                bf.seriesId,
+                bf.idx,
+                bf.filename,
+                bf.title,
+                bf.format,
+                bf.relPath,
+                bf.sizeBytes,
+                bf.mtimeMs,
+              );
+              totalBookFiles++;
+            }
+            for (const row of repo.db
+              .prepare('SELECT id FROM book_files WHERE book_id = ?')
+              .all(b.id)) {
+              if (!seenFiles.has(row.id)) delBookFile.run(row.id);
+            }
+          }
+          repo.bumpSeriesScanGen(adapter.id);
+          continue;
+        }
 
         if (scanned.isTimeline) {
           for (const ev of scanned.events || []) {
@@ -2667,6 +3766,30 @@ export async function scan({
               if (!seenSubs.has(row.id)) delSub.run(row.id);
             }
 
+            const seenAttachments = new Set();
+            for (const att of t.attachments || []) {
+              seenAttachments.add(att.id);
+              upsertAttachment.run(
+                att.id,
+                att.seriesId,
+                att.titleId,
+                att.seasonId,
+                att.itemId,
+                att.filename,
+                att.ext,
+                att.kind,
+                att.relPath,
+                att.sizeBytes,
+                att.mtimeMs,
+              );
+              totalAttachments++;
+            }
+            for (const row of repo.db
+              .prepare('SELECT id FROM media_attachments WHERE title_id = ?')
+              .all(t.id)) {
+              if (!seenAttachments.has(row.id)) delAttachment.run(row.id);
+            }
+
             const seenLocalArt = new Set();
             for (const art of t.artworks) {
               const artId = artworkIdFor('title', t.id, art.role, 'local');
@@ -2836,6 +3959,11 @@ export async function scan({
       updatedTimelineEvents,
       removedTimelineEvents,
       totalTimelineAssets,
+      addedBooks,
+      updatedBooks,
+      removedBooks,
+      totalBookFiles,
+      totalAttachments,
       incomplete,
       readErrorCount: readErrors.length,
       readErrors: readErrors.slice(0, 50),
