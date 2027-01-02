@@ -330,7 +330,10 @@ export function CinemaPoster({
       ) : (
         <>
           <div className="cinema-poster-center">
-            <span className="cinema-poster-eyebrow">{eyebrowLabel}</span>
+            <span className="cinema-poster-eyebrow">
+              <i className="crown-dot" aria-hidden="true" />
+              {eyebrowLabel}
+            </span>
             {size === 'card' ? (
               <h2 className="cinema-poster-title" title={item.title}>
                 {item.title}

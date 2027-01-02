@@ -2542,8 +2542,8 @@ textarea {
   width: 22px;
   height: 22px;
   border-radius: 5px;
-  background: rgba(217, 119, 6, 0.85);
-  border: 1px solid rgba(253, 224, 71, 0.45);
+  background: rgb(126 100 37 / 0.88);
+  border: 1px solid rgb(211 185 115 / 0.5);
   color: #fff;
 }
 
@@ -2555,14 +2555,14 @@ textarea {
   padding: 0 6px;
   border-radius: 5px;
   background: rgba(10, 12, 18, 0.64);
-  border: 1px solid rgba(250, 204, 21, 0.35);
+  border: 1px solid rgb(211 185 115 / 0.36);
   backdrop-filter: blur(6px);
   font-family: var(--basalt-font-mono);
   font-size: 10.5px;
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  color: #facc15;
+  color: #d3b973;
   flex: 0 0 auto;
 }
 
@@ -2592,6 +2592,9 @@ textarea {
 }
 
 .cinema-poster-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-family: var(--basalt-font-mono);
   font-size: 9.5px;
   font-weight: 600;
@@ -2863,9 +2866,9 @@ textarea {
   gap: 4px;
   padding: 2px 8px;
   border-radius: 5px;
-  background: rgba(250, 204, 21, 0.14);
-  border: 1px solid rgba(250, 204, 21, 0.35);
-  color: #eab308;
+  background: hsl(var(--folio-beak) / 0.12);
+  border: 1px solid hsl(var(--folio-beak) / 0.36);
+  color: hsl(var(--folio-beak));
   font-family: var(--basalt-font-mono);
   font-size: 11px;
   font-weight: 700;
@@ -2882,9 +2885,9 @@ textarea {
   gap: 4px;
   padding: 2px 8px;
   border-radius: 5px;
-  background: rgba(217, 119, 6, 0.16);
-  border: 1px solid rgba(217, 119, 6, 0.42);
-  color: #f59e0b;
+  background: hsl(var(--folio-beak) / 0.12);
+  border: 1px solid hsl(var(--folio-beak) / 0.4);
+  color: hsl(var(--folio-beak));
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -4229,13 +4232,6 @@ textarea {
   width: 100%;
 }
 
-.book-spine-edge {
-  width: 10px;
-  flex-shrink: 0;
-  background: var(--poster-accent, hsl(var(--basalt-primary)));
-  opacity: 0.85;
-}
-
 .book-spine-body {
   flex: 1;
   min-width: 0;
@@ -4246,6 +4242,9 @@ textarea {
 }
 
 .book-spine-category {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -4747,6 +4746,7 @@ textarea {
   height: 18px;
   margin: 0;
   background: transparent;
+  cursor: pointer;
   -webkit-appearance: none;
   appearance: none;
 }
@@ -4805,7 +4805,6 @@ textarea {
   box-shadow:
     0 0 0 2px hsl(var(--basalt-popover)),
     0 0 0 4px hsl(var(--basalt-ring));
-  cursor: pointer;
 }
 
 .mini-audio-right {
@@ -5189,9 +5188,9 @@ textarea {
 }
 
 .media-item-cover-btn:hover .media-item-play-overlay {
+  transform: scale(1.06);
   background: hsl(var(--folio-crown));
   border-color: transparent;
-  transform: scale(1.06);
 }
 
 .media-item-progress-track {

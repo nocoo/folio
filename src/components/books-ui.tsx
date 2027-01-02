@@ -57,9 +57,11 @@ export function BookCover({
         />
       ) : (
         <div className="book-spine-card">
-          <div className="book-spine-edge" aria-hidden="true" />
           <div className="book-spine-body">
-            <span className="book-spine-category">{book.category}</span>
+            <span className="book-spine-category">
+              <i className="crown-dot" aria-hidden="true" />
+              {book.category}
+            </span>
             <strong className="book-spine-title">{book.title}</strong>
             {book.author && (
               <span className="book-spine-author">{book.author}</span>
