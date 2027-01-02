@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Button, Input, ThemeToggle } from '@nocoo/basalt';
-import { LoginBadge, LoginScreen } from '@nocoo/basalt/components/login-badge';
-import { Delete, Lock } from '@nocoo/basalt/icons';
+import { LoginScreen } from '@nocoo/basalt/components/login-badge';
+import { Lock } from '@nocoo/basalt/icons';
 import { authViewModel } from '../viewmodels';
 import type { Client } from '../api/client';
 
@@ -42,61 +42,62 @@ export function PinView({
     }
   };
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') void submit();
-      if (e.key === 'Escape') {
-        setPin(vm.clear());
-        setError('');
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  });
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    void submit();
+  };
 
   const heading = scopeLabel ? `Unlock ${scopeLabel}` : 'Enter PIN';
 
-  const badge = (
-    <LoginBadge
-      className={inline ? 'pin-badge pin-badge-inline' : 'pin-badge'}
-      brandName="Folio"
-      roleLabel={inline ? 'PROTECTED' : 'PRIVATE'}
-      badgeId={
-        scopeLabel ? scopeLabel.toUpperCase().slice(0, 18) : 'PERSONAL-ARCHIVE'
-      }
-      brandLogo={
-        inline ? (
-          <Lock size={17} strokeWidth={1.75} aria-hidden="true" />
+  const stage = (
+    <div className={inline ? 'pin-stage pin-stage-inline' : 'pin-stage'}>
+      {inline ? (
+        <span className="pin-lock-badge" aria-hidden="true">
+          <Lock size={20} strokeWidth={1.6} />
+        </span>
+      ) : (
+        <img
+          src="/logo-mark.png?v=0.9.0"
+          alt=""
+          width={40}
+          height={40}
+          className="pin-brand-mark"
+        />
+      )}
+
+      <div className="pin-header">
+        {inline ? (
+          <h2 className="pin-title">{heading}</h2>
         ) : (
-          <img
-            src="/logo-mark.png?v=0.9.0"
-            alt=""
-            width={20}
-            height={20}
-            className="brand-mark-sm"
-          />
-        )
-      }
-      mark={null}
-      title={heading}
-      subtitle={
-        inline
-          ? 'Enter your PIN once to unlock all protected modules in this session.'
-          : 'Personal Media & Knowledge Archive'
-      }
-      error={error || undefined}
-    >
-      <div className="pin-form">
+          <h1 className="pin-title">{heading}</h1>
+        )}
+        {inline && (
+          <p className="pin-subtitle">
+            Enter your PIN once to unlock all protected modules in this session.
+          </p>
+        )}
+      </div>
+
+      <form className="pin-form" onSubmit={handleSubmit} noValidate>
         <Input
           ref={inputRef}
           autoFocus
           aria-label="PIN"
           type="password"
           inputMode="numeric"
+          pattern="[0-9]*"
+          enterKeyHint="go"
           autoComplete="current-password"
+          placeholder="••••"
           value={pin}
           maxLength={8}
           className="pin-input"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setPin(vm.clear());
+              setError('');
+            }
+          }}
           onChange={(e) => {
             vm.clear();
             for (const c of e.target.value) vm.input(c);
@@ -104,42 +105,23 @@ export function PinView({
             setError('');
           }}
         />
-        <div className="keypad">
-          {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map(
-            (key, i) =>
-              key ? (
-                <Button
-                  key={key}
-                  variant={key === '⌫' ? 'ghost' : 'outline'}
-                  className="keypad-key"
-                  aria-label={key === '⌫' ? 'Backspace' : key}
-                  disabled={busy}
-                  onClick={() => {
-                    setError('');
-                    setPin(key === '⌫' ? vm.backspace() : vm.input(key));
-                  }}
-                >
-                  {key === '⌫' ? (
-                    <Delete size={16} strokeWidth={1.5} aria-hidden="true" />
-                  ) : (
-                    key
-                  )}
-                </Button>
-              ) : (
-                <span key={`gap-${i}`} aria-hidden="true" />
-              ),
-          )}
-        </div>
         <Button
+          type="submit"
           variant="secondary"
+          size="lg"
+          className="pin-submit"
           disabled={pin.length < 4 || busy}
           loading={busy}
-          onClick={() => void submit()}
         >
           Unlock
         </Button>
-      </div>
-    </LoginBadge>
+        {error ? (
+          <p className="pin-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </form>
+    </div>
   );
 
   if (inline) {
@@ -149,10 +131,10 @@ export function PinView({
         role="region"
         aria-label={heading}
       >
-        {badge}
+        {stage}
       </div>
     );
   }
 
-  return <LoginScreen actions={<ThemeToggle />}>{badge}</LoginScreen>;
+  return <LoginScreen actions={<ThemeToggle />}>{stage}</LoginScreen>;
 }

@@ -1,12 +1,13 @@
 import { expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { TooltipProvider } from '@nocoo/basalt';
+import { ThemeProvider, TooltipProvider } from '@nocoo/basalt';
 import { createClient } from '../../src/api/client';
 import type { Auth, Book, CinemaItem, Series } from '../../src/api/types';
 import { BookCard, BookCover } from '../../src/components/books-ui';
 import { MediaItemCard } from '../../src/components/MediaItemCard';
 import { MiniAudioPlayer } from '../../src/components/MiniAudioPlayer';
 import { ModuleBar } from '../../src/components/ModuleBar';
+import { PinView } from '../../src/views/PinView';
 import { createMiniAudioState } from '../../src/viewmodels';
 
 test('BookCover and BookCard render cover images, PDF spine fallbacks, and accessible curations', () => {
@@ -47,13 +48,15 @@ test('BookCover and BookCard render cover images, PDF spine fallbacks, and acces
 
   const cardHtml = renderToStaticMarkup(
     <TooltipProvider>
-      <BookCard book={epubBook} onClick={() => {}} />
+      <BookCard book={epubBook} eager onClick={() => {}} />
     </TooltipProvider>,
   );
   expect(cardHtml).toContain('aria-label="Open book Ancient Rome"');
   expect(cardHtml).toContain('aria-label="Add Ancient Rome to Favorites"');
   expect(cardHtml).toContain('aria-label="Bookmark Ancient Rome"');
   expect(cardHtml).toContain('EPUB');
+  expect(cardHtml).toContain('/api/books/b1/cover?w=560');
+  expect(cardHtml).toContain('loading="eager"');
 
   const spineHtml = renderToStaticMarkup(
     <BookCover book={pdfBook} size="card" />,
@@ -198,4 +201,33 @@ test('MiniAudioPlayer renders global playback controls, speed badge, and attachm
   expect(barHtml).toContain('Movies');
   expect(barHtml).toContain('TV Shows');
   expect(barHtml).toContain('aria-label="PIN protected"');
+});
+
+test('PinView renders a cardless, keypad-free centered numeric PIN input', () => {
+  const client = createClient();
+  const fullHtml = renderToStaticMarkup(
+    <ThemeProvider>
+      <PinView client={client} onUnlock={() => {}} />
+    </ThemeProvider>,
+  );
+  expect(fullHtml).toContain('pin-stage');
+  expect(fullHtml).toContain('Enter PIN');
+  expect(fullHtml).toContain('aria-label="PIN"');
+  expect(fullHtml).toContain('inputMode="numeric"');
+  expect(fullHtml).toContain('Unlock');
+  expect(fullHtml).not.toContain('pin-badge');
+  expect(fullHtml).not.toContain('keypad');
+
+  const inlineHtml = renderToStaticMarkup(
+    <PinView
+      inline
+      client={client}
+      scopeLabel="Studio Archive"
+      onUnlock={() => {}}
+    />,
+  );
+  expect(inlineHtml).toContain('pin-inline-gate');
+  expect(inlineHtml).toContain('Unlock Studio Archive');
+  expect(inlineHtml).not.toContain('pin-badge');
+  expect(inlineHtml).not.toContain('keypad');
 });

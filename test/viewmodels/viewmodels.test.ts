@@ -1920,11 +1920,15 @@ test('cinema poster themes, monograms, episode display, and cinema grid columns'
     seasonLabel: null,
   });
 
-  // Cinema grid shows fewer columns per row than gallery at desktop widths
+  // Cinema and books grids align to their CSS breakpoints
   expect(resolveGridColumns(1140, 1440, 'cinema')).toBe(4);
+  expect(resolveGridColumns(1140, 1440, 'books')).toBe(4);
+  expect(resolveGridColumns(1200, 1440, 'books')).toBe(5);
   expect(resolveGridColumns(1140, 1440, 'gallery')).toBe(5);
   expect(resolveGridColumns(600, 720, 'cinema')).toBe(3);
+  expect(resolveGridColumns(600, 720, 'books')).toBe(3);
   expect(resolveGridColumns(360, 390, 'cinema')).toBe(2);
+  expect(resolveGridColumns(360, 390, 'books')).toBe(2);
 });
 
 test('buffer hysteresis gate, contiguous buffer calculation, hls.js config and 3-tier recovery', () => {

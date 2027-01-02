@@ -592,10 +592,11 @@ export function SearchView({
                 <section className="search-section">
                   <SectionRule title={`Books · ${format(books.length)}`} />
                   <div className="books-grid" style={grid.gridStyle}>
-                    {books.map((b) => (
+                    {books.map((b, idx) => (
                       <BookCard
                         key={b.id}
                         book={b}
+                        eager={idx < grid.columns * 2}
                         onClick={() => onOpenBook?.(b)}
                       />
                     ))}

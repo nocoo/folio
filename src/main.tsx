@@ -1779,7 +1779,7 @@ function App() {
                   onOpenAlbum={openAlbum}
                   onScan={scan}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'books' ? (
                 <BooksView
@@ -1795,7 +1795,7 @@ function App() {
                   latestBookProgress={latestBookProgress}
                   onScan={scan}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'courses' ? (
                 <CoursesView
@@ -1812,7 +1812,7 @@ function App() {
                   }
                   onScan={scan}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'course_title' ? (
                 <CourseTitleView
@@ -1845,7 +1845,7 @@ function App() {
                   onPlayAudio={startAudioPlayback}
                   onScan={scan}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'radio_title' ? (
                 <RadioTitleView
@@ -1876,7 +1876,7 @@ function App() {
                   onOpenTitle={openTitle}
                   onScan={scan}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'title' ? (
                 <CinemaTitleView
@@ -1930,7 +1930,7 @@ function App() {
                   }
                   onScan={scan}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'timeline_event' ? (
                 <TimelineEventView
@@ -1956,7 +1956,7 @@ function App() {
                   }
                   onLoaded={setLoadedTimelineEvent}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'models' ? (
                 <ModelsView
@@ -1968,7 +1968,7 @@ function App() {
                   backLabel={backLabel}
                   onOpenModel={(m) => openModel(m)}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'model' ? (
                 <ModelView
@@ -2000,7 +2000,7 @@ function App() {
                   }}
                   onModelLoaded={setLoadedModel}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'album' ? (
                 loadingAlbum || !album || album.id !== route.id ? (
@@ -2059,7 +2059,7 @@ function App() {
                   }}
                   onOpenImage={openImageList}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'search' ? (
                 <SearchView
@@ -2102,7 +2102,7 @@ function App() {
                   }}
                   onOpenImage={openImageList}
                   onError={handleError}
-                  onScrollTop={() => scrollIslandTop('smooth')}
+                  onScrollTop={() => scrollIslandTop('instant')}
                 />
               ) : route.page === 'settings' ? (
                 <SettingsView

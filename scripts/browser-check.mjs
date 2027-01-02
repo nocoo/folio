@@ -765,21 +765,57 @@ try {
 
     await page.goto(url);
     await page.getByRole('heading', { name: 'Enter PIN' }).waitFor();
-    const pinFocused = await page.evaluate(
-      () =>
-        document.activeElement ===
-        document.querySelector('input[aria-label="PIN"]'),
-    );
-    assert.equal(pinFocused, true, `${width} PIN input should be auto-focused`);
-    const pinCardRatio = await page.evaluate(() => {
-      const card = document.querySelector('.pin-badge');
-      const rect = card?.getBoundingClientRect();
-      return rect ? rect.height / rect.width : 0;
+    const pinCheck = await page.evaluate(() => {
+      const input = document.querySelector('input[aria-label="PIN"]');
+      const stage = document.querySelector('.pin-stage');
+      const rect = input?.getBoundingClientRect();
+      const stageRect = stage?.getBoundingClientRect();
+      const style = input ? getComputedStyle(input) : null;
+      return {
+        focused: document.activeElement === input,
+        hasBadge: Boolean(document.querySelector('.pin-badge')),
+        hasKeypad: Boolean(document.querySelector('.keypad')),
+        inputMode: input?.getAttribute('inputmode') || '',
+        fontSize: style ? parseFloat(style.fontSize) : 0,
+        inputHeight: rect?.height ?? 0,
+        stageCenterOffset: stageRect
+          ? Math.abs(
+              stageRect.left + stageRect.width / 2 - window.innerWidth / 2,
+            )
+          : 999,
+      };
     });
-    const ID1_RATIO = 85.6 / 53.98;
+    assert.equal(
+      pinCheck.focused,
+      true,
+      `${width} PIN input should be auto-focused`,
+    );
+    assert.equal(
+      pinCheck.hasBadge,
+      false,
+      `${width} PIN view must be cardless (no .pin-badge)`,
+    );
+    assert.equal(
+      pinCheck.hasKeypad,
+      false,
+      `${width} PIN view must omit the on-screen keypad`,
+    );
+    assert.equal(
+      pinCheck.inputMode,
+      'numeric',
+      `${width} PIN input must request numeric mobile keyboard`,
+    );
     assert.ok(
-      Math.abs(pinCardRatio - ID1_RATIO) < 0.02,
-      `${width} PIN card should match ISO/IEC 7810 ID-1 ratio (~${ID1_RATIO.toFixed(4)}), got ${pinCardRatio.toFixed(4)}`,
+      pinCheck.fontSize >= (width <= 640 ? 20 : 18),
+      `${width} PIN input font-size must be >= 18px (>= 20px mobile to prevent iOS zoom), got ${pinCheck.fontSize}px`,
+    );
+    assert.ok(
+      pinCheck.inputHeight >= (width <= 640 ? 50 : 46),
+      `${width} PIN input must have comfortable touch height, got ${pinCheck.inputHeight}px`,
+    );
+    assert.ok(
+      pinCheck.stageCenterOffset <= 4,
+      `${width} PIN stage must be centered horizontally (offset ${pinCheck.stageCenterOffset}px)`,
     );
     await checkLayout(page, 'pin', width);
 
@@ -1923,6 +1959,49 @@ try {
     await navModule(/^Books\b/);
     await page.getByRole('heading', { name: 'Books', level: 1 }).waitFor();
     await page.locator('.book-card').first().waitFor({ timeout: 6000 });
+    await page.waitForFunction(() => {
+      const imgs = [
+        ...document.querySelectorAll('.book-cover img.book-cover-img'),
+      ];
+      return (
+        imgs.length >= 1 &&
+        imgs.every(
+          (img) =>
+            img instanceof HTMLImageElement &&
+            img.complete &&
+            img.naturalWidth > 0 &&
+            img.classList.contains('loaded'),
+        )
+      );
+    });
+    const booksPerf = await page.evaluate(() => {
+      const pills = [
+        ...document.querySelectorAll('.book-format-pill, .book-vols-pill'),
+      ];
+      const imgs = [
+        ...document.querySelectorAll('.book-cover img.book-cover-img'),
+      ];
+      return {
+        blurredPills: pills.filter((el) => {
+          const cs = getComputedStyle(el);
+          const bf = cs.backdropFilter || cs.webkitBackdropFilter || 'none';
+          return bf !== 'none';
+        }).length,
+        thumbUrlsOk: imgs.every((img) =>
+          (img.getAttribute('src') || '').includes('w=560'),
+        ),
+      };
+    });
+    assert.equal(
+      booksPerf.blurredPills,
+      0,
+      `${width} book cover pills must not use per-card backdrop-filter (causes GPU coil whine/flicker)`,
+    );
+    assert.equal(
+      booksPerf.thumbUrlsOk,
+      true,
+      `${width} book card covers must request downscaled w=560 thumbnails`,
+    );
     await verifyCompactHeader('books', true);
     await checkLayout(page, 'books', width);
     await page

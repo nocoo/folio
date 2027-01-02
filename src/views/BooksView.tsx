@@ -60,6 +60,7 @@ type BooksSnapshot = {
   pageSize: number;
   seriesDetail: Series | null;
   stats: BooksStatsResponse;
+  statsRevision: number;
   result: PageResult<Book>;
   querySig: string;
 };
@@ -116,7 +117,7 @@ export function BooksView({
   const [sort, setSort] = useState(() => initial?.sort ?? 'name:asc');
   const [page, setPage] = useState(() => initial?.page ?? 1);
 
-  const grid = useGridPagination('cinema', {
+  const grid = useGridPagination('books', {
     initialPageSize: initial?.pageSize,
     onPageSizeChange: (prev, next) =>
       setPage((p) => remapPageForSize(p, prev, next)),
@@ -128,6 +129,9 @@ export function BooksView({
   const [stats, setStats] = useState<BooksStatsResponse>(
     () => initial?.stats ?? emptyBooksStats(),
   );
+  const statsRef = useRef(stats);
+  statsRef.current = stats;
+  const statsRevisionRef = useRef(initial?.statsRevision ?? -1);
   const [result, setResult] = useState<PageResult<Book>>(
     () => initial?.result ?? emptyPage<Book>(grid.pageSize),
   );
@@ -173,12 +177,45 @@ export function BooksView({
     }
   }, [filterKey]);
 
+  // Fetch library stats only on mount / series change / scan revision, never on page turns.
+  useEffect(() => {
+    if (!seriesId) return;
+    const cached = pageCache?.get<BooksSnapshot>(cacheKey);
+    if (cached && cached.statsRevision === scanRevision) {
+      statsRevisionRef.current = scanRevision;
+      setStats(cached.stats);
+      return;
+    }
+    let cancelled = false;
+    client
+      .booksStats(seriesId)
+      .then((statsRes) => {
+        if (cancelled) return;
+        statsRevisionRef.current = scanRevision;
+        statsRef.current = statsRes;
+        setStats(statsRes);
+        const latest = pageCache?.get<BooksSnapshot>(cacheKey);
+        if (latest) {
+          pageCache?.set<BooksSnapshot>(cacheKey, {
+            ...latest,
+            stats: statsRes,
+            statsRevision: scanRevision,
+          });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) onError(err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, seriesId, scanRevision, cacheKey, pageCache, onError]);
+
   useEffect(() => {
     if (!seriesId || !grid.ready) return;
     const cached = pageCache?.get<BooksSnapshot>(cacheKey);
     if (cached && cached.querySig === querySig) {
       if (cached.seriesDetail) setSeriesDetail(cached.seriesDetail);
-      setStats(cached.stats);
       setResult(cached.result);
       setLoading(false);
       return;
@@ -189,9 +226,8 @@ export function BooksView({
     const parsedSort = parseSortValue(sort, { sort: 'name', order: 'asc' });
     const readGen = curationController?.beginRead() ?? 0;
 
-    Promise.all([
-      client.booksStats(seriesId),
-      client.seriesBooks(seriesId, {
+    client
+      .seriesBooks(seriesId, {
         q: search.trim() || undefined,
         category: category !== 'all' ? category : undefined,
         format: formatFilter !== 'all' ? formatFilter : undefined,
@@ -209,9 +245,8 @@ export function BooksView({
         order: parsedSort.order,
         page,
         pageSize: grid.pageSize,
-      }),
-    ])
-      .then(([statsRes, listRes]) => {
+      })
+      .then((listRes) => {
         if (cancelled) return;
         const entities = [
           ...(listRes.series
@@ -233,7 +268,6 @@ export function BooksView({
         ];
         curationController?.syncFromRead(readGen, entities);
         if (listRes.series) setSeriesDetail(listRes.series);
-        setStats(statsRes);
         setResult(listRes);
         pageCache?.set<BooksSnapshot>(cacheKey, {
           search,
@@ -247,7 +281,8 @@ export function BooksView({
           page,
           pageSize: grid.pageSize,
           seriesDetail: listRes.series ?? null,
-          stats: statsRes,
+          stats: statsRef.current,
+          statsRevision: statsRevisionRef.current,
           result: listRes,
           querySig,
         });
@@ -630,10 +665,11 @@ export function BooksView({
             style={grid.gridStyle}
             data-refreshing={loading ? 'true' : undefined}
           >
-            {result.items.map((book) => (
+            {result.items.map((book, idx) => (
               <BookCard
                 key={book.id}
                 book={book}
+                eager={idx < grid.columns * 2}
                 onClick={() => onOpenReader?.({ book })}
               />
             ))}

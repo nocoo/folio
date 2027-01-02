@@ -560,6 +560,7 @@ export function CurationView({
         <BookCard
           key={key}
           book={{ ...b, note }}
+          eager={idx < grid.columns * 2}
           onClick={() => onOpenBook?.(b)}
         />
       );

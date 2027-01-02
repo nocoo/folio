@@ -1507,7 +1507,7 @@ export async function createApp(options = {}) {
           );
           const file = await safePath(rootPath, detail.book.coverRelPath);
           return serveThumbnail(req, res, file, {
-            w: '560',
+            w: query.w || '560',
             v: query.v || String(Math.floor(detail.book.latestMtimeMs || 1)),
           });
         }
@@ -1516,6 +1516,12 @@ export async function createApp(options = {}) {
             path.join(dataDir, 'cache'),
             detail.book.coverCacheRel,
           );
+          if (query.w) {
+            return serveThumbnail(req, res, file, {
+              w: query.w,
+              v: query.v || String(Math.floor(detail.book.latestMtimeMs || 1)),
+            });
+          }
           return sendFile(req, res, file, false, {
             immutable: Boolean(query.v),
           });

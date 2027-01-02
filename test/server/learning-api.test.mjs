@@ -224,6 +224,13 @@ test('HTTP API serves Books, Courses, and Radio endpoints, attachments, download
       const coverBytes = Buffer.from(await coverRes.arrayBuffer());
       expect(Buffer.compare(coverBytes, epubCover)).toBe(0);
 
+      const coverThumbRes = await fetch(
+        `${url}/api/books/${bookId}/cover?w=560`,
+        { headers: auth },
+      );
+      expect(coverThumbRes.status).toBe(200);
+      expect(coverThumbRes.headers.get('x-folio-thumb')).toBeTruthy();
+
       const dlRes = await fetch(
         `${url}/api/books/${bookId}/files/${fileId}/download`,
         { headers: auth },

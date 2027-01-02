@@ -71,7 +71,11 @@ import { useCurationItem } from './curation-context';
 const loadedCovers = new Set<string>();
 const MAX_LOADED_COVERS = 600;
 
-function rememberLoadedCover(key: string) {
+export function hasLoadedCover(key: string) {
+  return loadedCovers.has(key);
+}
+
+export function rememberLoadedCover(key: string) {
   if (loadedCovers.has(key)) return;
   loadedCovers.add(key);
   if (loadedCovers.size > MAX_LOADED_COVERS) {
