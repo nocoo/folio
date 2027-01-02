@@ -280,49 +280,152 @@ function buildSyntheticPdf(pages) {
   return Buffer.concat(chunks);
 }
 
-function buildSyntheticEpub({ title, author, publisher, language, coverJpeg }) {
+function buildSyntheticEpub({
+  title,
+  author,
+  publisher,
+  language,
+  coverJpeg,
+  chapters = null,
+}) {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
     <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
   </rootfiles>
 </container>`;
+  const isZh = String(language || '')
+    .toLowerCase()
+    .startsWith('zh');
+  const resolvedChapters = chapters || [
+    {
+      id: 'ch1',
+      href: 'ch1.xhtml',
+      title: isZh ? '第一章 卷首与序言' : 'Chapter 1: Foundations',
+      paragraphs: isZh
+        ? [
+            `阅读《${title}》（${author} 著）用于验证 Folio EPUB 阅读器的双栏分页、字体排印与全视口填充效果。`,
+            '本书采用服务端按需拆包直出架构：打开电子书时，服务器仅根据 ZIP 中央目录索引定位单章文件并实时解压，无需在浏览器端等待整本压缩包下载完成。',
+            '在宽屏桌面端下，阅读器自动切换为双栏对开版式，模拟纸质书摊开的阅读节奏；在手机或窄屏窗口中则平滑回落为单栏排版，保证每行字数落在最舒适的视线区间。',
+            '中文排印特别针对全角标点与中英数字混排做了精细调整，例如在 2027 年构建的 Folio 0.8 版本中，汉字与数字、拉丁字母之间会自动保留恰当微距，避免视觉拥挤。',
+            '行高默认设为 1.75，段落之间保持清晰呼吸感，长文连续阅读不易串行；同时复用应用内置的 Noto Serif SC 思源宋体衬线字体，让屏幕呈现接近铅字印刷的质感。',
+            '在纸感配色方面，阅读器内置 Paper 素白、Sepia 暖纸、Sage 豆沙绿与 Night 夜间墨石四套主题，顶栏与底部胶囊工具栏会随纸张明暗自动切换液态玻璃镀膜。',
+            '当用户轻点正文中央区域时，顶部标题胶囊与底部进度条会沿用与照片幻灯片、视频播放器一致的缓动曲线淡出模糊，只留下页面底端一行极轻的章节名与百分比提示。',
+            '向右或向左翻页时，引擎会后台静默预读下一章节的 XHTML 资源，确保翻至章末跨章时几乎感受不到网络延迟；阅读进度则以精确的 CFI 定位定时写入本地 SQLite。',
+            '点击正文中的上标脚注标记，会在底部弹出轻量悬浮卡片直接展示注释原文，无需跳转离开当前阅读位置，阅毕轻点即可收起。',
+            '如需查看作者、出版社、文件大小或下载原文件，只需按下快捷键 I 或点击底栏信息按钮，即可在右侧液态玻璃抽屉中完整查阅，不再弹出冗长的中间详情框。',
+            '对于多卷连载作品或合集，侧边栏同样提供卷次切换入口，每一卷独立记录阅读百分比与断点位置，下次点击封面即可直接回到上次读到的那一行。',
+            '夜深阅读或平板横屏阅读时，内置的 WakeLock 防熄屏开关会自动保持屏幕常亮，关闭阅读器或切换后台时立即释放系统锁，兼顾沉浸感与续航表现。',
+          ]
+        : [
+            `Reading ${title} by ${author} demonstrates Folio EPUB streaming with instant chapter delivery and refined book typography.`,
+            'Rather than downloading an entire archive upfront, Folio indexes the ZIP central directory on the server and streams individual XHTML sections, stylesheets, images, and embedded fonts on demand.',
+            'On wide desktop viewports, the paginator arranges text into balanced two-column spreads that mirror an open hardcover volume; on phones and narrow windows, it adapts cleanly into a single focused column.',
+            'Line height defaults to 1.75 with optical margin breathing room, strict punctuation line-breaking, and automatic micro-spacing between CJK ideographs, numerals, and Latin words.',
+            'Four curated paper themes — Paper, Sepia, Sage, and Night — harmonize the reading canvas with translucent liquid-glass chrome that shares the exact springs, rim lighting, and idle hide choreography of Folio Lightbox and Cinema Player.',
+            'Clicking the center of the page fades all controls out of the way, leaving only a whisper-quiet chapter title and completion percentage tucked neatly near the lower edge.',
+            'Background section prefetching warms the upcoming chapter before you reach the final column, keeping cross-chapter page turns responsive even over mobile connections.',
+            'Reading locations persist automatically to SQLite using canonical fragment identifiers (CFI) so reopening a book restores your exact paragraph without visual layout flash.',
+            'Footnotes open in a lightweight floating card over the bottom edge instead of wrenching you to the end of the chapter, preserving focus during dense historical or technical reading.',
+            'Press I or tap the Info button in the bottom dock to inspect full publication metadata, switch volumes, or download the original archive directly from the right-hand glass drawer.',
+          ],
+      footnote: isZh
+        ? '注释 1：本段内容由 Folio 服务端 ZIP 目录索引按偏移实时解压直出。'
+        : 'Footnote 1: Served directly via Folio range-indexed EPUB entry streaming.',
+    },
+    {
+      id: 'ch2',
+      href: 'ch2.xhtml',
+      title: isZh ? '第二章 远航与视界' : 'Chapter 2: Horizons',
+      paragraphs: isZh
+        ? [
+            '第二章用于验证目录跳转、跨章进度刻度以及书内全文检索定位能力。你可以在右侧抽屉的 Search 标签中搜索「星盘」或「子午线」，点击命中片段即可瞬间定位高亮。',
+            '在长篇历史与传记阅读中，清晰的章节层级尤为重要。底部胶囊进度条上方的细小刻度线对应全书各章节权重，拖拽滑块即可快速浏览整本书的推进节奏。',
+            '除传统翻页模式外，排版浮层还支持一键切换为连续滚动模式、调整字号大小、切换衬线与无衬线字体、调节行距松紧以及开关两端对齐。',
+            '所有排版偏好均会保存在浏览器本地存储中，下次打开任意 EPUB 或 PDF 图书都会延续你最顺手的纸张色温与阅读尺度。',
+            '检索测试关键词：星盘、子午线纪年与江南水路。',
+            '无论是在 27 寸桌面显示器上双栏精读，还是在通勤途中的手机屏幕上单手轻触翻页，Folio 都力求让内容本身成为舞台上唯一的主角。',
+          ]
+        : [
+            'In the second chapter, typography themes, dual-column spreads, table-of-contents navigation, and CFI progress restoration stay synchronized across desktop and mobile devices.',
+            'Chapter tick marks along the bottom scrubber rail reflect the relative weight of every spine section, making long non-fiction volumes effortless to survey at a glance.',
+            'Switch freely between paginated spreads and continuous scroll flow from the Typography popover, or tune typeface, font size, line height, and paragraph justification live.',
+            'Searchable passage keyword: astrolabe meridian chronicle.',
+            'All preferences persist locally while per-volume reading progress syncs back to Folio SQLite so every device picks up right where you paused.',
+          ],
+      footnote: null,
+    },
+    {
+      id: 'ch3',
+      href: 'ch3.xhtml',
+      title: isZh ? '第三章 跋与索引' : 'Chapter 3: Epilogue',
+      paragraphs: isZh
+        ? [
+            '第三章作为收束章节，验证末章到达 100% 进度时的状态展示与边界翻页保护。',
+            '在 Folio 的设计哲学里，阅读器不应被多余的中间详情页阻隔：在书架看到想读的书，点下去就应当直接展开书页，把时间留给文字本身。',
+          ]
+        : [
+            'The closing chapter verifies end-of-book boundary handling and clean 100% progress reporting.',
+            'With zero intermediate modals between the bookshelf and the page, opening any title drops you straight into reading while keeping full metadata one tap away in the glass info rail.',
+          ],
+      footnote: null,
+    },
+  ];
+
+  const navItems = resolvedChapters
+    .map((ch) => `        <li><a href="${ch.href}">${ch.title}</a></li>`)
+    .join('\n');
   const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
   <head><title>Contents</title></head>
   <body>
     <nav epub:type="toc" id="toc">
-      <h1>Contents</h1>
+      <h1>${isZh ? '目录' : 'Contents'}</h1>
       <ol>
-        <li><a href="ch1.xhtml">Chapter 1: Foundations</a></li>
-        <li><a href="ch2.xhtml">Chapter 2: Horizons</a></li>
+${navItems}
       </ol>
     </nav>
   </body>
 </html>`;
-  const ch1Xhtml = `<?xml version="1.0" encoding="UTF-8"?>
+
+  const chapterFiles = resolvedChapters.map((ch) => {
+    const bodyParagraphs = ch.paragraphs
+      .map((p, idx) =>
+        idx === 0 && ch.footnote
+          ? `    <p>${p}<a epub:type="noteref" href="#fn1">1</a></p>`
+          : `    <p>${p}</p>`,
+      )
+      .join('\n');
+    const aside = ch.footnote
+      ? `\n    <aside epub:type="footnote" id="fn1"><p>${ch.footnote}</p></aside>`
+      : '';
+    return {
+      name: `OEBPS/${ch.href}`,
+      data: `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
-  <head><title>Chapter 1: Foundations</title></head>
+  <head><title>${ch.title}</title></head>
   <body>
-    <h1>Chapter 1: Foundations</h1>
-    <p>Reading ${title} by ${author} demonstrates Folio EPUB streaming with instant chapter delivery and refined typography.<a epub:type="noteref" href="#fn1">1</a></p>
-    <p>Every chapter is fetched on demand directly from the ZIP central directory on the NAS without downloading the entire book archive upfront.</p>
-    <aside epub:type="footnote" id="fn1"><p>Footnote 1: Served directly via Folio range-indexed EPUB entry streaming.</p></aside>
+    <h1>${ch.title}</h1>
+${bodyParagraphs}${aside}
   </body>
-</html>`;
-  const ch2Xhtml = `<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml">
-  <head><title>Chapter 2: Horizons</title></head>
-  <body>
-    <h1>Chapter 2: Horizons</h1>
-    <p>In the second chapter, typography themes, dual-column spreads, and CFI progress restoration stay synchronized across desktop and mobile devices.</p>
-    <p>Searchable passage keyword: astrolabe meridian chronicle.</p>
-  </body>
-</html>`;
+</html>`,
+    };
+  });
+
+  const manifestChapters = resolvedChapters
+    .map(
+      (ch) =>
+        `    <item id="${ch.id}" href="${ch.href}" media-type="application/xhtml+xml"/>`,
+    )
+    .join('\n');
+  const spineChapters = resolvedChapters
+    .map((ch) => `    <itemref idref="${ch.id}"/>`)
+    .join('\n');
+
   const opf = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="uid">urn:folio:${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}</dc:identifier>
+    <dc:identifier id="uid">urn:folio:${encodeURIComponent(title)}</dc:identifier>
     <dc:title>${title}</dc:title>
     <dc:creator>${author}</dc:creator>
     <dc:publisher>${publisher}</dc:publisher>
@@ -330,13 +433,11 @@ function buildSyntheticEpub({ title, author, publisher, language, coverJpeg }) {
   </metadata>
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
-    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
-    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+${manifestChapters}
     <item id="cover-img" href="images/cover.jpg" media-type="image/jpeg" properties="cover-image"/>
   </manifest>
   <spine>
-    <itemref idref="ch1"/>
-    <itemref idref="ch2"/>
+${spineChapters}
   </spine>
 </package>`;
   return buildStoredZip([
@@ -344,8 +445,7 @@ function buildSyntheticEpub({ title, author, publisher, language, coverJpeg }) {
     { name: 'META-INF/container.xml', data: containerXml },
     { name: 'OEBPS/content.opf', data: opf },
     { name: 'OEBPS/nav.xhtml', data: navXhtml },
-    { name: 'OEBPS/ch1.xhtml', data: ch1Xhtml },
-    { name: 'OEBPS/ch2.xhtml', data: ch2Xhtml },
+    ...chapterFiles,
     { name: 'OEBPS/images/cover.jpg', data: coverJpeg },
   ]);
 }
@@ -359,8 +459,29 @@ async function seedBooksFixture(rootDir, photoPool) {
 
   const mockPdf = buildSyntheticPdf([
     'Folio Synthetic PDF - Page 1: Introduction to Visual Archives',
-    'Folio Synthetic PDF - Page 2: Streaming Range Delivery and Virtual Canvas',
+    'Folio Synthetic PDF - Page 2: Streaming Range 206 Partial Content',
+    'Folio Synthetic PDF - Page 3: Virtualized Retina Canvas Rendering',
+    'Folio Synthetic PDF - Page 4: Offline CMap & Standard Fonts Support',
+    'Folio Synthetic PDF - Page 5: Margin Trimming & Dual-Page Spreads',
+    'Folio Synthetic PDF - Page 6: Persistent SQLite Page Resume',
   ]);
+
+  const zhBookDir = path.join(rootDir, '历史与传记', '01 江南风物志');
+  await fs.mkdir(zhBookDir, { recursive: true });
+  await fs.writeFile(
+    path.join(zhBookDir, '01 江南风物志.epub'),
+    buildSyntheticEpub({
+      title: '江南风物志：水路、市镇与风雅日常',
+      author: '林清远',
+      publisher: '合成古籍出版社',
+      language: 'zh-CN',
+      coverJpeg: photoPool[3 % photoPool.length],
+    }),
+  );
+  await fs.writeFile(
+    path.join(zhBookDir, 'cover.jpg'),
+    photoPool[4 % photoPool.length],
+  );
 
   const romeDir = path.join(rootDir, 'History', 'Ancient Rome');
   await fs.mkdir(romeDir, { recursive: true });
