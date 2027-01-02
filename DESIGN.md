@@ -60,6 +60,17 @@ Basalt semantic tokens are overridden in `src/style.css` (`:root:not(.dark)` / `
 - **Beak** (#7e6425 / #d3b973): the mark (bookmark) action, exposed as `--folio-beak`.
 - **Lightbox ink** (#08090c, `--folio-ink`): immersive surround; HUD text uses `--folio-plume`.
 
+### The crown rule
+
+Black and white carry the whole interface; red is the crane's crown — one point that finishes the picture. Red appears only where it means _play, now or love_:
+
+- **Play**: the single primary action of a detail page (Play, Start Course, Listen Now) and the play orb on hover.
+- **Now**: the playhead of every stage rail (image, video, reader) is a crown dot at the head of a plume line; card progress bars end in a 5px crown head (`--folio-crown-head-plume` / `--folio-crown-head-ink`); the current TOC entry, the now-playing equaliser and the stage loader's orbiting dot.
+- **Love**: the favorite (heart) state.
+- **Mark of identity**: fallback posters and book spines carry one 5px `.crown-dot` before their eyebrow; their grounds are ink palettes with plume light and indigo-neck shadow, never hue washes.
+
+Selection is monochrome: active chips invert to foreground-on-background, tab indicators and hover borders use the foreground, checked module cards use a foreground hairline. Notes and RAW/Live badges use the beak.
+
 ## Typography
 
 The interface uses a system sans stack for predictable offline rendering; Inter is used when already installed. The display is 42–78px, 500 weight, 1.02 line height and -0.04em tracking. Titles are 15px and metadata 10–13px. Keep text in the product's own language.
@@ -78,16 +89,19 @@ Inputs, controls and covers use 5–6px radii; small badges use 3–4px. The Red
 
 ## Components
 
-Buttons name their action and show visible focus. Selected filters use a crown-tinted surface and crown text. Basalt LayerCard presents top-aligned covers, model titles and metadata, structured footers and a local favorite action; profile albums and videos share the same card vocabulary. Basalt Pagination presents 100 items per page, resets with search and filters, and provides a visible range summary. Skeleton card grids preserve cover aspect ratios while loading; reduced motion disables lift and fades. The lightbox exposes navigation, fit/zoom, playback and filmstrip controls without obstructing the image.
+Buttons name their action and show visible focus. Selected filters invert to foreground-on-background; only the crown rule above may use red. Basalt LayerCard presents top-aligned covers, model titles and metadata, structured footers and a local favorite action; profile albums and videos share the same card vocabulary. Basalt Pagination presents 100 items per page, resets with search and filters, and provides a visible range summary. Skeleton card grids preserve cover aspect ratios per module (gallery 3:4, cinema 2:3, book 3:4 with title, byline and footer); reduced motion disables lift, fades and shimmer.
+
+The image viewer, video player and book reader share one stage grammar (`src/styles/folio-stage.css`): back button and title capsule top-left; a top-right toolbar ordered _favorite, mark | panels (info, contents, search, stats) | shortcuts_; a bottom glass dock whose rail row reads _position · rail · extent_ (extent dimmed) above a `left / centre / right` control row — transport on the left, scale (zoom or text size with a reset pill) centred, view options then download then fullscreen on the right. Loading uses the same crown orbit plate everywhere; the reader adds a shimmering text skeleton behind it.
 
 ## Do's and Don'ts
 
 ### Do:
 
-- **Do** preserve ink/snow surfaces, sparse crown-red accents and top-aligned portrait imagery.
+- **Do** preserve ink/snow surfaces, the crown rule and top-aligned portrait imagery.
 - **Do** retain keyboard focus and readable metadata.
 
 ### Don't:
 
 - **Don't** use sensitive branding or replace actual portraits with fabricated imagery.
 - **Don't** obscure imagery with decorative overlays.
+- **Don't** use red for selection, hover borders, tab indicators or decorative tints, and never add hue-washed gradients to fallback art.
