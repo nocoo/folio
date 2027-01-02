@@ -69,7 +69,7 @@ export function PinView({
           <Lock size={17} strokeWidth={1.75} aria-hidden="true" />
         ) : (
           <img
-            src="/logo-mark.png?v=0.8.4"
+            src="/logo-mark.png?v=0.9.0"
             alt=""
             width={20}
             height={20}
