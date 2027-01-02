@@ -5,7 +5,7 @@ import { inflateRawSync } from 'node:zlib';
 import { initialLetter, pinyinSortKey } from './pinyin.mjs';
 
 export const BOOK_EXT = /\.(epub|pdf)$/i;
-export const BOOK_COVER_FILE_RE = /^cover\.(jpe?g|png|webp)$/i;
+export const BOOK_COVER_FILE_RE = /^cover\.(png|jpe?g|webp|avif|gif)$/i;
 
 export function isIgnoredBookEntry(name) {
   return (

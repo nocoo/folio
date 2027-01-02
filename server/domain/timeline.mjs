@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isPortraitDimensions, pickBestExactCover } from './cover.mjs';
 import { pinyinSortKey } from './pinyin.mjs';
 
 export const YEAR_DIR_RE = /^\d{4}$/;
@@ -477,12 +478,7 @@ export function pairTimelineEventFiles({
     }
   }
 
-  // Pick cover asset: prefer finished photo / live photo, then pure RAW, then video.
-  const coverAsset =
-    assets.find((a) => a.kind === 'photo' || a.kind === 'live_photo') ||
-    assets.find((a) => a.kind === 'raw_photo') ||
-    assets[0] ||
-    null;
+  const coverAsset = pickTimelineCover(assets);
 
   // Determine effective event date for chronological sorting (directory YYYY-MM-DD wins;
   // otherwise derive from earliest asset EXIF/mtime date clamped to that year when available).
@@ -514,4 +510,24 @@ export function pairTimelineEventFiles({
     sizeBytes,
     latestMtimeMs,
   };
+}
+
+export function pickTimelineCover(assets) {
+  if (!assets || !assets.length) return null;
+  const photos = assets.filter(
+    (a) => a.kind === 'photo' || a.kind === 'live_photo',
+  );
+  const exactPhoto = pickBestExactCover(photos, { allowHeic: true });
+  if (exactPhoto) return exactPhoto;
+
+  const portraitPhoto = photos.find((a) =>
+    isPortraitDimensions(a.width, a.height),
+  );
+  if (portraitPhoto) return portraitPhoto;
+
+  const raws = assets.filter((a) => a.kind === 'raw_photo');
+  const portraitRaw = raws.find((a) => isPortraitDimensions(a.width, a.height));
+  if (portraitRaw) return portraitRaw;
+
+  return photos[0] || raws[0] || assets[0] || null;
 }

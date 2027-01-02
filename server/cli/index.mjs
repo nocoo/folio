@@ -592,6 +592,7 @@ export async function runCli(argv, options = {}) {
         mediaRoot: effectiveMediaRoot,
         seriesId: flags.series ? String(flags.series) : null,
         readDimensions: flags.dimensions ? readImageDimensions : null,
+        probeCoverDimensions: readImageDimensions,
         readExifMeta: readExifMetaSync,
         dataDir,
       });

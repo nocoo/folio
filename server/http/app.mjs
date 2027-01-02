@@ -35,7 +35,7 @@ import {
   transcode,
   videoCapabilities,
 } from './media.mjs';
-import { readAlbumDimensions } from './dimensions.mjs';
+import { readAlbumDimensions, readImageDimensions } from './dimensions.mjs';
 import { readExifMetaSync } from './exif.mjs';
 import { MetadataService } from './metadata.mjs';
 
@@ -286,6 +286,7 @@ export async function createApp(options = {}) {
             repo,
             mediaRoot: repo.getSetting('mediaRoot'),
             seriesId,
+            probeCoverDimensions: readImageDimensions,
             readExifMeta: readExifMetaSync,
             dataDir,
           });

@@ -22,10 +22,15 @@ import {
   isIgnoredBookEntry,
   parseBookFileTitle,
   parseEpubMetadataAndCover,
-  validBookCover,
   validBookFile,
   writeCachedBookCover,
 } from './books.mjs';
+import {
+  isPortraitDimensions,
+  pickBestExactCover,
+  readImageDimensionsHeader,
+  selectCoverCandidate,
+} from './cover.mjs';
 import {
   TIMELINE_IGNORED_SUBDIRS,
   TIMELINE_RAW_SUBDIRS,
@@ -39,6 +44,7 @@ import {
   isYearDirName,
   pairTimelineEventFiles,
   parseTimelineEventName,
+  pickTimelineCover,
 } from './timeline.mjs';
 import {
   classifyAttachmentKind,
@@ -59,7 +65,6 @@ import {
 } from './cinema.mjs';
 import { initialLetter, pinyinSortKey } from './pinyin.mjs';
 import {
-  chooseCover,
   displayName,
   naturalSort,
   orderImages,
@@ -341,7 +346,13 @@ export async function safePath(root, relative) {
   return target;
 }
 
-async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
+async function scanSeriesDisk({
+  adapter,
+  baseReal,
+  repo,
+  readDimensions,
+  coverProbe = readImageDimensionsHeader,
+}) {
   const sourceStatus = [];
   const readableSources = [];
   const albums = [];
@@ -523,12 +534,9 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
       const orderedNames = orderImages(fileEntries.map((f) => f.filename));
       const statMap = new Map(fileEntries.map((f) => [f.filename, f]));
       const id = albumIdFor(adapter.id, relPath);
-      const coverName = chooseCover(orderedNames);
-      const coverIndex = coverName ? orderedNames.indexOf(coverName) : 0;
-      const coverImageId = coverName ? imageIdFor(id, coverName) : null;
 
       const existingMeta = new Map();
-      if (readDimensions && !repo.closed) {
+      if (!repo.closed) {
         for (const r of repo.db
           .prepare(
             'SELECT filename, width, height, size_bytes, mtime_ms FROM images WHERE album_id = ?',
@@ -544,23 +552,21 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
           const imgId = imageIdFor(id, filename);
           let width = null;
           let height = null;
-          if (readDimensions) {
-            const cached = existingMeta.get(filename);
-            if (
-              cached &&
-              cached.width &&
-              cached.height &&
-              cached.size_bytes === stat.sizeBytes &&
-              cached.mtime_ms === stat.mtimeMs
-            ) {
-              width = cached.width;
-              height = cached.height;
-            } else {
-              const dims = await readDimensions(stat.realPath);
-              if (dims) {
-                width = dims[0];
-                height = dims[1];
-              }
+          const cached = existingMeta.get(filename);
+          if (
+            cached &&
+            cached.width &&
+            cached.height &&
+            cached.size_bytes === stat.sizeBytes &&
+            cached.mtime_ms === stat.mtimeMs
+          ) {
+            width = cached.width;
+            height = cached.height;
+          } else if (readDimensions) {
+            const dims = await readDimensions(stat.realPath);
+            if (dims) {
+              width = dims[0];
+              height = dims[1];
             }
           }
           return {
@@ -574,6 +580,21 @@ async function scanSeriesDisk({ adapter, baseReal, repo, readDimensions }) {
           };
         }),
       );
+
+      const pickedCover = await selectCoverCandidate(images, {
+        allowLooseCover: true,
+        probeDimensions:
+          !readDimensions && coverProbe
+            ? (img) => coverProbe(statMap.get(img.filename)?.realPath)
+            : null,
+        onDimensions: (img, w, h) => {
+          img.width = w;
+          img.height = h;
+        },
+        fallbackToFirst: true,
+      });
+      const coverIndex = pickedCover ? pickedCover.idx : 0;
+      const coverImageId = pickedCover ? pickedCover.id : null;
 
       albums.push({
         id,
@@ -759,7 +780,21 @@ function joinRel(prefix, part) {
   return prefix ? `${prefix}/${part}` : part;
 }
 
-async function scanCinemaSeriesDisk({ adapter, baseReal }) {
+async function resolveLocalPosterArtwork(candidates, coverProbe) {
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => naturalSort(a.filename, b.filename));
+  return selectCoverCandidate(candidates, {
+    allowPosterAliases: true,
+    probeDimensions: coverProbe ? (c) => coverProbe(c.absPath) : null,
+    fallbackToFirst: false,
+  });
+}
+
+async function scanCinemaSeriesDisk({
+  adapter,
+  baseReal,
+  coverProbe = readImageDimensionsHeader,
+}) {
   const sourceStatus = [];
   const readableSources = [];
   const titles = [];
@@ -849,6 +884,7 @@ async function scanCinemaSeriesDisk({ adapter, baseReal }) {
         const rawItems = [];
         const rawSubtitles = [];
         const artworks = [];
+        const posterCandidates = [];
         const nfoCandidates = [];
 
         for (const entry of entries) {
@@ -896,11 +932,31 @@ async function scanCinemaSeriesDisk({ adapter, baseReal }) {
             nfoCandidates.push(abs);
           } else {
             const role = classifyLocalArtwork(entry.name);
-            if (role) {
+            if (role === 'poster') {
+              const stat = await containedFileStatDetailed(baseReal, abs);
+              if (stat.ok) {
+                posterCandidates.push({
+                  filename: entry.name,
+                  absPath: stat.realPath,
+                  relPath: `${folderRel}/${entry.name}`,
+                  mtimeMs: stat.mtimeMs,
+                });
+              }
+            } else if (role) {
               const stat = await containedFileStatDetailed(baseReal, abs);
               if (stat.ok) {
                 artworks.push({
                   role,
+                  relPath: `${folderRel}/${entry.name}`,
+                  mtimeMs: stat.mtimeMs,
+                });
+              }
+            } else if (validImage(entry.name)) {
+              const stat = await containedFileStatDetailed(baseReal, abs);
+              if (stat.ok) {
+                posterCandidates.push({
+                  filename: entry.name,
+                  absPath: stat.realPath,
                   relPath: `${folderRel}/${entry.name}`,
                   mtimeMs: stat.mtimeMs,
                 });
@@ -910,6 +966,18 @@ async function scanCinemaSeriesDisk({ adapter, baseReal }) {
         }
 
         if (rawItems.length === 0) continue;
+
+        const chosenPoster = await resolveLocalPosterArtwork(
+          posterCandidates,
+          coverProbe,
+        );
+        if (chosenPoster) {
+          artworks.push({
+            role: 'poster',
+            relPath: chosenPoster.relPath,
+            mtimeMs: chosenPoster.mtimeMs,
+          });
+        }
 
         rawItems.sort(
           (a, b) =>
@@ -1019,6 +1087,7 @@ async function scanCinemaSeriesDisk({ adapter, baseReal }) {
 
         const titleId = titleIdFor(adapter.id, folderRel);
         const showArtworks = [];
+        const showPosterCandidates = [];
         let showNfo = null;
         const seasonDirs = [];
 
@@ -1030,16 +1099,36 @@ async function scanCinemaSeriesDisk({ adapter, baseReal }) {
             if (seasonParsed) {
               seasonDirs.push({ ...seasonParsed, abs });
             }
-          } else if (entry.isFile()) {
+          } else if (entry.isFile() || entry.isSymbolicLink()) {
             if (/^tvshow\.nfo$/i.test(entry.name)) {
               showNfo = await readOptionalNfo(baseReal, abs);
             } else {
               const role = classifyLocalArtwork(entry.name);
-              if (role) {
+              if (role === 'poster') {
+                const stat = await containedFileStatDetailed(baseReal, abs);
+                if (stat.ok) {
+                  showPosterCandidates.push({
+                    filename: entry.name,
+                    absPath: stat.realPath,
+                    relPath: `${folderRel}/${entry.name}`,
+                    mtimeMs: stat.mtimeMs,
+                  });
+                }
+              } else if (role) {
                 const stat = await containedFileStatDetailed(baseReal, abs);
                 if (stat.ok) {
                   showArtworks.push({
                     role,
+                    relPath: `${folderRel}/${entry.name}`,
+                    mtimeMs: stat.mtimeMs,
+                  });
+                }
+              } else if (validImage(entry.name)) {
+                const stat = await containedFileStatDetailed(baseReal, abs);
+                if (stat.ok) {
+                  showPosterCandidates.push({
+                    filename: entry.name,
+                    absPath: stat.realPath,
                     relPath: `${folderRel}/${entry.name}`,
                     mtimeMs: stat.mtimeMs,
                   });
@@ -1190,6 +1279,18 @@ async function scanCinemaSeriesDisk({ adapter, baseReal }) {
 
         if (allItems.length === 0) continue;
 
+        const chosenShowPoster = await resolveLocalPosterArtwork(
+          showPosterCandidates,
+          coverProbe,
+        );
+        if (chosenShowPoster) {
+          showArtworks.push({
+            role: 'poster',
+            relPath: chosenShowPoster.relPath,
+            mtimeMs: chosenShowPoster.mtimeMs,
+          });
+        }
+
         const parsed = parseCinemaName(folder.name);
         const titleText = showNfo?.title || parsed.title;
         const originalTitle = showNfo?.originalTitle || parsed.originalTitle;
@@ -1242,7 +1343,12 @@ async function scanCinemaSeriesDisk({ adapter, baseReal }) {
   };
 }
 
-async function scanLearningSeriesDisk({ adapter, baseReal, mode }) {
+async function scanLearningSeriesDisk({
+  adapter,
+  baseReal,
+  mode,
+  coverProbe = readImageDimensionsHeader,
+}) {
   const isRadio = mode === 'radio';
   const isItemFile = isRadio ? validRadioAudio : validCinemaVideo;
   const acceptedKinds = isRadio
@@ -1353,6 +1459,8 @@ async function scanLearningSeriesDisk({ adapter, baseReal, mode }) {
       const rootSubs = [];
       const rootAttachments = [];
       const artworks = [];
+      const explicitPosterCandidates = [];
+      const looseRootImages = [];
       const chapterDirs = [];
 
       for (const entry of entries) {
@@ -1411,7 +1519,17 @@ async function scanLearningSeriesDisk({ adapter, baseReal, mode }) {
           });
         } else {
           const role = classifyLocalArtwork(entry.name);
-          if (role) {
+          if (role === 'poster') {
+            const stat = await containedFileStatDetailed(baseReal, abs);
+            if (stat.ok) {
+              explicitPosterCandidates.push({
+                filename: entry.name,
+                absPath: stat.realPath,
+                relPath: `${folderRel}/${entry.name}`,
+                mtimeMs: stat.mtimeMs,
+              });
+            }
+          } else if (role) {
             const stat = await containedFileStatDetailed(baseReal, abs);
             if (stat.ok) {
               artworks.push({
@@ -1420,17 +1538,35 @@ async function scanLearningSeriesDisk({ adapter, baseReal, mode }) {
                 mtimeMs: stat.mtimeMs,
               });
             }
-          } else if (validAttachment(entry.name)) {
-            const stat = await containedFileStatDetailed(baseReal, abs);
-            if (stat.ok) {
-              rootAttachments.push({
-                filename: entry.name,
-                ext: path.extname(entry.name).replace(/^\./, '').toLowerCase(),
-                kind: classifyAttachmentKind(entry.name),
-                relPath: `${folderRel}/${entry.name}`,
-                sizeBytes: stat.sizeBytes,
-                mtimeMs: stat.mtimeMs,
-              });
+          } else {
+            const isImg = validImage(entry.name);
+            const isAtt = validAttachment(entry.name);
+            if (isImg || isAtt) {
+              const stat = await containedFileStatDetailed(baseReal, abs);
+              if (stat.ok) {
+                if (isImg) {
+                  looseRootImages.push({
+                    filename: entry.name,
+                    absPath: stat.realPath,
+                    relPath: `${folderRel}/${entry.name}`,
+                    sizeBytes: stat.sizeBytes,
+                    mtimeMs: stat.mtimeMs,
+                  });
+                }
+                if (isAtt) {
+                  rootAttachments.push({
+                    filename: entry.name,
+                    ext: path
+                      .extname(entry.name)
+                      .replace(/^\./, '')
+                      .toLowerCase(),
+                    kind: classifyAttachmentKind(entry.name),
+                    relPath: `${folderRel}/${entry.name}`,
+                    sizeBytes: stat.sizeBytes,
+                    mtimeMs: stat.mtimeMs,
+                  });
+                }
+              }
             }
           }
         }
@@ -1634,6 +1770,22 @@ async function scanLearningSeriesDisk({ adapter, baseReal, mode }) {
 
       if (allItems.length === 0 && rootItems.length === 0) continue;
 
+      const standaloneRootImages = looseRootImages.filter(
+        (img) => !matchAttachmentToItem(img.filename, rootItems),
+      );
+      const chosenPoster = await resolveLocalPosterArtwork(
+        [...explicitPosterCandidates, ...standaloneRootImages],
+        coverProbe,
+      );
+      if (chosenPoster) {
+        artworks.push({
+          role: 'poster',
+          relPath: chosenPoster.relPath,
+          mtimeMs: chosenPoster.mtimeMs,
+        });
+      }
+      const chosenPosterRel = chosenPoster ? chosenPoster.relPath : null;
+
       const parsed = parseCinemaName(folder.name);
       const titleText = parsed.title || folder.name;
       const mappedRootItems = rootItems.map((it, idx) => {
@@ -1682,6 +1834,7 @@ async function scanLearningSeriesDisk({ adapter, baseReal, mode }) {
       }
 
       for (const att of rootAttachments) {
+        if (chosenPosterRel && att.relPath === chosenPosterRel) continue;
         const ownerRaw = matchAttachmentToItem(att.filename, rootItems);
         const ownerItemId = ownerRaw
           ? mappedRootItems.find((x) => x.raw === ownerRaw)?.item.id || null
@@ -1750,7 +1903,13 @@ async function scanLearningSeriesDisk({ adapter, baseReal, mode }) {
   };
 }
 
-async function scanBooksSeriesDisk({ adapter, baseReal, repo, dataDir }) {
+async function scanBooksSeriesDisk({
+  adapter,
+  baseReal,
+  repo,
+  dataDir,
+  coverProbe = readImageDimensionsHeader,
+}) {
   const sourceStatus = [];
   const readableSources = [];
   const books = [];
@@ -1888,7 +2047,7 @@ async function scanBooksSeriesDisk({ adapter, baseReal, repo, dataDir }) {
         }
 
         const rawBookFiles = [];
-        const localCovers = [];
+        const localImages = [];
 
         for (const f of files) {
           if (isIgnoredBookEntry(f.name)) continue;
@@ -1906,11 +2065,12 @@ async function scanBooksSeriesDisk({ adapter, baseReal, repo, dataDir }) {
               sizeBytes: stat.sizeBytes,
               mtimeMs: stat.mtimeMs,
             });
-          } else if (validBookCover(f.name)) {
+          } else if (validImage(f.name)) {
             const stat = await containedFileStatDetailed(baseReal, abs);
             if (stat.ok) {
-              localCovers.push({
+              localImages.push({
                 filename: f.name,
+                absPath: stat.realPath,
                 relPath: `${workRel}/${f.name}`,
                 mtimeMs: stat.mtimeMs,
               });
@@ -1921,7 +2081,7 @@ async function scanBooksSeriesDisk({ adapter, baseReal, repo, dataDir }) {
         if (rawBookFiles.length === 0) continue;
 
         rawBookFiles.sort((a, b) => naturalSort(a.filename, b.filename));
-        localCovers.sort((a, b) => naturalSort(a.filename, b.filename));
+        localImages.sort((a, b) => naturalSort(a.filename, b.filename));
 
         const bookId = bookIdFor(adapter.id, workRel);
         const formats = [...new Set(rawBookFiles.map((f) => f.format))];
@@ -1931,7 +2091,11 @@ async function scanBooksSeriesDisk({ adapter, baseReal, repo, dataDir }) {
           (m, f) => Math.max(m, f.mtimeMs),
           0,
         );
-        const localCover = localCovers[0] || null;
+        const localCover = await selectCoverCandidate(localImages, {
+          allowLooseCover: false,
+          probeDimensions: coverProbe ? (img) => coverProbe(img.absPath) : null,
+          fallbackToFirst: false,
+        });
         if (localCover && localCover.mtimeMs > latestMtimeMs) {
           latestMtimeMs = localCover.mtimeMs;
         }
@@ -2072,6 +2236,7 @@ async function scanTimelineSeriesDisk({
   baseReal,
   repo,
   readDimensions,
+  coverProbe = readImageDimensionsHeader,
   readExifMeta = null,
 }) {
   const sourceStatus = [];
@@ -2289,6 +2454,46 @@ async function scanTimelineSeriesDisk({
         });
         if (!paired.assets.length) return;
 
+        let chosenCover = paired.coverAsset;
+        if (!readDimensions && coverProbe) {
+          const photos = paired.assets.filter(
+            (a) => a.kind === 'photo' || a.kind === 'live_photo',
+          );
+          const hasExactCover = Boolean(
+            pickBestExactCover(photos, { allowHeic: true }),
+          );
+          const alreadyPortrait =
+            chosenCover &&
+            (chosenCover.kind === 'photo' ||
+              chosenCover.kind === 'live_photo') &&
+            isPortraitDimensions(chosenCover.width, chosenCover.height);
+          if (!hasExactCover && !alreadyPortrait) {
+            const realPathByRel = new Map();
+            for (const f of topFiles) realPathByRel.set(f.relPath, f.realPath);
+            for (const f of rawFiles) realPathByRel.set(f.relPath, f.realPath);
+            const orderedVisual = [
+              ...photos,
+              ...paired.assets.filter((a) => a.kind === 'raw_photo'),
+            ];
+            for (const asset of orderedVisual) {
+              if (!asset.width || !asset.height) {
+                const realPath = realPathByRel.get(asset.relPath);
+                if (realPath) {
+                  const dims = await coverProbe(realPath);
+                  if (dims && dims[0] > 0 && dims[1] > 0) {
+                    asset.width = dims[0];
+                    asset.height = dims[1];
+                  }
+                }
+              }
+              if (isPortraitDimensions(asset.width, asset.height)) {
+                break;
+              }
+            }
+            chosenCover = pickTimelineCover(paired.assets);
+          }
+        }
+
         const eventId = timelineEventIdFor(adapter.id, eventRel);
         const assets = paired.assets.map((a) => ({
           ...a,
@@ -2297,8 +2502,8 @@ async function scanTimelineSeriesDisk({
           eventId,
           year,
         }));
-        const coverAssetId = paired.coverAsset
-          ? timelineAssetIdFor(adapter.id, paired.coverAsset.relPath)
+        const coverAssetId = chosenCover
+          ? timelineAssetIdFor(adapter.id, chosenCover.relPath)
           : null;
 
         events.push({
@@ -2562,9 +2767,12 @@ export async function scan({
   mediaRoot,
   seriesId = null,
   readDimensions = null,
+  probeCoverDimensions = null,
   readExifMeta = null,
   dataDir = null,
 }) {
+  const coverProbe =
+    readDimensions || probeCoverDimensions || readImageDimensionsHeader;
   const effectiveDataDir =
     dataDir ||
     (repo.dbPath && repo.dbPath !== ':memory:'
@@ -2753,6 +2961,7 @@ export async function scan({
             baseReal: effectiveBaseReal,
             repo,
             readDimensions,
+            coverProbe,
             readExifMeta,
           })
         : isBooks
@@ -2761,29 +2970,34 @@ export async function scan({
               baseReal: effectiveBaseReal,
               repo,
               dataDir: effectiveDataDir,
+              coverProbe,
             })
           : isCourses
             ? await scanLearningSeriesDisk({
                 adapter,
                 baseReal: effectiveBaseReal,
                 mode: 'courses',
+                coverProbe,
               })
             : isRadio
               ? await scanLearningSeriesDisk({
                   adapter,
                   baseReal: effectiveBaseReal,
                   mode: 'radio',
+                  coverProbe,
                 })
               : isCinema
                 ? await scanCinemaSeriesDisk({
                     adapter,
                     baseReal: effectiveBaseReal,
+                    coverProbe,
                   })
                 : await scanSeriesDisk({
                     adapter,
                     baseReal: effectiveBaseReal,
                     repo,
                     readDimensions,
+                    coverProbe,
                   });
       if (repo.closed) return null;
       diskSnapshots.push({ adapter, scanned });
