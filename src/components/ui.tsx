@@ -1,5 +1,6 @@
 import {
   type CSSProperties,
+  type ReactNode,
   type Ref,
   useEffect,
   useMemo,
@@ -20,10 +21,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@nocoo/basalt';
-import {
-  PageHeader,
-  type PageHeaderProps,
-} from '@nocoo/basalt/components/page-header';
+import type { PageHeaderProps } from '@nocoo/basalt/components/page-header';
 import {
   Select,
   SelectContent,
@@ -83,57 +81,314 @@ function rememberLoadedCover(key: string) {
 
 export type StatStripItem = {
   key: string;
-  icon?: React.ReactNode;
+  icon?: ReactNode;
   label: string;
+  title?: string;
+  value?: string;
+  core?: boolean;
+  wide?: boolean;
 };
 
-export function StatsStrip({ items }: { items: readonly StatStripItem[] }) {
-  return (
-    <span className="stats-strip">
-      {items.map((item, i) => (
-        <span key={item.key} className="stats-strip-entry">
-          {i > 0 && <i aria-hidden="true">·</i>}
-          <span className="stats-strip-item">
-            {item.icon && (
-              <span className="stats-strip-icon" aria-hidden="true">
-                {item.icon}
-              </span>
-            )}
-            <span>{item.label}</span>
-          </span>
+export function StatsStrip({
+  items,
+  maxInline = 3,
+  popoverTitle,
+  popoverMeta,
+}: {
+  items: readonly StatStripItem[];
+  maxInline?: number;
+  popoverTitle?: string;
+  popoverMeta?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+
+  const coreItems = useMemo(() => {
+    if (!items.length) return [];
+    const flagged = items.filter((item) => item.core);
+    return (flagged.length > 0 ? flagged : items).slice(
+      0,
+      Math.max(1, maxInline),
+    );
+  }, [items, maxInline]);
+
+  if (!items.length) return null;
+
+  const extraCount = Math.max(0, items.length - coreItems.length);
+  const hasPopover = extraCount > 0 || Boolean(popoverMeta);
+
+  const inlineText = (item: StatStripItem) => {
+    if (item.title || !item.value) return item.label;
+    return item.label.toLowerCase() === 'size'
+      ? item.value
+      : `${item.value} ${item.label.toLowerCase()}`;
+  };
+
+  const renderInlineEntries = () =>
+    coreItems.map((item, i) => (
+      <span key={item.key} className="stats-strip-entry">
+        {i > 0 && <i aria-hidden="true">·</i>}
+        <span className="stats-strip-item">
+          {item.icon && (
+            <span className="stats-strip-icon" aria-hidden="true">
+              {item.icon}
+            </span>
+          )}
+          <span className="stats-strip-label">{inlineText(item)}</span>
         </span>
-      ))}
-    </span>
+      </span>
+    ));
+
+  if (!hasPopover) {
+    return (
+      <span className="stats-strip stats-strip-static">
+        {renderInlineEntries()}
+      </span>
+    );
+  }
+
+  const triggerLabel = popoverTitle
+    ? `${popoverTitle} (${items.length} details)`
+    : `View all ${items.length} details`;
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="stats-strip stats-strip-trigger"
+          aria-label={triggerLabel}
+          data-extra-count={extraCount}
+        >
+          <span className="stats-strip-core">{renderInlineEntries()}</span>
+          <span className="stats-strip-more" aria-hidden="true">
+            {extraCount > 0 ? `+${extraCount}` : 'Info'}
+            <ChevronDown
+              size={12}
+              strokeWidth={1.8}
+              className="stats-strip-chevron"
+            />
+          </span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={8}
+        collisionPadding={12}
+        className="stats-popover"
+        aria-label={popoverTitle || 'Overview details'}
+      >
+        <div className="stats-popover-head">
+          <span className="stats-popover-title">
+            {popoverTitle || 'Overview'}
+          </span>
+          <span className="stats-popover-count">
+            {items.length} {items.length === 1 ? 'metric' : 'metrics'}
+          </span>
+        </div>
+        <dl className="stats-popover-grid">
+          {items.map((item) => (
+            <div
+              key={item.key}
+              className={`stats-popover-cell${item.wide ? ' wide' : ''}`}
+            >
+              {item.icon && (
+                <span className="stats-popover-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+              )}
+              <div className="stats-popover-body">
+                {item.title || item.value ? (
+                  <>
+                    <dt className="stats-popover-label">
+                      {item.title ?? item.label}
+                    </dt>
+                    <dd className="stats-popover-value">
+                      {item.value ?? item.label}
+                    </dd>
+                  </>
+                ) : (
+                  <dd className="stats-popover-value stats-popover-value-solo">
+                    {item.label}
+                  </dd>
+                )}
+              </div>
+            </div>
+          ))}
+        </dl>
+        {popoverMeta && <div className="stats-popover-meta">{popoverMeta}</div>}
+      </PopoverContent>
+    </Popover>
   );
 }
 
-export function FolioPageHeader({
-  onBack,
-  backLabel = 'Back',
-  ...props
-}: PageHeaderProps & {
+export type FolioPageHeaderProps = Omit<PageHeaderProps, 'title'> & {
+  title: ReactNode;
   onBack?: () => void;
   backLabel?: string;
-}) {
-  if (!onBack) return <PageHeader {...props} />;
+  stats?: readonly StatStripItem[];
+  statsLoading?: boolean;
+  statsTitle?: string;
+  statsMeta?: ReactNode;
+  maxInlineStats?: number;
+};
+
+export function FolioPageHeader({
+  title,
+  description,
+  actions,
+  filters,
+  className = '',
+  onBack,
+  backLabel = 'Back',
+  stats,
+  statsLoading = false,
+  statsTitle,
+  statsMeta,
+  maxInlineStats = 3,
+}: FolioPageHeaderProps) {
+  const computedStatsTitle =
+    statsTitle ||
+    (typeof title === 'string' ? `${title} overview` : 'Overview');
+
   return (
-    <div className="page-header-with-back">
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="page-back-btn"
-            aria-label={backLabel}
-            onClick={onBack}
-          >
-            <ArrowLeft size={18} strokeWidth={1.75} aria-hidden="true" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>{backLabel}</TooltipContent>
-      </Tooltip>
-      <PageHeader {...props} />
+    <header
+      data-slot="page-header"
+      data-size="md"
+      className={`basalt-ui folio-page-header${className ? ` ${className}` : ''}`}
+    >
+      <div className="folio-header-row">
+        <div className="folio-header-title-group">
+          {onBack && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="page-back-btn"
+                  aria-label={backLabel}
+                  onClick={onBack}
+                >
+                  <ArrowLeft size={17} strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{backLabel}</TooltipContent>
+            </Tooltip>
+          )}
+          <h1 className="folio-header-title">{title}</h1>
+        </div>
+        {statsLoading ? (
+          <div className="folio-header-stats">
+            <Skeleton
+              height={26}
+              width={186}
+              className="folio-header-stats-skeleton"
+            />
+          </div>
+        ) : stats && stats.length > 0 ? (
+          <div className="folio-header-stats">
+            <StatsStrip
+              items={stats}
+              maxInline={maxInlineStats}
+              popoverTitle={computedStatsTitle}
+              popoverMeta={statsMeta}
+            />
+          </div>
+        ) : null}
+        {actions ? <div className="folio-header-actions">{actions}</div> : null}
+      </div>
+      {description ? (
+        <div className="folio-header-desc">{description}</div>
+      ) : null}
+      {filters ? <div className="folio-header-filters">{filters}</div> : null}
+    </header>
+  );
+}
+
+export function HorizontalScrollStrip({
+  children,
+  className = '',
+  trackClassName = '',
+  role,
+  ariaLabel,
+  syncKey,
+}: {
+  children: ReactNode;
+  className?: string;
+  trackClassName?: string;
+  role?: string;
+  ariaLabel?: string;
+  syncKey?: string | number;
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [fade, setFade] = useState<ScrollFadeState>({
+    left: false,
+    right: false,
+  });
+
+  useEffect(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    const sync = () => {
+      const next = computeScrollFade(
+        el.scrollLeft,
+        el.scrollWidth,
+        el.clientWidth,
+      );
+      setFade((prev) =>
+        prev.left === next.left && prev.right === next.right ? prev : next,
+      );
+    };
+    sync();
+    el.addEventListener('scroll', sync, { passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(sync);
+      ro.observe(el);
+    }
+    let mo: MutationObserver | undefined;
+    if (typeof MutationObserver !== 'undefined') {
+      mo = new MutationObserver(sync);
+      mo.observe(el, { childList: true, subtree: false });
+    }
+    window.addEventListener('resize', sync, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', sync);
+      ro?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, [syncKey]);
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = trackRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 2) return;
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (
+      (e.deltaY > 0 && el.scrollLeft < maxScroll - 1) ||
+      (e.deltaY < 0 && el.scrollLeft > 1)
+    ) {
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    }
+  };
+
+  return (
+    <div
+      className={`scroll-strip-wrap${className ? ` ${className}` : ''}`}
+      data-fade-left={fade.left ? 'true' : undefined}
+      data-fade-right={fade.right ? 'true' : undefined}
+    >
+      <div
+        ref={trackRef}
+        className={`scroll-strip-track${trackClassName ? ` ${trackClassName}` : ''}`}
+        role={role}
+        aria-label={ariaLabel}
+        onWheel={handleWheel}
+      >
+        {children}
+      </div>
     </div>
   );
 }
@@ -235,14 +490,118 @@ export function Hint({
   );
 }
 
+export type LoadingVariant = 'gallery' | 'cinema' | 'timeline_event' | 'photo';
+
 export function Loading({
   columns = 4,
   gridStyle,
+  variant = 'gallery',
+  rows = 2,
+  showYearHeader = false,
 }: {
   columns?: number;
   gridStyle?: CSSProperties;
+  variant?: LoadingVariant;
+  rows?: number;
+  showYearHeader?: boolean;
 } = {}) {
-  const count = Math.max(4, Math.trunc(columns) * 2);
+  const safeCols = Math.max(2, Math.trunc(columns) || 4);
+  const count = Math.max(4, safeCols * Math.max(1, rows));
+
+  if (variant === 'cinema') {
+    return (
+      <div
+        className="model-grid cinema-grid skeleton-grid"
+        style={gridStyle}
+        role="status"
+        aria-label="Loading cinema library"
+      >
+        {Array.from({ length: count }, (_, i) => (
+          <LayerCard
+            key={i}
+            padding="none"
+            className="gallery-card cinema-card"
+            aria-hidden="true"
+          >
+            <Skeleton variant="block" className="skeleton-cover-poster" />
+            <LayerCard.Footer className="cinema-card-footer">
+              <Skeleton height={12} width="46%" />
+              <Skeleton height={11} width={44} />
+            </LayerCard.Footer>
+          </LayerCard>
+        ))}
+      </div>
+    );
+  }
+
+  if (variant === 'timeline_event') {
+    const grid = (
+      <div
+        className="timeline-event-grid skeleton-grid"
+        role={showYearHeader ? undefined : 'status'}
+        aria-label={showYearHeader ? undefined : 'Loading timeline events'}
+      >
+        {Array.from({ length: Math.max(4, safeCols * 2) }, (_, i) => (
+          <LayerCard
+            key={i}
+            padding="none"
+            className="gallery-card timeline-event-card"
+            aria-hidden="true"
+          >
+            <LayerCard.Body className="gallery-card-body">
+              <Skeleton variant="block" className="skeleton-cover-landscape" />
+              <div className="model-info skeleton-info">
+                <Skeleton height={15} width="68%" />
+              </div>
+            </LayerCard.Body>
+            <LayerCard.Footer className="gallery-card-footer">
+              <Skeleton height={11} width="54%" />
+            </LayerCard.Footer>
+          </LayerCard>
+        ))}
+      </div>
+    );
+
+    if (!showYearHeader) return grid;
+
+    return (
+      <div
+        className="timeline-year-sections"
+        role="status"
+        aria-label="Loading timeline events"
+      >
+        <section className="timeline-year-section">
+          <div className="timeline-year-heading" aria-hidden="true">
+            <Skeleton height={22} width={58} />
+            <Skeleton height={13} width={150} />
+            <span className="timeline-year-heading-rule" />
+          </div>
+          {grid}
+        </section>
+      </div>
+    );
+  }
+
+  if (variant === 'photo') {
+    return (
+      <div
+        className="curated-photo-grid skeleton-grid"
+        style={gridStyle}
+        role="status"
+        aria-label="Loading photos"
+      >
+        {Array.from({ length: count }, (_, i) => (
+          <Skeleton
+            key={i}
+            variant="block"
+            className="curated-photo-card skeleton-photo-card"
+            aria-hidden="true"
+          />
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div
       className="model-grid skeleton-grid"
@@ -257,11 +616,15 @@ export function Loading({
           className="gallery-card"
           aria-hidden="true"
         >
-          <Skeleton variant="block" className="skeleton-cover" />
-          <LayerCard.Body className="skeleton-body">
-            <Skeleton height={15} width="72%" />
-            <Skeleton height={11} width="52%" />
+          <LayerCard.Body className="gallery-card-body">
+            <Skeleton variant="block" className="skeleton-cover" />
+            <div className="model-info skeleton-info">
+              <Skeleton height={15} width="72%" />
+            </div>
           </LayerCard.Body>
+          <LayerCard.Footer className="gallery-card-footer">
+            <Skeleton height={11} width="52%" />
+          </LayerCard.Footer>
         </LayerCard>
       ))}
     </div>
@@ -284,9 +647,16 @@ export function ModelSkeleton({
       role="status"
       aria-label="Loading subject"
     >
-      <div className="skeleton-header">
-        <Skeleton height={26} width={180} />
-        <Skeleton height={14} width={120} />
+      <div className="skeleton-header" aria-hidden="true">
+        <div className="skeleton-title-row">
+          <Skeleton width={28} height={28} />
+          <Skeleton height={24} width={164} />
+          <Skeleton
+            height={26}
+            width={160}
+            className="folio-header-stats-skeleton"
+          />
+        </div>
       </div>
       <LayerCard className="profile-card">
         <div className="profile-layout">
@@ -304,33 +674,236 @@ export function ModelSkeleton({
           </div>
         </div>
       </LayerCard>
-      <Loading columns={columns} gridStyle={gridStyle} />
+      <div className="tabs-toolbar" aria-hidden="true">
+        <div className="skeleton-pill-row">
+          <Skeleton height={32} width={104} />
+          <Skeleton height={32} width={88} />
+        </div>
+      </div>
+      <Loading variant="gallery" columns={columns} gridStyle={gridStyle} />
     </div>
   );
 }
 
-const SKELETON_RATIOS = ['3 / 4', '2 / 3', '4 / 5', '3 / 4', '1 / 1', '2 / 3'];
-
-export function AlbumSkeleton({ columns = 4 }: { columns?: number }) {
+export function CinemaTitleSkeleton() {
   return (
-    <div className="page-stack" role="status" aria-label="Loading photo set">
-      <div className="skeleton-header">
-        <Skeleton height={26} width={140} />
-        <Skeleton height={14} width={200} />
+    <div
+      className="page-stack cinema-detail-page"
+      role="status"
+      aria-label="Loading cinema title"
+    >
+      <div className="cinema-detail-topbar" aria-hidden="true">
+        <Skeleton height={28} width={76} />
+        <Skeleton height={12} width={64} />
       </div>
-      <div
-        className="photo-skeleton"
-        style={{ '--photo-columns': columns } as React.CSSProperties}
-      >
-        {Array.from({ length: 12 }, (_, i) => (
-          <Skeleton
-            key={i}
-            variant="block"
-            className="photo-tile-skeleton"
-            style={{ aspectRatio: SKELETON_RATIOS[i % SKELETON_RATIOS.length] }}
-          />
+
+      <LayerCard padding="none" className="cinema-hero" aria-hidden="true">
+        <div className="cinema-hero-inner">
+          <div className="cinema-hero-poster-col">
+            <Skeleton variant="block" className="skeleton-cover-poster" />
+          </div>
+          <div className="cinema-hero-meta-col">
+            <div className="skeleton-pill-row">
+              <Skeleton height={18} width={54} />
+              <Skeleton height={18} width={44} />
+              <Skeleton height={20} width={72} />
+              <Skeleton height={20} width={42} />
+            </div>
+            <Skeleton height={34} width="58%" />
+            <Skeleton height={14} width="34%" />
+            <div className="cinema-hero-cta">
+              <Skeleton height={36} width={112} />
+              <Skeleton height={36} width={36} />
+              <Skeleton height={36} width={36} />
+              <Skeleton height={32} width={96} />
+            </div>
+            <div className="skeleton-text-lines">
+              <Skeleton height={13} width="92%" />
+              <Skeleton height={13} width="76%" />
+            </div>
+            <div className="cinema-hero-stats">
+              {Array.from({ length: 5 }, (_, i) => (
+                <div key={i} className="cinema-hero-stat">
+                  <Skeleton width={28} height={28} />
+                  <div className="cinema-hero-stat-body">
+                    <Skeleton height={10} width={40} />
+                    <Skeleton height={13} width={52} />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="skeleton-pill-row">
+              <Skeleton height={22} width={56} />
+              <Skeleton height={22} width={52} />
+              <Skeleton height={22} width={64} />
+            </div>
+          </div>
+        </div>
+      </LayerCard>
+
+      <div className="tabs-toolbar cinema-seasons-bar" aria-hidden="true">
+        <div className="skeleton-pill-row">
+          <Skeleton height={32} width={112} />
+          <Skeleton height={32} width={104} />
+        </div>
+      </div>
+
+      <div className="cinema-episode-grid skeleton-grid" aria-hidden="true">
+        {Array.from({ length: 4 }, (_, i) => (
+          <LayerCard key={i} padding="none" className="cinema-ep-card">
+            <Skeleton variant="block" className="skeleton-ep-thumb" />
+            <div className="cinema-ep-body">
+              <div className="cinema-ep-head">
+                <Skeleton height={11} width="46%" />
+                <Skeleton height={16} width="72%" />
+                <Skeleton height={11} width="84%" />
+              </div>
+              <div className="skeleton-pill-row">
+                <Skeleton height={20} width={42} />
+                <Skeleton height={20} width={52} />
+                <Skeleton height={20} width={64} />
+              </div>
+              <div className="cinema-ep-actions">
+                <Skeleton height={30} width={68} />
+                <Skeleton height={30} width={88} />
+              </div>
+            </div>
+          </LayerCard>
         ))}
       </div>
+    </div>
+  );
+}
+
+const PORTRAIT_MASONRY_RATIOS = [
+  ['3 / 4', '2 / 3', '4 / 5'],
+  ['2 / 3', '4 / 5', '3 / 4'],
+  ['4 / 5', '3 / 4', '2 / 3'],
+  ['3 / 4', '3 / 4', '2 / 3'],
+  ['2 / 3', '3 / 4', '4 / 5'],
+  ['4 / 5', '2 / 3', '3 / 4'],
+];
+
+const MIXED_MASONRY_RATIOS = [
+  ['3 / 2', '3 / 4', '4 / 3'],
+  ['3 / 4', '4 / 3', '3 / 2'],
+  ['4 / 3', '2 / 3', '16 / 10'],
+  ['4 / 5', '3 / 2', '3 / 4'],
+  ['16 / 10', '3 / 4', '4 / 3'],
+  ['2 / 3', '3 / 2', '4 / 5'],
+];
+
+export function MasonrySkeleton({
+  columns = 4,
+  preset = 'portrait',
+  showHeader = false,
+  showFilters = false,
+}: {
+  columns?: number;
+  preset?: 'portrait' | 'mixed';
+  showHeader?: boolean;
+  showFilters?: boolean;
+}) {
+  const colCount = Math.min(6, Math.max(2, Math.trunc(columns) || 4));
+  const patterns =
+    preset === 'mixed' ? MIXED_MASONRY_RATIOS : PORTRAIT_MASONRY_RATIOS;
+
+  const grid = (
+    <div
+      className="photo-skeleton"
+      style={{ '--photo-columns': colCount } as React.CSSProperties}
+      role={showHeader ? undefined : 'status'}
+      aria-label={
+        showHeader
+          ? undefined
+          : preset === 'mixed'
+            ? 'Loading timeline'
+            : 'Loading photos'
+      }
+    >
+      {Array.from({ length: colCount }, (_, colIdx) => {
+        const colRatios = patterns[colIdx % patterns.length];
+        return (
+          <div key={colIdx} className="photo-skeleton-col" aria-hidden="true">
+            {colRatios.map((ratio, tileIdx) => (
+              <Skeleton
+                key={tileIdx}
+                variant="block"
+                className="photo-tile-skeleton"
+                style={{ aspectRatio: ratio }}
+              />
+            ))}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  if (!showHeader) return grid;
+
+  return (
+    <div
+      className="page-stack"
+      role="status"
+      aria-label={
+        preset === 'mixed' ? 'Loading timeline event' : 'Loading photo set'
+      }
+    >
+      <div className="skeleton-header" aria-hidden="true">
+        <div className="skeleton-header-bar">
+          <div className="skeleton-title-row">
+            <Skeleton width={28} height={28} />
+            <Skeleton height={24} width={164} />
+            <Skeleton
+              height={26}
+              width={184}
+              className="folio-header-stats-skeleton"
+            />
+          </div>
+          <div className="skeleton-pill-row">
+            <Skeleton height={30} width={30} />
+            <Skeleton height={30} width={30} />
+            <Skeleton height={30} width={88} />
+          </div>
+        </div>
+        {showFilters && (
+          <div className="skeleton-pill-row">
+            <Skeleton height={30} width={104} />
+            <Skeleton height={30} width={82} />
+            <Skeleton height={30} width={82} />
+          </div>
+        )}
+      </div>
+      {grid}
+    </div>
+  );
+}
+
+export function AlbumSkeleton({ columns = 4 }: { columns?: number }) {
+  return <MasonrySkeleton columns={columns} preset="portrait" showHeader />;
+}
+
+export function SettingsSkeleton() {
+  return (
+    <div
+      className="page-stack settings-stack"
+      role="status"
+      aria-label="Loading settings"
+    >
+      <div className="skeleton-header" aria-hidden="true">
+        <Skeleton height={28} width={120} />
+      </div>
+      {Array.from({ length: 3 }, (_, i) => (
+        <LayerCard key={i} aria-hidden="true">
+          <LayerCard.Header divided>
+            <Skeleton height={18} width={160 + i * 32} />
+          </LayerCard.Header>
+          <LayerCard.Body className="settings-body">
+            <Skeleton height={36} width="100%" />
+            <Skeleton height={36} width="100%" />
+          </LayerCard.Body>
+        </LayerCard>
+      ))}
     </div>
   );
 }
@@ -917,88 +1490,33 @@ export function AlphabetBar({
   value: string;
   onChange: (next: string) => void;
 }) {
-  const trackRef = useRef<HTMLDivElement>(null);
-  const [fade, setFade] = useState<ScrollFadeState>({
-    left: false,
-    right: false,
-  });
-
-  useEffect(() => {
-    const el = trackRef.current;
-    if (!el) return;
-    const sync = () => {
-      const next = computeScrollFade(
-        el.scrollLeft,
-        el.scrollWidth,
-        el.clientWidth,
-      );
-      setFade((prev) =>
-        prev.left === next.left && prev.right === next.right ? prev : next,
-      );
-    };
-    sync();
-    el.addEventListener('scroll', sync, { passive: true });
-    let ro: ResizeObserver | undefined;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(sync);
-      ro.observe(el);
-    }
-    window.addEventListener('resize', sync, { passive: true });
-    return () => {
-      el.removeEventListener('scroll', sync);
-      ro?.disconnect();
-      window.removeEventListener('resize', sync);
-    };
-  }, []);
-
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    const el = trackRef.current;
-    if (!el || el.scrollWidth <= el.clientWidth + 2) return;
-    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-    const maxScroll = el.scrollWidth - el.clientWidth;
-    if (
-      (e.deltaY > 0 && el.scrollLeft < maxScroll - 1) ||
-      (e.deltaY < 0 && el.scrollLeft > 1)
-    ) {
-      e.preventDefault();
-      el.scrollLeft += e.deltaY;
-    }
-  };
-
   return (
-    <div
+    <HorizontalScrollStrip
       className="alphabet-wrap"
-      data-fade-left={fade.left ? 'true' : undefined}
-      data-fade-right={fade.right ? 'true' : undefined}
+      trackClassName="alphabet"
+      role="group"
+      ariaLabel="Filter by letter"
     >
-      <div
-        ref={trackRef}
-        className="alphabet"
-        role="group"
-        aria-label="Filter by letter"
-        onWheel={handleWheel}
+      <Button
+        variant={!value ? 'secondary' : 'ghost'}
+        size="sm"
+        aria-pressed={!value}
+        onClick={() => onChange('')}
       >
+        All
+      </Button>
+      {letters.map((l) => (
         <Button
-          variant={!value ? 'secondary' : 'ghost'}
+          key={l}
           size="sm"
-          aria-pressed={!value}
-          onClick={() => onChange('')}
+          variant={value === l ? 'secondary' : 'ghost'}
+          aria-pressed={value === l}
+          onClick={() => onChange(value === l ? '' : l)}
         >
-          All
+          {l}
         </Button>
-        {letters.map((l) => (
-          <Button
-            key={l}
-            size="sm"
-            variant={value === l ? 'secondary' : 'ghost'}
-            aria-pressed={value === l}
-            onClick={() => onChange(value === l ? '' : l)}
-          >
-            {l}
-          </Button>
-        ))}
-      </div>
-    </div>
+      ))}
+    </HorizontalScrollStrip>
   );
 }
 

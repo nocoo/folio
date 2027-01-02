@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Input,
-  Skeleton,
   Spinner,
   Tabs,
   TabsList,
@@ -16,6 +15,7 @@ import {
   FolderOpen,
   HardDrive,
   Image as ImageIcon,
+  Layers,
   Search,
   Users,
   X,
@@ -52,12 +52,13 @@ import {
   CurationActions,
   FolioPageHeader,
   GalleryCard,
+  HorizontalScrollStrip,
   Loading,
   MultiFilter,
   PageBar,
   SetCountFilter,
   SortControl,
-  StatsStrip,
+  type StatStripItem,
   format,
   issue,
 } from '../components/ui';
@@ -406,49 +407,68 @@ export function ArchiveView({
     onScrollTop();
   };
 
-  const summary = indexing ? (
-    <Skeleton height={14} width={280} />
-  ) : (
-    <StatsStrip
-      items={[
-        {
-          key: 'models',
-          icon: <Users size={13} strokeWidth={1.6} />,
-          label: plural(active?.models || 0, 'model'),
-        },
-        {
-          key: 'albums',
-          icon: <FolderOpen size={13} strokeWidth={1.6} />,
-          label: plural(active?.albums || 0, 'set'),
-        },
-        {
-          key: 'images',
-          icon: <ImageIcon size={13} strokeWidth={1.6} />,
-          label: plural(active?.images || 0, 'frame'),
-        },
-        ...(active?.videos
-          ? [
-              {
-                key: 'videos',
-                icon: <Film size={13} strokeWidth={1.6} />,
-                label: plural(active.videos, 'film'),
-              },
-            ]
-          : []),
-        {
-          key: 'size',
-          icon: <HardDrive size={13} strokeWidth={1.6} />,
-          label: formatBytes(active?.sizeBytes),
-        },
-      ]}
-    />
-  );
+  const headerStats: StatStripItem[] = [
+    {
+      key: 'models',
+      core: true,
+      icon: <Users size={12} strokeWidth={1.6} />,
+      label: plural(active?.models || 0, 'model'),
+      title: 'Models',
+      value: format(active?.models || 0),
+    },
+    {
+      key: 'albums',
+      core: true,
+      icon: <FolderOpen size={12} strokeWidth={1.6} />,
+      label: plural(active?.albums || 0, 'set'),
+      title: 'Photo sets',
+      value: format(active?.albums || 0),
+    },
+    {
+      key: 'size',
+      core: true,
+      icon: <HardDrive size={12} strokeWidth={1.6} />,
+      label: formatBytes(active?.sizeBytes),
+      title: 'Storage',
+      value: formatBytes(active?.sizeBytes),
+    },
+    {
+      key: 'images',
+      icon: <ImageIcon size={12} strokeWidth={1.6} />,
+      label: plural(active?.images || 0, 'frame'),
+      title: 'Frames',
+      value: format(active?.images || 0),
+    },
+    ...(active?.videos
+      ? [
+          {
+            key: 'videos',
+            icon: <Film size={12} strokeWidth={1.6} />,
+            label: plural(active.videos, 'film'),
+            title: 'Films',
+            value: format(active.videos),
+          },
+        ]
+      : []),
+    ...(groups.length > 1
+      ? [
+          {
+            key: 'groups',
+            icon: <Layers size={12} strokeWidth={1.6} />,
+            label: plural(groups.length, 'group'),
+            title: 'Groups',
+            value: format(groups.length),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title={active?.name || 'Archive'}
-        description={summary}
+        stats={headerStats}
+        statsLoading={indexing}
         onBack={onBack}
         backLabel={backLabel}
         actions={
@@ -465,7 +485,11 @@ export function ArchiveView({
         }
         filters={
           <div className="archive-filters">
-            <div className="filters-row">
+            <HorizontalScrollStrip
+              className="filters-strip"
+              trackClassName="filters-row"
+              syncKey={`${viewMode}:${groupOptions.length}:${active?.videos || 0}`}
+            >
               <Tabs
                 value={viewMode}
                 onValueChange={(v) => onChangeViewMode(v as SeriesViewMode)}
@@ -473,13 +497,13 @@ export function ArchiveView({
               >
                 <TabsList>
                   <TabsTrigger value="models">
-                    <Users size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <Users size={13} strokeWidth={1.6} aria-hidden="true" />
                     By Model
                   </TabsTrigger>
                   <TabsTrigger value="albums">
                     <FolderOpen
-                      size={14}
-                      strokeWidth={1.5}
+                      size={13}
+                      strokeWidth={1.6}
                       aria-hidden="true"
                     />
                     By Album
@@ -489,13 +513,14 @@ export function ArchiveView({
 
               <div className="search-field">
                 <Search
-                  size={15}
+                  size={14}
                   strokeWidth={1.5}
                   className="search-icon"
                   aria-hidden="true"
                 />
                 <Input
                   type="search"
+                  size="sm"
                   aria-label="Filter in series"
                   placeholder={
                     viewMode === 'albums'
@@ -513,7 +538,7 @@ export function ArchiveView({
                     aria-label="Clear search"
                     onClick={() => setSearch('')}
                   >
-                    <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <X size={13} strokeWidth={1.5} aria-hidden="true" />
                   </Button>
                 )}
               </div>
@@ -526,6 +551,7 @@ export function ArchiveView({
                   searchPlaceholder="Filter groups…"
                   emptyLabel="No matching groups"
                   className="filter-select"
+                  size="sm"
                   options={groupOptions}
                   value={selectedGroups}
                   onChange={setSelectedGroups}
@@ -537,6 +563,7 @@ export function ArchiveView({
                   label="Filter by set count"
                   placeholder="All sets"
                   className="filter-select"
+                  size="sm"
                   value={setCountRange}
                   onChange={setSetCountRange}
                 />
@@ -546,6 +573,7 @@ export function ArchiveView({
                 <Choice
                   label="Filter type"
                   className="filter-select"
+                  size="sm"
                   value={effectiveKind}
                   change={setKindFilter}
                   options={[
@@ -559,6 +587,7 @@ export function ArchiveView({
               <Choice
                 label="Filter curation"
                 className="filter-select"
+                size="sm"
                 value={curationFilter}
                 change={setCurationFilter}
                 options={[
@@ -570,6 +599,7 @@ export function ArchiveView({
 
               <SortControl
                 label="Sort"
+                size="sm"
                 value={viewMode === 'albums' ? albumSort : modelSort}
                 fields={
                   viewMode === 'albums'
@@ -578,10 +608,13 @@ export function ArchiveView({
                 }
                 onChange={viewMode === 'albums' ? setAlbumSort : setModelSort}
               />
-            </div>
+            </HorizontalScrollStrip>
 
             {(selectedGroups.length > 0 || setCountActive) && (
-              <div className="active-filter-chips">
+              <HorizontalScrollStrip
+                trackClassName="active-filter-chips"
+                syncKey={selectedGroups.length + (setCountActive ? 1 : 0)}
+              >
                 {setCountActive && (
                   <FilterChip
                     label="Sets"
@@ -612,7 +645,7 @@ export function ArchiveView({
                 >
                   Clear filters
                 </Button>
-              </div>
+              </HorizontalScrollStrip>
             )}
 
             <AlphabetBar value={letter} onChange={setLetter} />
@@ -659,7 +692,11 @@ export function ArchiveView({
           <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
         ) : viewMode === 'albums' ? (
           albumsPage.items.length ? (
-            <div className="album-grid" style={grid.gridStyle}>
+            <div
+              className="album-grid"
+              style={grid.gridStyle}
+              data-refreshing={loading ? 'true' : undefined}
+            >
               {albumsPage.items.map((a, idx) => {
                 const caption = albumCaption(a.title, a.modelName);
                 return (
@@ -727,7 +764,11 @@ export function ArchiveView({
             />
           )
         ) : modelsPage.items.length ? (
-          <div className="model-grid" style={grid.gridStyle}>
+          <div
+            className="model-grid"
+            style={grid.gridStyle}
+            data-refreshing={loading ? 'true' : undefined}
+          >
             {modelsPage.items.map((m, idx) => (
               <GalleryCard
                 key={m.id}

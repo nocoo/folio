@@ -45,7 +45,12 @@ import {
   plural,
   resolveResumeCandidate,
 } from '../viewmodels';
-import { CurationActions, ModelSkeleton, format } from '../components/ui';
+import {
+  CinemaTitleSkeleton,
+  CurationActions,
+  HorizontalScrollStrip,
+  format,
+} from '../components/ui';
 import { CinemaPoster } from '../components/cinema-ui';
 import { FixMatchModal } from '../components/FixMatchModal';
 import { useCurationController } from '../components/curation-context';
@@ -135,7 +140,7 @@ export function CinemaTitleView({
     );
   }, [detail, seasonTab, filter]);
 
-  if (loading && !detail) return <ModelSkeleton />;
+  if (loading && !detail) return <CinemaTitleSkeleton />;
   if (!detail) return null;
 
   const { title, seasons, items } = detail;
@@ -679,23 +684,30 @@ export function CinemaTitleView({
       {seasons.length > 0 ? (
         <Tabs value={seasonTab} onValueChange={setSeasonTab}>
           <div className="tabs-toolbar cinema-seasons-bar">
-            <TabsList>
-              {seasons.map((s) => (
-                <TabsTrigger key={s.id} value={s.id}>
-                  {s.title} <Badge>{s.itemCount} 集</Badge>
-                </TabsTrigger>
-              ))}
-            </TabsList>
+            <HorizontalScrollStrip
+              className="tabs-scroll-strip"
+              trackClassName="tabs-scroll-track"
+              syncKey={seasons.length}
+            >
+              <TabsList className="scroll-tabs-list">
+                {seasons.map((s) => (
+                  <TabsTrigger key={s.id} value={s.id}>
+                    {s.title} <Badge>{s.itemCount} 集</Badge>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </HorizontalScrollStrip>
 
             <div className="search-field cinema-item-search">
               <Search
-                size={15}
+                size={14}
                 strokeWidth={1.5}
                 className="search-icon"
                 aria-hidden="true"
               />
               <Input
                 type="search"
+                size="sm"
                 aria-label="Filter episodes"
                 placeholder="Filter episodes…"
                 value={filter}
@@ -709,7 +721,7 @@ export function CinemaTitleView({
                   aria-label="Clear filter"
                   onClick={() => setFilter('')}
                 >
-                  <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                  <X size={13} strokeWidth={1.5} aria-hidden="true" />
                 </Button>
               )}
             </div>
@@ -732,13 +744,14 @@ export function CinemaTitleView({
             {items.length > 6 && (
               <div className="search-field cinema-item-search">
                 <Search
-                  size={15}
+                  size={14}
                   strokeWidth={1.5}
                   className="search-icon"
                   aria-hidden="true"
                 />
                 <Input
                   type="search"
+                  size="sm"
                   aria-label="Filter videos"
                   placeholder="Filter videos…"
                   value={filter}
@@ -752,7 +765,7 @@ export function CinemaTitleView({
                     aria-label="Clear filter"
                     onClick={() => setFilter('')}
                   >
-                    <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <X size={13} strokeWidth={1.5} aria-hidden="true" />
                   </Button>
                 )}
               </div>

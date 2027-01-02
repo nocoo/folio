@@ -34,12 +34,13 @@ import {
   Choice,
   FolioPageHeader,
   GalleryCard,
+  HorizontalScrollStrip,
   Loading,
   MultiFilter,
   PageBar,
   SetCountFilter,
   SortControl,
-  StatsStrip,
+  type StatStripItem,
   format,
 } from '../components/ui';
 import { useCurationController } from '../components/curation-context';
@@ -258,66 +259,82 @@ export function ModelsView({
     setLetter('');
   };
 
-  const summary = (
-    <StatsStrip
-      items={[
-        {
-          key: 'models',
-          icon: <Users size={13} strokeWidth={1.6} />,
-          label: plural(archive.stats.models, 'model'),
-        },
-        {
-          key: 'series',
-          icon: <Layers size={13} strokeWidth={1.6} />,
-          label: plural(archive.stats.series, 'series'),
-        },
-        {
-          key: 'albums',
-          icon: <FolderOpen size={13} strokeWidth={1.6} />,
-          label: plural(archive.stats.albums, 'set'),
-        },
-        {
-          key: 'images',
-          icon: <ImageIcon size={13} strokeWidth={1.6} />,
-          label: plural(archive.stats.images, 'frame'),
-        },
-        ...(archive.stats.videos > 0
-          ? [
-              {
-                key: 'videos',
-                icon: <Film size={13} strokeWidth={1.6} />,
-                label: plural(archive.stats.videos, 'film'),
-              },
-            ]
-          : []),
-        {
-          key: 'size',
-          icon: <HardDrive size={13} strokeWidth={1.6} />,
-          label: formatBytes(archive.stats.sizeBytes),
-        },
-      ]}
-    />
-  );
+  const headerStats: StatStripItem[] = [
+    {
+      key: 'models',
+      core: true,
+      icon: <Users size={12} strokeWidth={1.6} />,
+      label: plural(archive.stats.models, 'model'),
+      title: 'Models',
+      value: format(archive.stats.models),
+    },
+    {
+      key: 'albums',
+      core: true,
+      icon: <FolderOpen size={12} strokeWidth={1.6} />,
+      label: plural(archive.stats.albums, 'set'),
+      title: 'Photo sets',
+      value: format(archive.stats.albums),
+    },
+    {
+      key: 'size',
+      core: true,
+      icon: <HardDrive size={12} strokeWidth={1.6} />,
+      label: formatBytes(archive.stats.sizeBytes),
+      title: 'Storage',
+      value: formatBytes(archive.stats.sizeBytes),
+    },
+    {
+      key: 'series',
+      icon: <Layers size={12} strokeWidth={1.6} />,
+      label: plural(archive.stats.series, 'series'),
+      title: 'Series',
+      value: format(archive.stats.series),
+    },
+    {
+      key: 'images',
+      icon: <ImageIcon size={12} strokeWidth={1.6} />,
+      label: plural(archive.stats.images, 'frame'),
+      title: 'Frames',
+      value: format(archive.stats.images),
+    },
+    ...(archive.stats.videos > 0
+      ? [
+          {
+            key: 'videos',
+            icon: <Film size={12} strokeWidth={1.6} />,
+            label: plural(archive.stats.videos, 'film'),
+            title: 'Films',
+            value: format(archive.stats.videos),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title="Models"
-        description={summary}
+        stats={headerStats}
         onBack={onBack}
         backLabel={backLabel}
         filters={
           <div className="archive-filters">
-            <div className="filters-row">
+            <HorizontalScrollStrip
+              className="filters-strip"
+              trackClassName="filters-row"
+              syncKey={archive.series.length}
+            >
               <div className="search-field">
                 <Search
-                  size={15}
+                  size={14}
                   strokeWidth={1.5}
                   className="search-icon"
                   aria-hidden="true"
                 />
                 <Input
                   type="search"
+                  size="sm"
                   aria-label="Filter models across all series"
                   placeholder="Search models, aliases or issue"
                   value={search}
@@ -331,7 +348,7 @@ export function ModelsView({
                     aria-label="Clear search"
                     onClick={() => setSearch('')}
                   >
-                    <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <X size={13} strokeWidth={1.5} aria-hidden="true" />
                   </Button>
                 )}
               </div>
@@ -343,6 +360,7 @@ export function ModelsView({
                 searchPlaceholder="Filter series…"
                 emptyLabel="No matching series"
                 className="filter-select"
+                size="sm"
                 options={seriesOptions}
                 value={selectedSeries}
                 onChange={setSelectedSeries}
@@ -352,6 +370,7 @@ export function ModelsView({
                 label="Filter by set count"
                 placeholder="All sets"
                 className="filter-select"
+                size="sm"
                 value={setCountRange}
                 onChange={setSetCountRange}
               />
@@ -359,6 +378,7 @@ export function ModelsView({
               {archive.series.length > 1 && (
                 <Button
                   type="button"
+                  size="sm"
                   variant={crossSeries ? 'secondary' : 'outline'}
                   className="filter-toggle"
                   aria-pressed={crossSeries}
@@ -371,6 +391,7 @@ export function ModelsView({
               <Choice
                 label="Filter curation"
                 className="filter-select"
+                size="sm"
                 value={curationFilter}
                 change={setCurationFilter}
                 options={[
@@ -382,14 +403,22 @@ export function ModelsView({
 
               <SortControl
                 label="Sort models"
+                size="sm"
                 value={sort}
                 fields={GLOBAL_MODEL_SORT_FIELDS}
                 onChange={setSort}
               />
-            </div>
+            </HorizontalScrollStrip>
 
             {(selectedSeries.length > 0 || crossSeries || setCountActive) && (
-              <div className="active-filter-chips">
+              <HorizontalScrollStrip
+                trackClassName="active-filter-chips"
+                syncKey={
+                  selectedSeries.length +
+                  (crossSeries ? 1 : 0) +
+                  (setCountActive ? 1 : 0)
+                }
+              >
                 {setCountActive && (
                   <FilterChip
                     label="Sets"
@@ -431,7 +460,7 @@ export function ModelsView({
                 >
                   Clear filters
                 </Button>
-              </div>
+              </HorizontalScrollStrip>
             )}
 
             <AlphabetBar value={letter} onChange={setLetter} />
@@ -469,7 +498,11 @@ export function ModelsView({
         {loading && !result.items.length ? (
           <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
         ) : result.items.length ? (
-          <div className="model-grid" style={grid.gridStyle}>
+          <div
+            className="model-grid"
+            style={grid.gridStyle}
+            data-refreshing={loading ? 'true' : undefined}
+          >
             {result.items.map((m, idx) => (
               <GalleryCard
                 key={m.id}

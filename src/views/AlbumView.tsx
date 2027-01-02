@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@nocoo/basalt';
-import { Image as ImageIcon, Play } from '@nocoo/basalt/icons';
+import {
+  Calendar,
+  FolderOpen,
+  HardDrive,
+  Image as ImageIcon,
+  Layers,
+  Play,
+  Users,
+} from '@nocoo/basalt/icons';
 import { type Client, THUMB_MEDIUM, thumbById } from '../api/client';
 import type { AlbumDetail, AlbumImage } from '../api/types';
 import {
@@ -18,6 +26,8 @@ import {
   Choice,
   CurationActions,
   FolioPageHeader,
+  type StatStripItem,
+  format,
   issue,
 } from '../components/ui';
 
@@ -260,32 +270,93 @@ export function AlbumView({
     [openLight, previews, loadQueue],
   );
 
+  const headerStats: StatStripItem[] = [
+    ...(album.modelName
+      ? [
+          {
+            key: 'model',
+            core: true,
+            icon: <Users size={12} strokeWidth={1.6} />,
+            label: album.modelName,
+            title: 'Model',
+            value: album.modelName,
+          },
+        ]
+      : []),
+    {
+      key: 'frames',
+      core: true,
+      icon: <ImageIcon size={12} strokeWidth={1.6} />,
+      label: plural(album.images.length, 'frame'),
+      title: 'Frames',
+      value: format(album.images.length),
+    },
+    ...(album.sizeBytes
+      ? [
+          {
+            key: 'size',
+            core: true,
+            icon: <HardDrive size={12} strokeWidth={1.6} />,
+            label: formatBytes(album.sizeBytes),
+            title: 'Storage',
+            value: formatBytes(album.sizeBytes),
+          },
+        ]
+      : []),
+    ...(album.seriesName
+      ? [
+          {
+            key: 'series',
+            core: !album.sizeBytes,
+            icon: <Layers size={12} strokeWidth={1.6} />,
+            label: album.seriesName,
+            title: 'Series',
+            value: album.seriesName,
+          },
+        ]
+      : []),
+    ...(album.group
+      ? [
+          {
+            key: 'group',
+            icon: <FolderOpen size={12} strokeWidth={1.6} />,
+            label: album.group,
+            title: 'Group',
+            value: album.group,
+          },
+        ]
+      : []),
+    ...(album.date
+      ? [
+          {
+            key: 'date',
+            icon: <Calendar size={12} strokeWidth={1.6} />,
+            label: album.date,
+            title: 'Date',
+            value: album.date,
+          },
+        ]
+      : []),
+    ...(caption
+      ? [
+          {
+            key: 'caption',
+            label: caption,
+            title: 'Caption',
+            value: caption,
+            wide: true,
+          },
+        ]
+      : []),
+  ];
+
   return (
     <div className="page-stack view-enter">
       <FolioPageHeader
         title={title}
+        stats={headerStats}
         onBack={onBack}
         backLabel={backLabel}
-        description={
-          <span className="stats-strip">
-            {[
-              album.modelName,
-              album.seriesName,
-              album.group,
-              caption,
-              album.date,
-              plural(album.images.length, 'frame'),
-              album.sizeBytes ? formatBytes(album.sizeBytes) : null,
-            ]
-              .filter(Boolean)
-              .map((part, i) => (
-                <span key={`${part}-${i}`}>
-                  {i > 0 && <i aria-hidden="true">·</i>}
-                  {part}
-                </span>
-              ))}
-          </span>
-        }
         actions={
           <div className="toolbar-controls">
             <CurationActions

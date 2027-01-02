@@ -829,21 +829,74 @@ try {
       await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
       await page.locator('.model-card').first().waitFor();
       const modelsStatsCheck = await page.evaluate(() => {
+        const h1 = document.querySelector('h1');
         const strip = document.querySelector('.stats-strip');
+        const h1Rect = h1?.getBoundingClientRect();
+        const stripRect = strip?.getBoundingClientRect();
+        const filters = document.querySelector('.filters-row');
         return {
           text: strip?.textContent || '',
+          entries: strip?.querySelectorAll('.stats-strip-entry').length || 0,
           icons: strip?.querySelectorAll('.stats-strip-icon svg').length || 0,
+          inlineRightOfTitle:
+            !!h1Rect &&
+            !!stripRect &&
+            stripRect.left >= h1Rect.right - 2 &&
+            Math.abs(stripRect.top - h1Rect.top) < 20,
+          filtersHeight: filters?.getBoundingClientRect().height ?? 0,
         };
       });
       assert.match(
         modelsStatsCheck.text,
         /\b\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|TB)\b/,
-        `Models top stats should include storage size, got "${modelsStatsCheck.text}"`,
+        `Models inline core stats should include storage size, got "${modelsStatsCheck.text}"`,
       );
       assert.ok(
-        modelsStatsCheck.icons >= 5,
-        `Models top stats should include decorative icons, got ${modelsStatsCheck.icons}`,
+        modelsStatsCheck.entries >= 2 && modelsStatsCheck.entries <= 3,
+        `Models inline stats should show 2-3 core items, got ${modelsStatsCheck.entries}`,
       );
+      assert.equal(
+        modelsStatsCheck.inlineRightOfTitle,
+        true,
+        `Models stats must sit inline to the right of h1: ${JSON.stringify(modelsStatsCheck)}`,
+      );
+      assert.ok(
+        modelsStatsCheck.filtersHeight > 0 &&
+          modelsStatsCheck.filtersHeight <= 44,
+        `Filter bar must stay single-line without wrapping (got ${modelsStatsCheck.filtersHeight}px)`,
+      );
+
+      // Clicking the inline stats pill opens the orderly full-stats popover
+      await page.locator('.stats-strip-trigger').click();
+      await page.locator('.stats-popover').waitFor();
+      const statsPopoverCheck = await page.evaluate(() => {
+        const pop = document.querySelector('.stats-popover');
+        const rect = pop?.getBoundingClientRect();
+        const cells = pop?.querySelectorAll('.stats-popover-cell').length || 0;
+        const icons =
+          pop?.querySelectorAll('.stats-popover-icon svg').length || 0;
+        return {
+          withinViewport:
+            !!rect && rect.left >= 0 && rect.right <= window.innerWidth,
+          cells,
+          icons,
+        };
+      });
+      assert.equal(
+        statsPopoverCheck.withinViewport,
+        true,
+        'Stats popover must fit cleanly inside viewport',
+      );
+      assert.ok(
+        statsPopoverCheck.cells >= 5 && statsPopoverCheck.icons >= 5,
+        `Stats popover should display all >=5 metrics with icons, got ${JSON.stringify(statsPopoverCheck)}`,
+      );
+      await page.waitForTimeout(220);
+      await checkLayout(page, 'models-stats-popover', width);
+      await page.keyboard.press('Escape');
+      await page
+        .locator('.stats-popover')
+        .waitFor({ state: 'hidden', timeout: 3000 });
 
       // Verify Select popup fits longest option on a single line without wrapping/overflow
       await page.getByRole('combobox', { name: 'Sort models' }).click();
@@ -1337,6 +1390,26 @@ try {
     await verifyAlignedGrid(
       '[data-cinema-card="true"]',
       `cinema-movies@${width}`,
+    );
+    const cinemaHeaderMetrics = await page.evaluate(() => {
+      const filters = document.querySelector('.filters-row');
+      const alpha = document.querySelector('.alphabet');
+      const header = document.querySelector('[data-slot="page-header"]');
+      return {
+        filtersHeight: filters?.getBoundingClientRect().height ?? 0,
+        alphaHeight: alpha?.getBoundingClientRect().height ?? 0,
+        headerHeight: header?.getBoundingClientRect().height ?? 0,
+      };
+    });
+    assert.ok(
+      cinemaHeaderMetrics.filtersHeight > 0 &&
+        cinemaHeaderMetrics.filtersHeight <= 44,
+      `${width} Cinema filters must stay single-line horizontal scroll (got ${cinemaHeaderMetrics.filtersHeight}px)`,
+    );
+    assert.ok(
+      cinemaHeaderMetrics.alphaHeight > 0 &&
+        cinemaHeaderMetrics.alphaHeight <= 42,
+      `${width} Cinema A-Z bar must stay compact single-line (got ${cinemaHeaderMetrics.alphaHeight}px)`,
     );
     await page.waitForTimeout(260);
     await checkLayout(page, 'cinema-movies', width);

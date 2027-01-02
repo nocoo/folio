@@ -37,6 +37,7 @@ import {
   CurationActions,
   FolioPageHeader,
   GalleryCard,
+  HorizontalScrollStrip,
   ModelSkeleton,
   MultiFilter,
   PageBar,
@@ -347,10 +348,11 @@ export function ModelView({
               ))}
             </dl>
             {multiSeries && (
-              <div
-                className="series-scope-bar"
+              <HorizontalScrollStrip
+                trackClassName="series-scope-bar"
                 role="group"
-                aria-label="Filter works by series"
+                ariaLabel="Filter works by series"
+                syncKey={model.seriesList.length}
               >
                 <Button
                   size="sm"
@@ -369,7 +371,7 @@ export function ModelView({
                     {s.name} ({format(s.albums + s.videos)})
                   </Button>
                 ))}
-              </div>
+              </HorizontalScrollStrip>
             )}
           </div>
         </div>
@@ -380,14 +382,19 @@ export function ModelView({
         onValueChange={(v) => setTab(v as 'albums' | 'videos')}
       >
         <div className="tabs-toolbar">
-          <TabsList>
-            <TabsTrigger value="albums">
-              Photo sets <Badge>{albums.total}</Badge>
-            </TabsTrigger>
-            <TabsTrigger value="videos">
-              Films <Badge>{videos.total}</Badge>
-            </TabsTrigger>
-          </TabsList>
+          <HorizontalScrollStrip
+            className="tabs-scroll-strip"
+            trackClassName="tabs-scroll-track"
+          >
+            <TabsList className="scroll-tabs-list">
+              <TabsTrigger value="albums">
+                Photo sets <Badge>{albums.total}</Badge>
+              </TabsTrigger>
+              <TabsTrigger value="videos">
+                Films <Badge>{videos.total}</Badge>
+              </TabsTrigger>
+            </TabsList>
+          </HorizontalScrollStrip>
 
           <div className="toolbar-controls">
             {multiGroup && (

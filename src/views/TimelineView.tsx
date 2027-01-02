@@ -7,7 +7,10 @@ import {
   Columns3,
   Disc,
   Film,
+  FolderOpen,
+  HardDrive,
   Heart,
+  Image as ImageIcon,
   LayoutGrid,
   Play,
   RefreshCw,
@@ -25,31 +28,32 @@ import type {
 } from '../api/types';
 import {
   type PageStateCache,
-  type ScrollFadeState,
   TIMELINE_ASSET_SORTS,
   TIMELINE_EVENT_SORTS,
   TIMELINE_KIND_FILTERS,
   type TimelineKindFilter,
   type TimelineViewMode,
   computeMasonryAspect,
-  computeScrollFade,
   createImageLoadQueue,
   emptyPage,
   formatBytes,
   groupTimelineEventsByYear,
-  timelineTotalsSummary,
+  plural,
 } from '../viewmodels';
 import { useCurationController } from '../components/curation-context';
 import { MasonryGrid } from '../components/MasonryGrid';
 import { TimelineAssetTile } from '../components/TimelineAssetTile';
 import { TimelineEventCard } from '../components/TimelineEventCard';
 import {
-  AlbumSkeleton,
   Choice,
   CurationActions,
   FolioPageHeader,
+  HorizontalScrollStrip,
   Loading,
+  MasonrySkeleton,
   PageBar,
+  type StatStripItem,
+  format,
 } from '../components/ui';
 
 const WATERFALL_PAGE_SIZE = 120;
@@ -127,11 +131,6 @@ export function TimelineView({
   const [loading, setLoading] = useState(true);
 
   const [loadQueue] = useState(() => createImageLoadQueue(6));
-  const yearRailRef = useRef<HTMLDivElement>(null);
-  const [railFade, setRailFade] = useState<ScrollFadeState>({
-    left: false,
-    right: false,
-  });
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQuery(query.trim()), 160);
@@ -185,23 +184,6 @@ export function TimelineView({
       cancelled = true;
     };
   }, [client, seriesId, scanRevision, pageCache, onError]);
-
-  // Track horizontal scroll fade on Year Rail.
-  useEffect(() => {
-    const el = yearRailRef.current;
-    if (!el) return;
-    const sync = () =>
-      setRailFade(
-        computeScrollFade(el.scrollLeft, el.clientWidth, el.scrollWidth),
-      );
-    sync();
-    el.addEventListener('scroll', sync, { passive: true });
-    window.addEventListener('resize', sync, { passive: true });
-    return () => {
-      el.removeEventListener('scroll', sync);
-      window.removeEventListener('resize', sync);
-    };
-  }, [yearsData?.years.length]);
 
   // Load active page (Waterfall assets or Grid events).
   useEffect(() => {
@@ -305,10 +287,85 @@ export function TimelineView({
 
   const activeSeries = yearsData?.series || seriesFromArchive;
   const title = activeSeries?.name || 'Timeline';
-  const summaryParts = useMemo(
-    () => (yearsData ? timelineTotalsSummary(yearsData.totals) : []),
-    [yearsData],
-  );
+  const headerStats = useMemo<StatStripItem[]>(() => {
+    const totals = yearsData?.totals;
+    if (!totals) return [];
+    const items: StatStripItem[] = [];
+    if (totals.years > 0) {
+      items.push({
+        key: 'years',
+        core: true,
+        icon: <Calendar size={12} strokeWidth={1.6} />,
+        label: `${totals.years} ${totals.years === 1 ? 'yr' : 'yrs'}`,
+        title: 'Years',
+        value: format(totals.years),
+      });
+    }
+    items.push({
+      key: 'assets',
+      core: true,
+      icon: <ImageIcon size={12} strokeWidth={1.6} />,
+      label: plural(totals.assets, 'item'),
+      title: 'Total items',
+      value: format(totals.assets),
+    });
+    if (totals.sizeBytes > 0) {
+      items.push({
+        key: 'size',
+        core: true,
+        icon: <HardDrive size={12} strokeWidth={1.6} />,
+        label: formatBytes(totals.sizeBytes),
+        title: 'Storage',
+        value: formatBytes(totals.sizeBytes),
+      });
+    }
+    if (totals.events > 0) {
+      items.push({
+        key: 'events',
+        icon: <FolderOpen size={12} strokeWidth={1.6} />,
+        label: plural(totals.events, 'event'),
+        title: 'Events',
+        value: format(totals.events),
+      });
+    }
+    if (totals.photos > 0) {
+      items.push({
+        key: 'photos',
+        icon: <ImageIcon size={12} strokeWidth={1.6} />,
+        label: plural(totals.photos, 'photo'),
+        title: 'Photos',
+        value: format(totals.photos),
+      });
+    }
+    if (totals.livePhotos > 0) {
+      items.push({
+        key: 'live',
+        icon: <Disc size={12} strokeWidth={1.6} />,
+        label: `${format(totals.livePhotos)} live`,
+        title: 'Live Photos',
+        value: format(totals.livePhotos),
+      });
+    }
+    if (totals.videos > 0) {
+      items.push({
+        key: 'videos',
+        icon: <Film size={12} strokeWidth={1.6} />,
+        label: plural(totals.videos, 'video'),
+        title: 'Videos',
+        value: format(totals.videos),
+      });
+    }
+    if (totals.raws > 0) {
+      items.push({
+        key: 'raws',
+        icon: <Sparkles size={12} strokeWidth={1.6} />,
+        label: `${format(totals.raws)} RAW`,
+        title: 'RAW files',
+        value: format(totals.raws),
+      });
+    }
+    return items;
+  }, [yearsData]);
 
   const visualAssets = useMemo(
     () => assetPage.items.filter((a) => a.kind !== 'video'),
@@ -394,20 +451,10 @@ export function TimelineView({
     <div className="page-stack view-enter timeline-page">
       <FolioPageHeader
         title={title}
+        stats={headerStats}
+        statsLoading={!yearsData && loading}
         onBack={onBack}
         backLabel={backLabel}
-        description={
-          summaryParts.length > 0 ? (
-            <span className="stats-strip">
-              {summaryParts.map((part, i) => (
-                <span key={`${part}-${i}`}>
-                  {i > 0 && <i aria-hidden="true">·</i>}
-                  {part}
-                </span>
-              ))}
-            </span>
-          ) : undefined
-        }
         actions={
           <div className="toolbar-controls">
             {activeSeries && (
@@ -449,16 +496,21 @@ export function TimelineView({
         }
         filters={
           <div className="timeline-filters-wrap">
-            <div className="filters-row">
+            <HorizontalScrollStrip
+              className="filters-strip"
+              trackClassName="filters-row"
+              syncKey={`${viewMode}:${hasFilters}`}
+            >
               <div className="search-field">
                 <Search
-                  size={15}
+                  size={14}
                   strokeWidth={1.5}
                   className="search-icon"
                   aria-hidden="true"
                 />
                 <Input
                   type="search"
+                  size="sm"
                   aria-label="Search timeline"
                   placeholder="Search date, event or filename…"
                   value={query}
@@ -473,7 +525,7 @@ export function TimelineView({
                     aria-label="Clear search"
                     onClick={() => setQuery('')}
                   >
-                    <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <X size={13} strokeWidth={1.5} aria-hidden="true" />
                   </Button>
                 )}
               </div>
@@ -637,57 +689,54 @@ export function TimelineView({
                   Reset
                 </Button>
               )}
-            </div>
+            </HorizontalScrollStrip>
 
             {yearsData && yearsData.years.length > 0 && (
-              <div
-                className={`timeline-year-rail-wrap${railFade.left ? ' fade-left' : ''}${railFade.right ? ' fade-right' : ''}`}
+              <HorizontalScrollStrip
+                className="timeline-year-rail-wrap"
+                trackClassName="timeline-year-rail"
+                role="tablist"
+                ariaLabel="Filter by year"
+                syncKey={yearsData.years.length}
               >
-                <div
-                  ref={yearRailRef}
-                  className="timeline-year-rail"
-                  role="tablist"
-                  aria-label="Filter by year"
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedYear === undefined}
+                  className={`timeline-year-chip${selectedYear === undefined ? ' active' : ''}`}
+                  onClick={() => {
+                    onChangeView(viewMode, undefined);
+                    onScrollTop();
+                  }}
                 >
+                  <span>All years</span>
+                  <span className="timeline-year-count">
+                    {viewMode === 'waterfall'
+                      ? yearsData.totals.assets.toLocaleString()
+                      : yearsData.totals.events.toLocaleString()}
+                  </span>
+                </button>
+                {yearsData.years.map((y) => (
                   <button
+                    key={y.year}
                     type="button"
                     role="tab"
-                    aria-selected={selectedYear === undefined}
-                    className={`timeline-year-chip${selectedYear === undefined ? ' active' : ''}`}
+                    aria-selected={selectedYear === y.year}
+                    className={`timeline-year-chip${selectedYear === y.year ? ' active' : ''}`}
                     onClick={() => {
-                      onChangeView(viewMode, undefined);
+                      onChangeView(viewMode, y.year);
                       onScrollTop();
                     }}
                   >
-                    <span>All years</span>
+                    <span>{y.year}</span>
                     <span className="timeline-year-count">
                       {viewMode === 'waterfall'
-                        ? yearsData.totals.assets.toLocaleString()
-                        : yearsData.totals.events.toLocaleString()}
+                        ? y.assets.toLocaleString()
+                        : y.events}
                     </span>
                   </button>
-                  {yearsData.years.map((y) => (
-                    <button
-                      key={y.year}
-                      type="button"
-                      role="tab"
-                      aria-selected={selectedYear === y.year}
-                      className={`timeline-year-chip${selectedYear === y.year ? ' active' : ''}`}
-                      onClick={() => {
-                        onChangeView(viewMode, y.year);
-                        onScrollTop();
-                      }}
-                    >
-                      <span>{y.year}</span>
-                      <span className="timeline-year-count">
-                        {viewMode === 'waterfall'
-                          ? y.assets.toLocaleString()
-                          : y.events}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+                ))}
+              </HorizontalScrollStrip>
             )}
           </div>
         }
@@ -697,16 +746,18 @@ export function TimelineView({
         <>
           <PageBar placement="top" value={assetPage} change={setPage} />
           {loading && !assetPage.items.length ? (
-            <AlbumSkeleton columns={columns} />
+            <MasonrySkeleton columns={columns} preset="mixed" />
           ) : assetPage.items.length > 0 ? (
-            <MasonryGrid
-              items={assetPage.items}
-              columns={columns}
-              gapPx={12}
-              getKey={(item) => item.id}
-              getHeight={getHeight}
-              renderItem={renderTile}
-            />
+            <div data-refreshing={loading ? 'true' : undefined}>
+              <MasonryGrid
+                items={assetPage.items}
+                columns={columns}
+                gapPx={12}
+                getKey={(item) => item.id}
+                getHeight={getHeight}
+                renderItem={renderTile}
+              />
+            </div>
           ) : (
             <Empty
               className="empty"
@@ -753,9 +804,12 @@ export function TimelineView({
         <>
           <PageBar placement="top" value={eventPage} change={setPage} />
           {loading && !eventPage.items.length ? (
-            <Loading columns={4} />
+            <Loading variant="timeline_event" columns={4} showYearHeader />
           ) : yearGroups.length > 0 ? (
-            <div className="timeline-year-sections">
+            <div
+              className="timeline-year-sections"
+              data-refreshing={loading ? 'true' : undefined}
+            >
               {yearGroups.map((group) => (
                 <section key={group.year} className="timeline-year-section">
                   <header className="timeline-year-heading">

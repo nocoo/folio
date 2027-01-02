@@ -5,8 +5,14 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  Disc,
+  Film,
   FolderOpen,
+  HardDrive,
+  Image as ImageIcon,
+  Layers,
   Play,
+  Sparkles,
 } from '@nocoo/basalt/icons';
 import type { Client } from '../api/client';
 import type {
@@ -21,18 +27,22 @@ import {
   computeMasonryAspect,
   createImageLoadQueue,
   emptyPage,
+  formatBytes,
   formatTimelineDate,
-  timelineEventMetaLine,
+  plural,
 } from '../viewmodels';
 import { useCurationController } from '../components/curation-context';
 import { MasonryGrid } from '../components/MasonryGrid';
 import { TimelineAssetTile } from '../components/TimelineAssetTile';
 import {
-  AlbumSkeleton,
   Choice,
   CurationActions,
   FolioPageHeader,
+  HorizontalScrollStrip,
+  MasonrySkeleton,
   PageBar,
+  type StatStripItem,
+  format,
 } from '../components/ui';
 
 const EVENT_PAGE_SIZE = 120;
@@ -238,7 +248,14 @@ export function TimelineEventView({
   );
 
   if (loadingDetail && !detail) {
-    return <AlbumSkeleton columns={columns} />;
+    return (
+      <MasonrySkeleton
+        columns={columns}
+        preset="mixed"
+        showHeader
+        showFilters
+      />
+    );
   }
 
   if (!detail) {
@@ -257,36 +274,111 @@ export function TimelineEventView({
     event.effectiveDate,
     event.year,
   );
-  const metaParts = [
-    dateLabel,
-    event.seriesName,
-    timelineEventMetaLine(event),
-    event.liveCount > 0 ? `${event.liveCount} live` : null,
-    event.rawCount > 0 ? `${event.rawCount} RAW` : null,
-  ].filter(Boolean);
+  const headerStats: StatStripItem[] = [
+    ...(dateLabel
+      ? [
+          {
+            key: 'date',
+            core: true,
+            icon: <Calendar size={12} strokeWidth={1.6} />,
+            label: dateLabel,
+            title: 'Date',
+            value: dateLabel,
+          },
+        ]
+      : []),
+    {
+      key: 'items',
+      core: true,
+      icon: <ImageIcon size={12} strokeWidth={1.6} />,
+      label: plural(event.assetCount, 'item'),
+      title: 'Total items',
+      value: format(event.assetCount),
+    },
+    ...(event.sizeBytes > 0
+      ? [
+          {
+            key: 'size',
+            core: true,
+            icon: <HardDrive size={12} strokeWidth={1.6} />,
+            label: formatBytes(event.sizeBytes),
+            title: 'Storage',
+            value: formatBytes(event.sizeBytes),
+          },
+        ]
+      : []),
+    ...(event.seriesName
+      ? [
+          {
+            key: 'series',
+            icon: <Layers size={12} strokeWidth={1.6} />,
+            label: event.seriesName,
+            title: 'Library',
+            value: event.seriesName,
+          },
+        ]
+      : []),
+    ...(event.photoCount > 0
+      ? [
+          {
+            key: 'photos',
+            icon: <ImageIcon size={12} strokeWidth={1.6} />,
+            label: plural(event.photoCount, 'photo'),
+            title: 'Photos',
+            value: format(event.photoCount),
+          },
+        ]
+      : []),
+    ...(event.liveCount > 0
+      ? [
+          {
+            key: 'live',
+            icon: <Disc size={12} strokeWidth={1.6} />,
+            label: `${format(event.liveCount)} live`,
+            title: 'Live Photos',
+            value: format(event.liveCount),
+          },
+        ]
+      : []),
+    ...(event.videoCount > 0
+      ? [
+          {
+            key: 'videos',
+            icon: <Film size={12} strokeWidth={1.6} />,
+            label: plural(event.videoCount, 'video'),
+            title: 'Videos',
+            value: format(event.videoCount),
+          },
+        ]
+      : []),
+    ...(event.rawCount > 0
+      ? [
+          {
+            key: 'raw',
+            icon: <Sparkles size={12} strokeWidth={1.6} />,
+            label: `${format(event.rawCount)} RAW`,
+            title: 'RAW files',
+            value: format(event.rawCount),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div className="page-stack view-enter timeline-event-page">
       <FolioPageHeader
         title={event.title}
+        stats={headerStats}
+        statsMeta={
+          event.relDir ? (
+            <>
+              <FolderOpen size={12} strokeWidth={1.7} aria-hidden="true" />
+              <code title={event.relDir}>{event.relDir}</code>
+            </>
+          ) : undefined
+        }
         onBack={onBack}
         backLabel={backLabel}
-        description={
-          <div className="timeline-event-desc">
-            <span className="stats-strip">
-              {metaParts.map((part, i) => (
-                <span key={`${part}-${i}`}>
-                  {i > 0 && <i aria-hidden="true">·</i>}
-                  {part}
-                </span>
-              ))}
-            </span>
-            <span className="cinema-folder-path">
-              <FolderOpen size={12} strokeWidth={1.7} aria-hidden="true" />
-              <code>{event.relDir}</code>
-            </span>
-          </div>
-        }
         actions={
           <div className="toolbar-controls">
             <CurationActions
@@ -331,7 +423,11 @@ export function TimelineEventView({
           </div>
         }
         filters={
-          <div className="filters-row">
+          <HorizontalScrollStrip
+            className="filters-strip"
+            trackClassName="filters-row"
+            syncKey={event.rawCount}
+          >
             <Choice
               label="Media type"
               size="sm"
@@ -367,23 +463,25 @@ export function TimelineEventView({
                 label: `${n} cols`,
               }))}
             />
-          </div>
+          </HorizontalScrollStrip>
         }
       />
 
       <PageBar placement="top" value={assetPage} change={setPage} />
 
       {loadingAssets && !assetPage.items.length ? (
-        <AlbumSkeleton columns={columns} />
+        <MasonrySkeleton columns={columns} preset="mixed" />
       ) : assetPage.items.length > 0 ? (
-        <MasonryGrid
-          items={assetPage.items}
-          columns={columns}
-          gapPx={12}
-          getKey={(item) => item.id}
-          getHeight={getHeight}
-          renderItem={renderTile}
-        />
+        <div data-refreshing={loadingAssets ? 'true' : undefined}>
+          <MasonryGrid
+            items={assetPage.items}
+            columns={columns}
+            gapPx={12}
+            getKey={(item) => item.id}
+            getHeight={getHeight}
+            renderItem={renderTile}
+          />
+        </div>
       ) : (
         <Empty
           className="empty"
