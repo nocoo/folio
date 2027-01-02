@@ -57,7 +57,7 @@ export function PinView({
         </span>
       ) : (
         <img
-          src="/logo-mark.png?v=0.9.0"
+          src="/logo-mark.png?v=0.9.1"
           alt=""
           width={40}
           height={40}

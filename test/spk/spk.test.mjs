@@ -74,15 +74,15 @@ test('original crane PNG is untouched and web branding uses derived assets', asy
   expect(original.includes(Buffer.from('caBX'))).toBe(true);
   const html = await fs.readFile(path.join(root, 'index.html'), 'utf8');
   expect(html).toMatch(
-    /rel="icon"\s+type="image\/png"\s+sizes="64x64"\s+href="\/favicon\.png\?v=0\.9\.0"/,
+    /rel="icon"\s+type="image\/png"\s+sizes="64x64"\s+href="\/favicon\.png\?v=0\.9\.1"/,
   );
   expect(html).toMatch(
-    /rel="apple-touch-icon"\s+sizes="180x180"\s+href="\/apple-touch-icon\.png\?v=0\.9\.0"/,
+    /rel="apple-touch-icon"\s+sizes="180x180"\s+href="\/apple-touch-icon\.png\?v=0\.9\.1"/,
   );
   expect(html).not.toContain('logo.svg');
   for (const name of ['src/main.tsx', 'src/views/PinView.tsx']) {
     const source = await fs.readFile(path.join(root, name), 'utf8');
-    expect(source).toContain('src="/logo-mark.png?v=0.9.0"');
+    expect(source).toContain('src="/logo-mark.png?v=0.9.1"');
     expect(source).not.toContain('logo.svg');
   }
   for (const [name, size] of Object.entries(webSizes)) {

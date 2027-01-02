@@ -1249,7 +1249,7 @@ function App() {
         label="Loading Folio"
         mark={
           <img
-            src="/logo-mark.png?v=0.9.0"
+            src="/logo-mark.png?v=0.9.1"
             alt=""
             width={80}
             height={80}
@@ -1503,13 +1503,13 @@ function App() {
         <SidebarBrand
           logo={
             <img
-              src="/logo-mark.png?v=0.9.0"
+              src="/logo-mark.png?v=0.9.1"
               alt="Folio"
               className="brand-mark-sm"
             />
           }
           name="Folio"
-          version="v0.9.0"
+          version="v0.9.1"
           action={
             inDrawer ? (
               <SidebarToggle
