@@ -4,7 +4,7 @@ import { Calendar, Image as ImageIcon } from '@nocoo/basalt/icons';
 import { THUMB_MEDIUM, timelineThumbUrl } from '../api/client';
 import type { TimelineEvent } from '../api/types';
 import { formatTimelineDate, timelineEventMetaLine } from '../viewmodels';
-import { CurationActions } from './ui';
+import { CurationActions, findIslandScrollRoot } from './ui';
 
 export function TimelineEventCard({
   event,
@@ -34,7 +34,7 @@ export function TimelineEventCard({
       setVisible(true);
       return;
     }
-    const scrollRoot = node.closest('.folio-island');
+    const scrollRoot = findIslandScrollRoot(node);
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {

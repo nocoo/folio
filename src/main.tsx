@@ -13,6 +13,7 @@ import {
   Avatar,
   AvatarFallback,
   AvatarImage,
+  Button,
   ContentIsland,
   Dialog,
   DialogContent,
@@ -207,6 +208,13 @@ function useIsMobile() {
   return mobile;
 }
 
+function getIslandScroller(container: HTMLElement | null): HTMLElement | null {
+  const island = container?.querySelector<HTMLElement>('.folio-island');
+  if (!island || typeof window === 'undefined') return null;
+  const overflowY = window.getComputedStyle(island).overflowY;
+  return overflowY === 'auto' || overflowY === 'scroll' ? island : null;
+}
+
 function ScrollTopFab({
   containerRef,
 }: {
@@ -217,18 +225,20 @@ function ScrollTopFab({
   const btnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    const frame = containerRef.current;
-    const island = frame?.querySelector<HTMLElement>('.folio-island');
-    if (!frame || !island) return;
+    const root = containerRef.current;
+    const island = root?.querySelector<HTMLElement>('.folio-island');
+    if (!root || !island) return;
     const sync = () => {
-      const show = island.scrollTop > 420;
+      const scroller = getIslandScroller(root);
+      const scrollTop = scroller ? scroller.scrollTop : window.scrollY;
+      const show = scrollTop > 420;
       setVisible(show);
       if (!show) {
         setDodgeY(0);
         return;
       }
       const bottomNav = island.querySelector<HTMLElement>(
-        '[data-pagination-placement="bottom"] [data-slot="pagination"]',
+        '[data-pagination-placement="bottom"] .pagination-nav',
       );
       const btn = btnRef.current;
       if (!bottomNav || !btn) {
@@ -236,33 +246,36 @@ function ScrollTopFab({
         return;
       }
       const barRect = bottomNav.getBoundingClientRect();
-      const frameRect = frame.getBoundingClientRect();
       const cs = getComputedStyle(btn);
       const right = parseFloat(cs.right) || 32;
       const bottom = parseFloat(cs.bottom) || 28;
       const width = btn.offsetWidth || 40;
       const height = btn.offsetHeight || 40;
       const restingFab = {
-        left: frameRect.right - right - width,
-        right: frameRect.right - right,
-        top: frameRect.bottom - bottom - height,
-        bottom: frameRect.bottom - bottom,
+        left: window.innerWidth - right - width,
+        right: window.innerWidth - right,
+        top: window.innerHeight - bottom - height,
+        bottom: window.innerHeight - bottom,
       };
       setDodgeY(computeFabDodgeOffset(restingFab, barRect, 12));
     };
     sync();
     island.addEventListener('scroll', sync, { passive: true });
+    window.addEventListener('scroll', sync, { passive: true });
     window.addEventListener('resize', sync, { passive: true });
     return () => {
       island.removeEventListener('scroll', sync);
+      window.removeEventListener('scroll', sync);
       window.removeEventListener('resize', sync);
     };
   }, [containerRef]);
 
   return (
-    <button
+    <Button
       ref={btnRef}
       type="button"
+      variant="outline"
+      size="icon"
       className={visible ? 'scroll-top-btn visible' : 'scroll-top-btn'}
       style={
         dodgeY
@@ -272,18 +285,22 @@ function ScrollTopFab({
       aria-label="Back to top"
       aria-hidden={!visible}
       tabIndex={visible ? 0 : -1}
-      onClick={() =>
-        containerRef.current?.querySelector('.folio-island')?.scrollTo({
-          top: 0,
-          behavior: window.matchMedia('(prefers-reduced-motion: reduce)')
-            .matches
-            ? 'instant'
-            : 'smooth',
-        })
-      }
+      onClick={() => {
+        const behavior: ScrollBehavior = window.matchMedia(
+          '(prefers-reduced-motion: reduce)',
+        ).matches
+          ? 'instant'
+          : 'smooth';
+        const scroller = getIslandScroller(containerRef.current);
+        if (scroller) {
+          scroller.scrollTo({ top: 0, behavior });
+        } else {
+          window.scrollTo({ top: 0, behavior });
+        }
+      }}
     >
       <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
-    </button>
+    </Button>
   );
 }
 
@@ -322,7 +339,6 @@ function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const mobileTriggerRef = useRef<HTMLButtonElement>(null);
-  const islandFrameRef = useRef<HTMLDivElement>(null);
   const shellWrapRef = useRef<HTMLDivElement>(null);
   const lightboxOpenerRef = useRef<HTMLElement | null>(null);
   const wasLightboxOpenRef = useRef(false);
@@ -403,9 +419,11 @@ function App() {
         opener.focus({ preventScroll: true });
       } else {
         const fallbackTarget =
-          islandFrameRef.current?.querySelector<HTMLElement>(
-            '.masonry-tile button:not([disabled]), button:not([disabled]), a[href]',
-          ) ??
+          shellWrapRef.current
+            ?.querySelector<HTMLElement>('.folio-island')
+            ?.querySelector<HTMLElement>(
+              '.masonry-tile button:not([disabled]), button:not([disabled]), a[href]',
+            ) ??
           document.querySelector<HTMLElement>(
             'main button:not([disabled]), header button:not([disabled])',
           );
@@ -416,18 +434,19 @@ function App() {
 
   const curationSummary = useCurationSummary();
 
-  const getIslandScrollTop = useCallback(
-    () =>
-      islandFrameRef.current?.querySelector<HTMLElement>('.folio-island')
-        ?.scrollTop ?? 0,
-    [],
-  );
+  const getIslandScrollTop = useCallback(() => {
+    const scroller = getIslandScroller(shellWrapRef.current);
+    return scroller ? scroller.scrollTop : window.scrollY;
+  }, []);
 
   const scrollIslandTop = useCallback(
     (behavior: ScrollBehavior = 'instant') => {
-      islandFrameRef.current
-        ?.querySelector('.folio-island')
-        ?.scrollTo({ top: 0, behavior });
+      const scroller = getIslandScroller(shellWrapRef.current);
+      if (scroller) {
+        scroller.scrollTo({ top: 0, behavior });
+      } else {
+        window.scrollTo({ top: 0, behavior });
+      }
     },
     [],
   );
@@ -617,14 +636,24 @@ function App() {
       return;
     }
     pendingScrollRef.current = null;
-    const island =
-      islandFrameRef.current?.querySelector<HTMLElement>('.folio-island');
-    if (!island) return;
-    island.scrollTop = pending.scrollTop;
+    const scroller = getIslandScroller(shellWrapRef.current);
+    if (scroller) {
+      scroller.scrollTop = pending.scrollTop;
+      if (pending.scrollTop > 0) {
+        const raf = requestAnimationFrame(() => {
+          if (scroller.scrollTop !== pending.scrollTop) {
+            scroller.scrollTop = pending.scrollTop;
+          }
+        });
+        return () => cancelAnimationFrame(raf);
+      }
+      return;
+    }
+    window.scrollTo(0, pending.scrollTop);
     if (pending.scrollTop > 0) {
       const raf = requestAnimationFrame(() => {
-        if (island.scrollTop !== pending.scrollTop) {
-          island.scrollTop = pending.scrollTop;
+        if (window.scrollY !== pending.scrollTop) {
+          window.scrollTo(0, pending.scrollTop);
         }
       });
       return () => cancelAnimationFrame(raf);
@@ -1514,9 +1543,9 @@ function App() {
         />
       </SidebarHeader>
 
-      <div className="sidebar-search-wrap">
+      <SidebarNav aria-label="Primary navigation">
         <SidebarSearch
-          shortcut="⌘K"
+          shortcut={inDrawer ? undefined : '⌘K'}
           aria-label="Global search"
           onClick={() => {
             setDrawerOpen(false);
@@ -1525,9 +1554,6 @@ function App() {
         >
           Search archive…
         </SidebarSearch>
-      </div>
-
-      <SidebarNav aria-label="Primary navigation">
         {sidebarModel.media.length > 0 && (
           <SidebarGroup label="Media">
             {sidebarModel.media.map((entry) => (
@@ -1664,12 +1690,11 @@ function App() {
         style={{ display: 'contents' }}
       >
         <AppShell
-          layout="workspace"
           className={miniAudio ? 'folio-shell has-mini-audio' : 'folio-shell'}
         >
           <AppSkipLink href="#main-content">Skip to content</AppSkipLink>
 
-          {!isMobile ? (
+          <div className="folio-desktop-rail">
             <SidebarProvider
               collapsed={collapsed}
               onCollapsedChange={setCollapsed}
@@ -1677,28 +1702,28 @@ function App() {
             >
               {renderSidebar(false)}
             </SidebarProvider>
-          ) : (
-            <SidebarDrawer
-              open={drawerOpen}
-              onOpenChange={setDrawerOpen}
-              id="folio-sidebar-drawer"
-              returnFocusRef={mobileTriggerRef}
-            >
-              {renderSidebar(true)}
-            </SidebarDrawer>
-          )}
+          </div>
+          <SidebarDrawer
+            open={drawerOpen}
+            onOpenChange={setDrawerOpen}
+            id="folio-sidebar-drawer"
+            returnFocusRef={mobileTriggerRef}
+          >
+            {renderSidebar(true)}
+          </SidebarDrawer>
 
           <AppMain>
             <AppHeader
+              className="folio-app-header"
               titleAs="span"
               leading={
-                isMobile ? (
-                  <AppHeaderMenuButton
-                    ref={mobileTriggerRef}
-                    onClick={() => setDrawerOpen(true)}
-                    aria-controls="folio-sidebar-drawer"
-                  />
-                ) : null
+                <AppHeaderMenuButton
+                  ref={mobileTriggerRef}
+                  className="folio-mobile-menu-btn"
+                  aria-expanded={drawerOpen}
+                  aria-controls="folio-sidebar-drawer"
+                  onClick={() => setDrawerOpen(true)}
+                />
               }
               breadcrumbs={
                 !isMobile && ancestorTrail.length > 0
@@ -1728,401 +1753,399 @@ function App() {
               }
             />
 
-            <div ref={islandFrameRef} className="island-frame">
-              <ContentIsland
-                className="folio-island"
-                data-restored={nav.restored ? 'true' : undefined}
-              >
-                {moduleBarContext && (
-                  <ModuleBar
-                    domain={moduleBarContext.domain}
-                    series={moduleBarContext.series}
-                    route={route}
-                    authStatus={authStatus}
-                    totalModels={archiveData.stats.models}
-                    onSelectRoute={(next) => navigate(next, 'root')}
-                  />
-                )}
-                {inlineLockState ? (
-                  <PinView
-                    inline
-                    client={client}
-                    scopeLabel={inlineLockState.label}
-                    onUnlock={handleUnlock}
-                  />
-                ) : route.page === 'series' ? (
-                  <ArchiveView
-                    key={route.id || defaultSeriesId}
-                    client={client}
-                    archive={archiveData}
-                    seriesId={route.id || defaultSeriesId}
-                    viewMode={route.view}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onChangeViewMode={(view) =>
-                      navigate(
-                        {
-                          page: 'series',
-                          id: route.id || defaultSeriesId,
-                          view,
-                        },
-                        'replace',
-                      )
-                    }
-                    onOpenModel={openModel}
-                    onOpenAlbum={openAlbum}
-                    onScan={scan}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'books' ? (
-                  <BooksView
-                    key={route.id}
-                    client={client}
-                    archive={archiveData}
-                    seriesId={route.id}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onOpenReader={openBookReader}
-                    latestBookProgress={latestBookProgress}
-                    onScan={scan}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'courses' ? (
-                  <CoursesView
-                    key={route.id}
-                    client={client}
-                    archive={archiveData}
-                    seriesId={route.id}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onOpenTitle={(t) =>
-                      navigate({ page: 'course_title', id: t.id }, 'push')
-                    }
-                    onScan={scan}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'course_title' ? (
-                  <CourseTitleView
-                    key={route.id}
-                    client={client}
-                    titleId={route.id}
-                    scanRevision={scanRevision}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onPlayItem={(item, playlist) => {
-                      openVideoPlayer({ kind: 'cinema', item, playlist });
-                    }}
-                    onOpenAttachmentImage={setAttachmentImageModal}
-                    onLoaded={setLoadedTitle}
-                    onError={handleError}
-                  />
-                ) : route.page === 'radio' ? (
-                  <RadioView
-                    key={route.id}
-                    client={client}
-                    archive={archiveData}
-                    seriesId={route.id}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onOpenTitle={(t) =>
-                      navigate({ page: 'radio_title', id: t.id }, 'push')
-                    }
-                    onPlayAudio={startAudioPlayback}
-                    onScan={scan}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'radio_title' ? (
-                  <RadioTitleView
-                    key={route.id}
-                    client={client}
-                    titleId={route.id}
-                    scanRevision={scanRevision}
-                    activeAudioItemId={
-                      miniAudio?.queue[miniAudio.currentIndex]?.item.id || null
-                    }
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onPlayAudio={startAudioPlayback}
-                    onOpenAttachmentImage={setAttachmentImageModal}
-                    onLoaded={setLoadedTitle}
-                    onError={handleError}
-                  />
-                ) : route.page === 'cinema' ? (
-                  <CinemaView
-                    key={route.id}
-                    client={client}
-                    archive={archiveData}
-                    seriesId={route.id}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onOpenTitle={openTitle}
-                    onScan={scan}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'title' ? (
-                  <CinemaTitleView
-                    key={route.id}
-                    client={client}
-                    titleId={route.id}
-                    scanRevision={scanRevision}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onPlayItem={(item, playlist) => {
-                      openVideoPlayer({ kind: 'cinema', item, playlist });
-                    }}
-                    onLoaded={setLoadedTitle}
-                    onError={handleError}
-                  />
-                ) : route.page === 'timeline' ? (
-                  <TimelineView
-                    key={route.id}
-                    client={client}
-                    archive={archiveData}
-                    seriesId={route.id}
-                    viewMode={route.view}
-                    selectedYear={route.year}
-                    columns={grid}
-                    setColumns={setGrid}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onChangeView={(view, year) =>
-                      navigate(
-                        {
-                          page: 'timeline',
-                          id: route.id,
-                          view,
-                          ...(year !== undefined ? { year } : {}),
-                        },
-                        'replace',
-                      )
-                    }
-                    onOpenEvent={openTimelineEvent}
-                    onOpenPhoto={(asset, list) =>
-                      openTimelinePhoto(asset, list, true, false)
-                    }
-                    onStartSlideshow={(list) => {
-                      if (list.length)
-                        openTimelinePhoto(list[0], list, true, true);
-                    }}
-                    onOpenVideo={(asset, playlist) =>
-                      openVideoPlayer({ kind: 'timeline', asset, playlist })
-                    }
-                    onScan={scan}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'timeline_event' ? (
-                  <TimelineEventView
-                    key={route.id}
-                    client={client}
-                    eventId={route.id}
-                    columns={grid}
-                    setColumns={setGrid}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onOpenEvent={openTimelineEvent}
-                    onOpenPhoto={(asset, list) =>
-                      openTimelinePhoto(asset, list, false, false)
-                    }
-                    onStartSlideshow={(list) => {
-                      if (list.length)
-                        openTimelinePhoto(list[0], list, false, true);
-                    }}
-                    onOpenVideo={(asset, playlist) =>
-                      openVideoPlayer({ kind: 'timeline', asset, playlist })
-                    }
-                    onLoaded={setLoadedTimelineEvent}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'models' ? (
-                  <ModelsView
-                    client={client}
-                    archive={archiveData}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onOpenModel={(m) => openModel(m)}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'model' ? (
-                  <ModelView
-                    key={`${route.id}:${route.series || ''}`}
-                    client={client}
-                    modelId={route.id}
-                    initialSeries={route.series}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onChangeSeriesScope={(nextSeries) =>
-                      navigate(
-                        {
-                          page: 'model',
-                          id: route.id,
-                          ...(nextSeries ? { series: nextSeries } : {}),
-                        },
-                        'replace',
-                      )
-                    }
-                    onOpenAlbum={openAlbum}
-                    onOpenVideo={(v, list) => {
-                      openVideoPlayer({
-                        kind: 'video',
-                        video: v,
-                        playlist: list,
-                      });
-                    }}
-                    onModelLoaded={setLoadedModel}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'album' ? (
-                  loadingAlbum || !album || album.id !== route.id ? (
-                    <AlbumSkeleton columns={grid} />
-                  ) : (
-                    <AlbumView
-                      key={album.id}
-                      client={client}
-                      album={album}
-                      columns={grid}
-                      setColumns={setGrid}
-                      pageCache={pageCache}
-                      onBack={handleBack}
-                      backLabel={backLabel}
-                      openLight={(idx) =>
-                        openLightbox({
-                          photos: albumToLightboxPhotos(album),
-                          index: idx,
-                          playing: false,
-                        })
-                      }
-                      startSlide={() =>
-                        openLightbox({
-                          photos: albumToLightboxPhotos(album),
-                          index: 0,
-                          playing: true,
-                        })
-                      }
-                    />
-                  )
-                ) : route.page === 'likes' || route.page === 'marks' ? (
-                  <CurationView
-                    key={route.page}
-                    action={route.page === 'likes' ? 'like' : 'mark'}
-                    client={client}
-                    authStatus={authStatus}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onRequestUnlock={() => setUnlockDialogOpen(true)}
-                    onOpenSeries={(s) => openSeries(s, 'push')}
-                    onOpenModel={(m) => openModel(m)}
-                    onOpenTitle={openTitle}
-                    onPlayMediaItem={openMediaItem}
-                    onOpenBook={openBookDetail}
-                    onOpenTimelineEvent={openTimelineEvent}
-                    onOpenTimelineAsset={openTimelineAssetAny}
-                    onOpenAlbum={openAlbum}
-                    onOpenVideo={(v, list) => {
-                      openVideoPlayer({
-                        kind: 'video',
-                        video: v,
-                        playlist: list,
-                      });
-                    }}
-                    onOpenImage={openImageList}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'search' ? (
-                  <SearchView
-                    key={`${route.q}:${route.domain || ''}:${route.type || ''}`}
-                    client={client}
-                    query={route.q}
-                    initialDomain={route.domain}
-                    initialType={route.type}
-                    authStatus={authStatus}
-                    scanRevision={scanRevision}
-                    pageCache={pageCache}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    onRequestUnlock={() => setUnlockDialogOpen(true)}
-                    onUpdateRoute={(q, domain, type) =>
-                      navigate(
-                        {
-                          page: 'search',
-                          q,
-                          ...(domain ? { domain } : {}),
-                          ...(type ? { type } : {}),
-                        },
-                        'replace',
-                      )
-                    }
-                    onOpenSeries={(s) => openSeries(s, 'push')}
-                    onOpenModel={(m) => openModel(m)}
-                    onOpenTitle={openTitle}
-                    onPlayMediaItem={openMediaItem}
-                    onOpenBook={openBookDetail}
-                    onOpenTimelineEvent={openTimelineEvent}
-                    onOpenTimelineAsset={openTimelineAssetAny}
-                    onOpenAlbum={openAlbum}
-                    onOpenVideo={(v, list) => {
-                      openVideoPlayer({
-                        kind: 'video',
-                        video: v,
-                        playlist: list,
-                      });
-                    }}
-                    onOpenImage={openImageList}
-                    onError={handleError}
-                    onScrollTop={() => scrollIslandTop('smooth')}
-                  />
-                ) : route.page === 'settings' ? (
-                  <SettingsView
-                    client={client}
-                    settings={settings}
-                    data={archiveData}
-                    scanning={scanning}
-                    onBack={handleBack}
-                    backLabel={backLabel}
-                    save={save}
-                    scan={scan}
-                    lock={lock}
-                    onAddRoot={addRoot}
-                    onDeleteRoot={deleteRoot}
-                    onAddCinemaLibrary={addCinemaLibrary}
-                    onToggleSeries={toggleSeries}
-                    onDeleteSeries={deleteSeries}
-                  />
+            <ContentIsland
+              className="folio-island"
+              data-restored={nav.restored ? 'true' : undefined}
+            >
+              {moduleBarContext && (
+                <ModuleBar
+                  domain={moduleBarContext.domain}
+                  series={moduleBarContext.series}
+                  route={route}
+                  authStatus={authStatus}
+                  totalModels={archiveData.stats.models}
+                  onSelectRoute={(next) => navigate(next, 'root')}
+                />
+              )}
+              {inlineLockState ? (
+                <PinView
+                  inline
+                  client={client}
+                  scopeLabel={inlineLockState.label}
+                  onUnlock={handleUnlock}
+                />
+              ) : route.page === 'series' ? (
+                <ArchiveView
+                  key={route.id || defaultSeriesId}
+                  client={client}
+                  archive={archiveData}
+                  seriesId={route.id || defaultSeriesId}
+                  viewMode={route.view}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onChangeViewMode={(view) =>
+                    navigate(
+                      {
+                        page: 'series',
+                        id: route.id || defaultSeriesId,
+                        view,
+                      },
+                      'replace',
+                    )
+                  }
+                  onOpenModel={openModel}
+                  onOpenAlbum={openAlbum}
+                  onScan={scan}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'books' ? (
+                <BooksView
+                  key={route.id}
+                  client={client}
+                  archive={archiveData}
+                  seriesId={route.id}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onOpenReader={openBookReader}
+                  latestBookProgress={latestBookProgress}
+                  onScan={scan}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'courses' ? (
+                <CoursesView
+                  key={route.id}
+                  client={client}
+                  archive={archiveData}
+                  seriesId={route.id}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onOpenTitle={(t) =>
+                    navigate({ page: 'course_title', id: t.id }, 'push')
+                  }
+                  onScan={scan}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'course_title' ? (
+                <CourseTitleView
+                  key={route.id}
+                  client={client}
+                  titleId={route.id}
+                  scanRevision={scanRevision}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onPlayItem={(item, playlist) => {
+                    openVideoPlayer({ kind: 'cinema', item, playlist });
+                  }}
+                  onOpenAttachmentImage={setAttachmentImageModal}
+                  onLoaded={setLoadedTitle}
+                  onError={handleError}
+                />
+              ) : route.page === 'radio' ? (
+                <RadioView
+                  key={route.id}
+                  client={client}
+                  archive={archiveData}
+                  seriesId={route.id}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onOpenTitle={(t) =>
+                    navigate({ page: 'radio_title', id: t.id }, 'push')
+                  }
+                  onPlayAudio={startAudioPlayback}
+                  onScan={scan}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'radio_title' ? (
+                <RadioTitleView
+                  key={route.id}
+                  client={client}
+                  titleId={route.id}
+                  scanRevision={scanRevision}
+                  activeAudioItemId={
+                    miniAudio?.queue[miniAudio.currentIndex]?.item.id || null
+                  }
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onPlayAudio={startAudioPlayback}
+                  onOpenAttachmentImage={setAttachmentImageModal}
+                  onLoaded={setLoadedTitle}
+                  onError={handleError}
+                />
+              ) : route.page === 'cinema' ? (
+                <CinemaView
+                  key={route.id}
+                  client={client}
+                  archive={archiveData}
+                  seriesId={route.id}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onOpenTitle={openTitle}
+                  onScan={scan}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'title' ? (
+                <CinemaTitleView
+                  key={route.id}
+                  client={client}
+                  titleId={route.id}
+                  scanRevision={scanRevision}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onPlayItem={(item, playlist) => {
+                    openVideoPlayer({ kind: 'cinema', item, playlist });
+                  }}
+                  onLoaded={setLoadedTitle}
+                  onError={handleError}
+                />
+              ) : route.page === 'timeline' ? (
+                <TimelineView
+                  key={route.id}
+                  client={client}
+                  archive={archiveData}
+                  seriesId={route.id}
+                  viewMode={route.view}
+                  selectedYear={route.year}
+                  columns={grid}
+                  setColumns={setGrid}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onChangeView={(view, year) =>
+                    navigate(
+                      {
+                        page: 'timeline',
+                        id: route.id,
+                        view,
+                        ...(year !== undefined ? { year } : {}),
+                      },
+                      'replace',
+                    )
+                  }
+                  onOpenEvent={openTimelineEvent}
+                  onOpenPhoto={(asset, list) =>
+                    openTimelinePhoto(asset, list, true, false)
+                  }
+                  onStartSlideshow={(list) => {
+                    if (list.length)
+                      openTimelinePhoto(list[0], list, true, true);
+                  }}
+                  onOpenVideo={(asset, playlist) =>
+                    openVideoPlayer({ kind: 'timeline', asset, playlist })
+                  }
+                  onScan={scan}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'timeline_event' ? (
+                <TimelineEventView
+                  key={route.id}
+                  client={client}
+                  eventId={route.id}
+                  columns={grid}
+                  setColumns={setGrid}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onOpenEvent={openTimelineEvent}
+                  onOpenPhoto={(asset, list) =>
+                    openTimelinePhoto(asset, list, false, false)
+                  }
+                  onStartSlideshow={(list) => {
+                    if (list.length)
+                      openTimelinePhoto(list[0], list, false, true);
+                  }}
+                  onOpenVideo={(asset, playlist) =>
+                    openVideoPlayer({ kind: 'timeline', asset, playlist })
+                  }
+                  onLoaded={setLoadedTimelineEvent}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'models' ? (
+                <ModelsView
+                  client={client}
+                  archive={archiveData}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onOpenModel={(m) => openModel(m)}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'model' ? (
+                <ModelView
+                  key={`${route.id}:${route.series || ''}`}
+                  client={client}
+                  modelId={route.id}
+                  initialSeries={route.series}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onChangeSeriesScope={(nextSeries) =>
+                    navigate(
+                      {
+                        page: 'model',
+                        id: route.id,
+                        ...(nextSeries ? { series: nextSeries } : {}),
+                      },
+                      'replace',
+                    )
+                  }
+                  onOpenAlbum={openAlbum}
+                  onOpenVideo={(v, list) => {
+                    openVideoPlayer({
+                      kind: 'video',
+                      video: v,
+                      playlist: list,
+                    });
+                  }}
+                  onModelLoaded={setLoadedModel}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'album' ? (
+                loadingAlbum || !album || album.id !== route.id ? (
+                  <AlbumSkeleton columns={grid} />
                 ) : (
-                  <Loading variant="gallery" />
-                )}
-              </ContentIsland>
-              <ScrollTopFab containerRef={islandFrameRef} />
-            </div>
+                  <AlbumView
+                    key={album.id}
+                    client={client}
+                    album={album}
+                    columns={grid}
+                    setColumns={setGrid}
+                    pageCache={pageCache}
+                    onBack={handleBack}
+                    backLabel={backLabel}
+                    openLight={(idx) =>
+                      openLightbox({
+                        photos: albumToLightboxPhotos(album),
+                        index: idx,
+                        playing: false,
+                      })
+                    }
+                    startSlide={() =>
+                      openLightbox({
+                        photos: albumToLightboxPhotos(album),
+                        index: 0,
+                        playing: true,
+                      })
+                    }
+                  />
+                )
+              ) : route.page === 'likes' || route.page === 'marks' ? (
+                <CurationView
+                  key={route.page}
+                  action={route.page === 'likes' ? 'like' : 'mark'}
+                  client={client}
+                  authStatus={authStatus}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onRequestUnlock={() => setUnlockDialogOpen(true)}
+                  onOpenSeries={(s) => openSeries(s, 'push')}
+                  onOpenModel={(m) => openModel(m)}
+                  onOpenTitle={openTitle}
+                  onPlayMediaItem={openMediaItem}
+                  onOpenBook={openBookDetail}
+                  onOpenTimelineEvent={openTimelineEvent}
+                  onOpenTimelineAsset={openTimelineAssetAny}
+                  onOpenAlbum={openAlbum}
+                  onOpenVideo={(v, list) => {
+                    openVideoPlayer({
+                      kind: 'video',
+                      video: v,
+                      playlist: list,
+                    });
+                  }}
+                  onOpenImage={openImageList}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'search' ? (
+                <SearchView
+                  key={`${route.q}:${route.domain || ''}:${route.type || ''}`}
+                  client={client}
+                  query={route.q}
+                  initialDomain={route.domain}
+                  initialType={route.type}
+                  authStatus={authStatus}
+                  scanRevision={scanRevision}
+                  pageCache={pageCache}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  onRequestUnlock={() => setUnlockDialogOpen(true)}
+                  onUpdateRoute={(q, domain, type) =>
+                    navigate(
+                      {
+                        page: 'search',
+                        q,
+                        ...(domain ? { domain } : {}),
+                        ...(type ? { type } : {}),
+                      },
+                      'replace',
+                    )
+                  }
+                  onOpenSeries={(s) => openSeries(s, 'push')}
+                  onOpenModel={(m) => openModel(m)}
+                  onOpenTitle={openTitle}
+                  onPlayMediaItem={openMediaItem}
+                  onOpenBook={openBookDetail}
+                  onOpenTimelineEvent={openTimelineEvent}
+                  onOpenTimelineAsset={openTimelineAssetAny}
+                  onOpenAlbum={openAlbum}
+                  onOpenVideo={(v, list) => {
+                    openVideoPlayer({
+                      kind: 'video',
+                      video: v,
+                      playlist: list,
+                    });
+                  }}
+                  onOpenImage={openImageList}
+                  onError={handleError}
+                  onScrollTop={() => scrollIslandTop('smooth')}
+                />
+              ) : route.page === 'settings' ? (
+                <SettingsView
+                  client={client}
+                  settings={settings}
+                  data={archiveData}
+                  scanning={scanning}
+                  onBack={handleBack}
+                  backLabel={backLabel}
+                  save={save}
+                  scan={scan}
+                  lock={lock}
+                  onAddRoot={addRoot}
+                  onDeleteRoot={deleteRoot}
+                  onAddCinemaLibrary={addCinemaLibrary}
+                  onToggleSeries={toggleSeries}
+                  onDeleteSeries={deleteSeries}
+                />
+              ) : (
+                <Loading variant="gallery" />
+              )}
+            </ContentIsland>
+            <ScrollTopFab containerRef={shellWrapRef} />
           </AppMain>
         </AppShell>
       </div>

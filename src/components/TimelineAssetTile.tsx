@@ -4,7 +4,7 @@ import { THUMB_MEDIUM, timelineLiveUrl, timelineThumbUrl } from '../api/client';
 import type { TimelineAsset } from '../api/types';
 import { type ImageLoadQueue, formatClock } from '../viewmodels';
 import { useCurationItem } from './curation-context';
-import { CurationActions } from './ui';
+import { CurationActions, findIslandScrollRoot } from './ui';
 
 export function TimelineAssetTile({
   asset,
@@ -56,7 +56,7 @@ export function TimelineAssetTile({
       setInView(true);
       return;
     }
-    const scrollRoot = node.closest('[data-basalt-island]');
+    const scrollRoot = findIslandScrollRoot(node);
     const observer = new IntersectionObserver(
       (entries) => {
         setInView(entries.some((entry) => entry.isIntersecting));
