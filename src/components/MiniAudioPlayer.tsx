@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { Button, Popover, PopoverContent, PopoverTrigger } from '@nocoo/basalt';
 import {
   Download,
@@ -340,6 +340,11 @@ export function MiniAudioPlayer({
           <input
             type="range"
             className="mini-audio-range"
+            style={
+              {
+                '--p': `${durationSec > 0 ? Math.min(100, (positionSec / durationSec) * 100) : 0}%`,
+              } as CSSProperties
+            }
             aria-label="Seek audio position"
             min={0}
             max={Math.max(1, Math.round(durationSec || 1))}
