@@ -1919,7 +1919,7 @@ try {
       }
     };
 
-    // 1. Books module: cover gallery + category rail + detail modal + EPUB/PDF stage reader
+    // 1. Books module: direct click-to-read stage reader + Info sidebar metadata + EPUB/PDF
     await navModule(/^Books\b/);
     await page.getByRole('heading', { name: 'Books', level: 1 }).waitFor();
     await page.locator('.book-card').first().waitFor({ timeout: 6000 });
@@ -1930,24 +1930,60 @@ try {
       .filter({ hasText: 'Ancient Rome' })
       .locator('.book-card-media')
       .click();
-    await page.locator('.book-detail-dialog').waitFor();
-    await checkLayout(page, 'book-modal', width);
 
-    // Launch unified Folio Stage EPUB reader (verify foliate-js chapter render, TOC, typography popover, theme switch)
-    await page
-      .locator('.book-detail-dialog')
-      .getByRole('button', { name: /^Read|^Continue/ })
-      .first()
-      .click();
+    // Direct open into unified Folio Stage EPUB reader (no intermediate modal!)
     await page.locator('.folio-stage.reader').waitFor({ timeout: 10000 });
     await page
       .locator('.folio-stage.reader .fs-epub-host.ready')
       .waitFor({ timeout: 10000 });
+
+    // Verify EPUB reading container fills vertical viewport (> 70% height) & dock text has clean inset
+    const epubGeometry = await page.evaluate(() => {
+      const host = document.querySelector('.folio-stage.reader .fs-epub-host');
+      const view = host?.querySelector('foliate-view');
+      const iframe =
+        view?.renderer?.getContents?.()[0]?.doc?.defaultView?.frameElement;
+      const dock = document.querySelector(
+        '.folio-stage.reader .fs-reader-dock',
+      );
+      const chapter = document.querySelector(
+        '.folio-stage.reader .fs-reader-dock-chapter',
+      );
+      const hr = host?.getBoundingClientRect();
+      const ir = iframe?.getBoundingClientRect();
+      const dr = dock?.getBoundingClientRect();
+      const cr = chapter?.getBoundingClientRect();
+      return {
+        hostH: hr?.height ?? 0,
+        iframeH: ir?.height ?? 0,
+        marginAttr: view?.renderer?.getAttribute('margin') ?? '',
+        dockLeftInset: dr && cr ? Math.round(cr.left - dr.left) : 0,
+        dockTopInset: dr && cr ? Math.round(cr.top - dr.top) : 0,
+      };
+    });
+    assert.ok(
+      epubGeometry.marginAttr.endsWith('px') &&
+        epubGeometry.hostH > 0 &&
+        epubGeometry.iframeH >= epubGeometry.hostH * 0.7,
+      `${width} EPUB content iframe must fill viewport height (got ${JSON.stringify(epubGeometry)})`,
+    );
+    assert.ok(
+      epubGeometry.dockLeftInset >= 20 && epubGeometry.dockTopInset >= 10,
+      `${width} Reader dock meta must keep comfortable inset inside rounded pill (got ${JSON.stringify(epubGeometry)})`,
+    );
     await page
       .locator('.folio-stage.reader')
-      .getByRole('button', { name: 'Table of contents' })
+      .getByRole('button', { name: 'Book info' })
       .click();
     await page.locator('.folio-stage.reader .fs-sheet').waitFor();
+    await page
+      .locator('.folio-stage.reader .fs-reader-info')
+      .waitFor({ timeout: 5000 });
+    await checkLayout(page, 'book-reader-info', width);
+    await page
+      .locator('.folio-stage.reader .fs-sheet')
+      .getByRole('button', { name: 'Contents' })
+      .click();
     await page
       .locator('.folio-stage.reader .fs-toc-btn', {
         hasText: 'Chapter 2: Empire',
@@ -1977,18 +2013,12 @@ try {
       .locator('.folio-stage.reader')
       .waitFor({ state: 'hidden', timeout: 6000 });
 
-    // Launch unified Folio Stage PDF reader on desktop viewport (verify pdfjs-dist Range 206 canvas render)
+    // Launch unified Folio Stage PDF reader directly on desktop viewport
     if (width >= 1024) {
       await page
         .locator('.book-card')
         .filter({ hasText: 'Quantum Primer' })
         .locator('.book-card-media')
-        .click();
-      await page.locator('.book-detail-dialog').waitFor();
-      await page
-        .locator('.book-detail-dialog')
-        .getByRole('button', { name: /^Read|^Continue/ })
-        .first()
         .click();
       await page.locator('.folio-stage.reader').waitFor({ timeout: 10000 });
       await page

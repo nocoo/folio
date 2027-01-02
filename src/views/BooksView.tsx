@@ -14,8 +14,6 @@ import {
 import type { Client } from '../api/client';
 import type {
   Book,
-  BookDetailResponse,
-  BookFile,
   BookProgress,
   BooksStatsResponse,
   PageResult,
@@ -33,7 +31,7 @@ import {
   plural,
   remapPageForSize,
 } from '../viewmodels';
-import { BookCard, BookDetailModal } from '../components/books-ui';
+import { BookCard } from '../components/books-ui';
 import { useCurationController } from '../components/curation-context';
 import { useGridPagination } from '../components/use-grid-pagination';
 import {
@@ -133,12 +131,6 @@ export function BooksView({
   const [result, setResult] = useState<PageResult<Book>>(
     () => initial?.result ?? emptyPage<Book>(grid.pageSize),
   );
-
-  const [modalOpen, setModalOpen] = useState(false);
-  const [modalDetail, setModalDetail] = useState<BookDetailResponse | null>(
-    null,
-  );
-  const [modalLoading, setModalLoading] = useState(false);
 
   const active =
     seriesDetail?.id === seriesId
@@ -291,19 +283,6 @@ export function BooksView({
     onError,
   ]);
 
-  const openBookModal = (b: Book) => {
-    setModalDetail({ book: b, files: [], series: active || ({} as Series) });
-    setModalOpen(true);
-    setModalLoading(true);
-    void client
-      .book(b.id)
-      .then((res) => {
-        setModalDetail(res);
-      })
-      .catch(onError)
-      .finally(() => setModalLoading(false));
-  };
-
   useEffect(() => {
     if (!latestBookProgress) return;
     const { bookId, progress } = latestBookProgress;
@@ -317,27 +296,7 @@ export function BooksView({
           }
         : prev,
     );
-    setModalDetail((prev) =>
-      prev && prev.book.id === bookId
-        ? {
-            ...prev,
-            book: { ...prev.book, progress },
-            files: prev.files.map((f) =>
-              f.id === progress.fileId ? { ...f, progress } : f,
-            ),
-          }
-        : prev,
-    );
   }, [latestBookProgress]);
-
-  const handleReadFromModal = (b: Book, file?: BookFile) => {
-    setModalOpen(false);
-    onOpenReader?.({
-      book: b,
-      files: modalDetail?.book.id === b.id ? modalDetail.files : undefined,
-      fileId: file?.id ?? null,
-    });
-  };
 
   const indexing = archive.scanning && !archive.ready;
   const hasFilters = Boolean(
@@ -675,7 +634,7 @@ export function BooksView({
               <BookCard
                 key={book.id}
                 book={book}
-                onClick={() => openBookModal(book)}
+                onClick={() => onOpenReader?.({ book })}
               />
             ))}
           </div>
@@ -689,14 +648,6 @@ export function BooksView({
           setPage(p);
           onScrollTop();
         }}
-      />
-
-      <BookDetailModal
-        open={modalOpen}
-        onOpenChange={setModalOpen}
-        detail={modalDetail}
-        loading={modalLoading}
-        onRead={onOpenReader ? handleReadFromModal : undefined}
       />
     </div>
   );

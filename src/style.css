@@ -4272,109 +4272,6 @@ textarea {
   right: 8px;
 }
 
-.book-detail-dialog {
-  max-width: min(680px, calc(100vw - 24px));
-}
-
-.book-detail-layout {
-  display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
-}
-
-.book-meta-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.book-meta-row {
-  display: grid;
-  grid-template-columns: 16px 76px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.book-meta-label {
-  color: hsl(var(--basalt-muted-foreground));
-}
-
-.book-meta-val {
-  color: hsl(var(--basalt-foreground));
-  word-break: break-word;
-}
-
-.book-detail-curation {
-  margin-top: 14px;
-}
-
-.book-files-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.book-files-heading {
-  font-size: 12px;
-  font-weight: 600;
-  color: hsl(var(--basalt-muted-foreground));
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.book-files-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 240px;
-  overflow-y: auto;
-}
-
-.book-file-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid hsl(var(--basalt-border));
-  background: hsl(var(--basalt-muted) / 0.35);
-}
-
-.book-file-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.book-file-name {
-  font-size: 13px;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.book-file-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  color: hsl(var(--basalt-muted-foreground));
-  font-variant-numeric: tabular-nums;
-}
-
-.book-file-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
 .book-cover-progress {
   position: absolute;
   left: 0;
@@ -4855,19 +4752,6 @@ textarea {
 }
 
 @media (max-width: 767px) {
-  .book-detail-layout {
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
-  .book-detail-cover {
-    max-width: 152px;
-    margin: 0 auto;
-    width: 100%;
-  }
-  .book-file-row {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
   .course-attachment-row {
     flex-wrap: wrap;
     gap: 8px;

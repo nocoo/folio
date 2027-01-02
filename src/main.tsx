@@ -78,7 +78,6 @@ import type {
   Auth,
   AuthUser,
   Book,
-  BookDetailResponse,
   BookProgress,
   CinemaItem,
   CinemaTitle,
@@ -131,7 +130,6 @@ import {
   CurationProvider,
   useCurationSummary,
 } from './components/curation-context';
-import { BookDetailModal } from './components/books-ui';
 import { GlobalSearch } from './components/GlobalSearch';
 import { MiniAudioPlayer } from './components/MiniAudioPlayer';
 import { ModuleBar } from './components/ModuleBar';
@@ -339,10 +337,6 @@ function App() {
   const [miniAudio, setMiniAudio] = useState<MiniAudioState | null>(null);
   const [attachmentImageModal, setAttachmentImageModal] =
     useState<MediaAttachment | null>(null);
-  const [bookModalOpen, setBookModalOpen] = useState(false);
-  const [bookModalDetail, setBookModalDetail] =
-    useState<BookDetailResponse | null>(null);
-  const [bookModalLoading, setBookModalLoading] = useState(false);
   const [readerSession, setReaderSession] = useState<BookReaderSession | null>(
     null,
   );
@@ -379,7 +373,6 @@ function App() {
     if (!wasLightboxOpenRef.current) {
       lightboxOpenerRef.current = document.activeElement as HTMLElement | null;
     }
-    setBookModalOpen(false);
     setReaderSession(session);
   }, []);
 
@@ -869,9 +862,8 @@ function App() {
       .then(async () => {
         setLightbox(null);
         setPlayerSource(null);
+        setReaderSession(null);
         setSearchOpen(false);
-        setBookModalOpen(false);
-        setBookModalDetail(null);
         setAttachmentImageModal(null);
         setSettings(null);
         setLoadedModel(null);
@@ -1152,23 +1144,11 @@ function App() {
     [navigate],
   );
 
-  const openBookDetail = useCallback(
+  const openBook = useCallback(
     (b: Book) => {
-      setBookModalDetail({
-        book: b,
-        files: [],
-        series:
-          archiveData.series.find((s) => s.id === b.series) || ({} as Series),
-      });
-      setBookModalOpen(true);
-      setBookModalLoading(true);
-      void client
-        .book(b.id)
-        .then((res) => setBookModalDetail(res))
-        .catch(handleError)
-        .finally(() => setBookModalLoading(false));
+      openBookReader({ book: b });
     },
-    [archiveData.series, handleError],
+    [openBookReader],
   );
 
   const startAudioPlayback = useCallback(
@@ -2042,7 +2022,7 @@ function App() {
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
                     onPlayMediaItem={openMediaItem}
-                    onOpenBook={openBookDetail}
+                    onOpenBook={openBook}
                     onOpenTimelineEvent={openTimelineEvent}
                     onOpenTimelineAsset={openTimelineAssetAny}
                     onOpenAlbum={openAlbum}
@@ -2085,7 +2065,7 @@ function App() {
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
                     onPlayMediaItem={openMediaItem}
-                    onOpenBook={openBookDetail}
+                    onOpenBook={openBook}
                     onOpenTimelineEvent={openTimelineEvent}
                     onOpenTimelineAsset={openTimelineAssetAny}
                     onOpenAlbum={openAlbum}
@@ -2135,7 +2115,7 @@ function App() {
         onSelectModel={(m) => openModel(m)}
         onSelectTitle={openTitle}
         onSelectMediaItem={(item) => openMediaItem(item, [item])}
-        onSelectBook={openBookDetail}
+        onSelectBook={openBook}
         onSelectTimelineEvent={(ev) => openTimelineEvent(ev.id)}
         onSelectTimelineAsset={openTimelineAssetAny}
         onSelectAlbum={openAlbum}
@@ -2261,39 +2241,11 @@ function App() {
             }
             onProgressChange={(bookId, progress) => {
               setLatestBookProgress({ bookId, progress });
-              setBookModalDetail((prev) =>
-                prev && prev.book.id === bookId
-                  ? {
-                      ...prev,
-                      book: { ...prev.book, progress },
-                      files: prev.files.map((f) =>
-                        f.id === progress.fileId ? { ...f, progress } : f,
-                      ),
-                    }
-                  : prev,
-              );
             }}
             onClose={() => setReaderSession(null)}
           />
         </Suspense>
       )}
-
-      <BookDetailModal
-        open={bookModalOpen}
-        onOpenChange={setBookModalOpen}
-        detail={bookModalDetail}
-        loading={bookModalLoading}
-        onRead={(book, file) =>
-          openBookReader({
-            book,
-            files:
-              bookModalDetail?.book.id === book.id
-                ? bookModalDetail.files
-                : undefined,
-            fileId: file?.id ?? null,
-          })
-        }
-      />
 
       <Dialog
         open={Boolean(attachmentImageModal)}

@@ -206,8 +206,8 @@ export const EpubReaderEngine = forwardRef<
       renderer.setAttribute('flow', nextPrefs.flow);
       if (isReduced) renderer.removeAttribute('animated');
       else renderer.setAttribute('animated', '');
-      renderer.setAttribute('gap', '6%');
-      renderer.setAttribute('margin', '44');
+      renderer.setAttribute('gap', '5%');
+      renderer.setAttribute('margin', '48px');
       renderer.setAttribute('max-inline-size', `${nextPrefs.maxInlineSize}px`);
       renderer.setAttribute('max-block-size', '1440px');
       renderer.setAttribute(

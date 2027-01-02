@@ -53,6 +53,7 @@ import {
   type ReaderThemeId,
   clampStageValue,
   formatBookFormatLabel,
+  formatBookVolumeSummary,
   formatBytes,
   formatReaderLocationLabel,
   formatReaderProgressPct,
@@ -61,6 +62,7 @@ import {
   saveReaderPreferences,
   shouldPersistReaderProgress,
 } from '../viewmodels';
+import { BookCover } from './books-ui';
 import { useCurationItem } from './curation-context';
 import {
   type EpubEngineHandle,
@@ -575,6 +577,12 @@ export function BookReader({
           e.preventDefault();
           openSheet('search');
           break;
+        case 'i':
+        case 'I':
+          e.preventDefault();
+          if (sheetOpen && sheetTab === 'info') setSheetOpen(false);
+          else openSheet('info');
+          break;
         case 'a':
         case 'A':
           e.preventDefault();
@@ -1015,7 +1023,7 @@ export function BookReader({
 
             <button
               type="button"
-              className={`fs-btn${sheetOpen && sheetTab === 'search' ? ' on' : ''}`}
+              className={`fs-btn desk${sheetOpen && sheetTab === 'search' ? ' on' : ''}`}
               aria-label="Search in book"
               data-tip="Search in book"
               data-kbd="/"
@@ -1310,38 +1318,145 @@ export function BookReader({
           )}
 
           {sheetTab === 'info' && (
-            <dl>
-              <dt>Category</dt>
-              <dd>{book.category}</dd>
-              {book.author && (
-                <>
-                  <dt>Author</dt>
-                  <dd>{book.author}</dd>
-                </>
-              )}
-              {book.publisher && (
-                <>
-                  <dt>Publisher</dt>
-                  <dd>{book.publisher}</dd>
-                </>
-              )}
-              {book.language && (
-                <>
-                  <dt>Language</dt>
-                  <dd>{book.language.toUpperCase()}</dd>
-                </>
-              )}
-              <dt>Format</dt>
-              <dd>
-                {formatBookFormatLabel(
-                  activeFile?.format ?? book.primaryFormat,
+            <div className="fs-reader-info">
+              <div className="fs-reader-info-hero">
+                <div className="fs-reader-info-cover">
+                  <BookCover book={book} size="card" />
+                </div>
+                <div className="fs-reader-info-head">
+                  <strong>{book.title}</strong>
+                  {book.opfTitle && book.opfTitle !== book.title && (
+                    <span className="opf-sub">{book.opfTitle}</span>
+                  )}
+                  <span className="meta-line">
+                    {book.author || book.category}
+                  </span>
+                </div>
+              </div>
+
+              <dl>
+                <dt>Category</dt>
+                <dd>{book.category}</dd>
+                {book.author && (
+                  <>
+                    <dt>Author</dt>
+                    <dd>{book.author}</dd>
+                  </>
                 )}
-              </dd>
-              <dt>File size</dt>
-              <dd>{formatBytes(activeFile?.sizeBytes ?? book.sizeBytes)}</dd>
-              <dt>Progress</dt>
-              <dd>{locationText}</dd>
-            </dl>
+                {book.publisher && (
+                  <>
+                    <dt>Publisher</dt>
+                    <dd>{book.publisher}</dd>
+                  </>
+                )}
+                {book.language && (
+                  <>
+                    <dt>Language</dt>
+                    <dd>{book.language.toUpperCase()}</dd>
+                  </>
+                )}
+                <dt>Format</dt>
+                <dd>
+                  {book.formats.map(formatBookFormatLabel).join(' / ')} ·{' '}
+                  {formatBookVolumeSummary(book)}
+                </dd>
+                <dt>Size</dt>
+                <dd>{formatBytes(book.sizeBytes)}</dd>
+                <dt>Progress</dt>
+                <dd>{locationText}</dd>
+              </dl>
+
+              {files.length > 0 && (
+                <div className="fs-reader-info-files">
+                  <div className="fs-reader-info-files-head">
+                    Files ({files.length})
+                  </div>
+                  <ul className="fs-reader-files-list">
+                    {files.map((f) => {
+                      const isCurrent = f.id === activeFile?.id;
+                      return (
+                        <li
+                          key={f.id}
+                          className={`fs-reader-file-item${isCurrent ? ' active' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            className="fs-reader-file-main"
+                            onClick={() => handleSelectVolume(f)}
+                            disabled={isCurrent}
+                          >
+                            <span className="name" title={f.filename}>
+                              {f.filename}
+                            </span>
+                            <span className="sub">
+                              {formatBookFormatLabel(f.format)} ·{' '}
+                              {formatBytes(f.sizeBytes)}
+                              {f.progress && f.progress.fraction > 0
+                                ? ` · ${formatReaderProgressPct(f.progress.fraction)}`
+                                : ''}
+                            </span>
+                          </button>
+                          <a
+                            className="fs-btn"
+                            style={
+                              {
+                                '--fs-ctrl': '32px',
+                                '--fs-icon': '15px',
+                              } as CSSProperties
+                            }
+                            href={f.downloadUrl}
+                            download={f.filename}
+                            aria-label={`Download ${f.filename}`}
+                            data-tip="Download"
+                          >
+                            <Download strokeWidth={1.8} aria-hidden="true" />
+                          </a>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              <div className="actions">
+                <button
+                  type="button"
+                  className={`fs-pill-btn${liked ? ' solid' : ''}`}
+                  onClick={handleLikeToggle}
+                >
+                  <Heart
+                    size={13}
+                    strokeWidth={1.8}
+                    fill={liked ? 'currentColor' : 'none'}
+                    aria-hidden="true"
+                  />
+                  {liked ? 'Favorited' : 'Favorite'}
+                </button>
+                <button
+                  type="button"
+                  className={`fs-pill-btn${marked ? ' solid' : ''}`}
+                  onClick={handleMarkToggle}
+                >
+                  <Bookmark
+                    size={13}
+                    strokeWidth={1.8}
+                    fill={marked ? 'currentColor' : 'none'}
+                    aria-hidden="true"
+                  />
+                  {marked ? 'Bookmarked' : 'Bookmark'}
+                </button>
+                {activeFile && (
+                  <a
+                    className="fs-pill-btn"
+                    href={activeFile.downloadUrl}
+                    download={activeFile.filename}
+                  >
+                    <Download size={13} strokeWidth={1.8} aria-hidden="true" />
+                    Download
+                  </a>
+                )}
+              </div>
+            </div>
           )}
         </aside>
       )}
