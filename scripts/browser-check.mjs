@@ -1937,39 +1937,44 @@ try {
       .locator('.folio-stage.reader .fs-epub-host.ready')
       .waitFor({ timeout: 10000 });
 
-    // Verify EPUB reading container fills vertical viewport (> 70% height) & dock text has clean inset
+    // Verify EPUB reading container fills vertical viewport (> 70% height), clears topbar, & dock has clean inset
     const epubGeometry = await page.evaluate(() => {
       const host = document.querySelector('.folio-stage.reader .fs-epub-host');
       const view = host?.querySelector('foliate-view');
       const iframe =
         view?.renderer?.getContents?.()[0]?.doc?.defaultView?.frameElement;
+      const topbar = document.querySelector('.folio-stage.reader .fs-topbar');
       const dock = document.querySelector(
         '.folio-stage.reader .fs-reader-dock',
       );
-      const chapter = document.querySelector(
-        '.folio-stage.reader .fs-reader-dock-chapter',
+      const pill = document.querySelector(
+        '.folio-stage.reader .fs-reader-dock .fs-time-pill',
       );
       const hr = host?.getBoundingClientRect();
       const ir = iframe?.getBoundingClientRect();
+      const tr = topbar?.getBoundingClientRect();
       const dr = dock?.getBoundingClientRect();
-      const cr = chapter?.getBoundingClientRect();
+      const pr = pill?.getBoundingClientRect();
       return {
         hostH: hr?.height ?? 0,
         iframeH: ir?.height ?? 0,
+        iframeTop: ir?.top ?? 0,
+        topbarBottom: tr?.bottom ?? 0,
         marginAttr: view?.renderer?.getAttribute('margin') ?? '',
-        dockLeftInset: dr && cr ? Math.round(cr.left - dr.left) : 0,
-        dockTopInset: dr && cr ? Math.round(cr.top - dr.top) : 0,
+        dockLeftInset: dr && pr ? Math.round(pr.left - dr.left) : 0,
+        dockTopInset: dr && pr ? Math.round(pr.top - dr.top) : 0,
       };
     });
     assert.ok(
       epubGeometry.marginAttr.endsWith('px') &&
         epubGeometry.hostH > 0 &&
-        epubGeometry.iframeH >= epubGeometry.hostH * 0.7,
-      `${width} EPUB content iframe must fill viewport height (got ${JSON.stringify(epubGeometry)})`,
+        epubGeometry.iframeH >= epubGeometry.hostH * 0.7 &&
+        epubGeometry.iframeTop >= epubGeometry.topbarBottom - 4,
+      `${width} EPUB content iframe must fill viewport height and clear topbar (got ${JSON.stringify(epubGeometry)})`,
     );
     assert.ok(
       epubGeometry.dockLeftInset >= 20 && epubGeometry.dockTopInset >= 10,
-      `${width} Reader dock meta must keep comfortable inset inside rounded pill (got ${JSON.stringify(epubGeometry)})`,
+      `${width} Reader dock rail pill must keep comfortable inset inside rounded pill (got ${JSON.stringify(epubGeometry)})`,
     );
     await page
       .locator('.folio-stage.reader')

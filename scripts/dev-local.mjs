@@ -316,6 +316,16 @@ function buildSyntheticEpub({
             '如需查看作者、出版社、文件大小或下载原文件，只需按下快捷键 I 或点击底栏信息按钮，即可在右侧液态玻璃抽屉中完整查阅，不再弹出冗长的中间详情框。',
             '对于多卷连载作品或合集，侧边栏同样提供卷次切换入口，每一卷独立记录阅读百分比与断点位置，下次点击封面即可直接回到上次读到的那一行。',
             '夜深阅读或平板横屏阅读时，内置的 WakeLock 防熄屏开关会自动保持屏幕常亮，关闭阅读器或切换后台时立即释放系统锁，兼顾沉浸感与续航表现。',
+            '第二屏内容从此处自然流向右侧栏位，展示真实双栏对开书页的均衡视觉重心。每一页左右双栏对称排布，行距均匀、页眉页脚留白克制，仿佛将一本装帧精良的精装书平摊在桌面上。',
+            '江南市镇的水网自宋元以来便串联起丝绸、书坊与漕运。清晨河埠石阶微湿，乌篷船贴着白墙黛瓦缓缓驶过，船桨划开细碎涟漪，岸边早茶铺已升起袅袅水汽。',
+            '书坊雕版工匠讲究字口利落、墨色匀净。梨木与枣木经数载阴干，反字刻成之后先刷淡墨试印，再校勘行款与边栏，方能批量刷印成册，行销南北各府。',
+            '数字时代的电子书排版虽不再依赖雕版与铅字，但对行长、字距、行高与留白的敬畏从未改变。过宽的栏宽会让视线回行困难，过窄的页边距则会令文字显得局促。',
+            '当浏览器窗口从 1440px 拉伸到更宽的超宽屏时，限制单栏最大宽度在 780px 以内，既能充分利用屏幕双栏面积，又保证每一栏文字保持舒展易读的节奏。',
+            '翻至下一页时，页面过渡动画沿用 Folio Stage 统一的缓动曲线；如果在系统偏好中开启了减少动态效果，阅读器会自动切换为瞬时翻页，避免多余晃动。',
+            '目录抽屉与书内检索共用右侧液态玻璃滑出层。无论是跳转长篇史籍的任意一卷，还是查找某个典故或地名，都不必离开当前阅读舞台，阅毕按 Esc 即可无缝回到正文。',
+            '除了纯文字章节外，带有插图、表格与脚注的精排 EPUB 同样会自动约束图片最大宽度，防止超宽插图撑破双栏边界，确保图文混排依旧整齐克制。',
+            '本段之后本章仍将延续至下一对开页，方便你在本机测试左右翻页、底部进度条拖拽以及退出重进后的 CFI 精确断点续读效果。',
+            '黄昏时分灯火初上，桥畔茶馆收起竹帘，河面映出暖黄光影。切换至 Sepia 暖纸或 Night 夜间主题，纸面色温随之柔和过渡，适合长时间夜读。',
           ]
         : [
             `Reading ${title} by ${author} demonstrates Folio EPUB streaming with instant chapter delivery and refined book typography.`,
@@ -328,6 +338,16 @@ function buildSyntheticEpub({
             'Reading locations persist automatically to SQLite using canonical fragment identifiers (CFI) so reopening a book restores your exact paragraph without visual layout flash.',
             'Footnotes open in a lightweight floating card over the bottom edge instead of wrenching you to the end of the chapter, preserving focus during dense historical or technical reading.',
             'Press I or tap the Info button in the bottom dock to inspect full publication metadata, switch volumes, or download the original archive directly from the right-hand glass drawer.',
+            'As prose continues naturally into the right-hand column, both halves of the viewport balance like an open physical book spread — generous top and bottom margins keep the floating glass chrome completely clear of chapter headings.',
+            'Across centuries of bookmaking, classical page proportions relied on deliberate ratios between type size, leading, column measure, and outer frame. Good digital typography respects those same physical ergonomics.',
+            'In Rome, papyrus scrolls gradually yielded to the bound codex precisely because readers needed random access: flipping quickly between passages, marking references, and carrying multi-chapter works in one compact volume.',
+            'Modern CSS multi-column pagination inside foliate-js brings that tactile codex rhythm to the browser without forcing slow JavaScript line-breaking loops or memory-hungry full-document DOM trees.',
+            'Try tapping the bottom scrubber rail or dragging its knob smoothly across chapter tick marks. Each tick corresponds to the exact byte-weighted position of a chapter inside the EPUB spine.',
+            'Open the Typography menu with key A to switch live between Serif, Sans, and Publisher typefaces, adjust font size or line spacing, or toggle between two-column spreads and continuous vertical scrolling.',
+            'When reading late at night, switch to Night theme for low-glare obsidian paper paired with dark frosted glass chrome, or choose warm Sepia for daytime sessions that soften harsh monitor white.',
+            'If a chapter contains embedded figures, maps, or diagrams, max-width containment ensures illustrations scale cleanly inside their column without ever breaking spread alignment.',
+            'Search across every chapter directly inside the right glass drawer by pressing slash (/), then click any highlighted excerpt to jump directly to its exact CFI anchor.',
+            'This extended first chapter spans multiple spreads so you can inspect two-column balance, animated page turns, idle chrome fading, and exact resume restoration right on your local Folio instance.',
           ],
       footnote: isZh
         ? '注释 1：本段内容由 Folio 服务端 ZIP 目录索引按偏移实时解压直出。'

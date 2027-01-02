@@ -1680,18 +1680,11 @@ export function BookReader({
       {/* Bottom capsule dock matching LightboxView & CinemaPlayer */}
       <div ref={dockWrapRef} className="fs-dock-wrap fs-chrome hides">
         <div className="fs-dock fs-glass strong fs-reader-dock">
-          <div className="fs-reader-dock-meta">
-            <span className="fs-reader-dock-chapter">
-              {chapterLabel || activeFile?.title || book.title}
-            </span>
-            <span className="fs-reader-dock-pct fs-num">
-              {activeFile?.format === 'pdf' && pageNum && totalPages
-                ? `${pageNum} / ${totalPages} · ${formatReaderProgressPct(displayedFraction)}`
-                : formatReaderProgressPct(displayedFraction)}
-            </span>
-          </div>
-
           <div className="fs-rail-row">
+            <span className="fs-time-pill fs-num">
+              {formatReaderProgressPct(displayedFraction)}
+            </span>
+
             <div
               ref={railRef}
               className={`fs-rail${scrubFrac !== null ? ' dragging' : ''}`}
@@ -1752,6 +1745,12 @@ export function BookReader({
                 style={{ left: `${displayedFraction * 100}%` }}
               />
             </div>
+
+            {pageNum && totalPages ? (
+              <span className="fs-time-pill fs-num">
+                {pageNum} / {totalPages}
+              </span>
+            ) : null}
           </div>
 
           <div className="fs-dock-row">
@@ -1807,7 +1806,12 @@ export function BookReader({
               <Plus strokeWidth={1.8} aria-hidden="true" />
             </button>
 
-            <div style={{ flex: 1 }} />
+            <span
+              className="fs-reader-dock-chapter grow"
+              title={chapterLabel || activeFile?.title || book.title}
+            >
+              {chapterLabel || activeFile?.title || book.title}
+            </span>
 
             {files.length > 1 && (
               <button

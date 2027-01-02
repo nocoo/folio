@@ -93,7 +93,7 @@ export const DEFAULT_READER_PREFS: ReaderPreferences = {
   lineHeight: 1.75,
   flow: 'paginated',
   spread: 'auto',
-  maxInlineSize: 740,
+  maxInlineSize: 780,
   justify: true,
   pdfFit: 'width',
   pdfZoom: 1,
