@@ -511,6 +511,25 @@ export type CinemaTitleDetailResponse = {
   items: CinemaItem[];
 };
 
+export type BookProgress = {
+  fileId: string;
+  bookId: string;
+  locator: string;
+  fraction: number;
+  pageNum: number | null;
+  totalPages: number | null;
+  label: string;
+  updatedAt: number;
+};
+
+export type BookEpubManifest = {
+  bookId: string;
+  fileId: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  entries: Record<string, number>;
+};
+
 export type Book = {
   id: string;
   series: string;
@@ -539,6 +558,7 @@ export type Book = {
   markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
+  progress?: BookProgress | null;
 };
 
 export type BookFile = {
@@ -553,6 +573,7 @@ export type BookFile = {
   sizeBytes: number;
   mtimeMs: number;
   downloadUrl: string;
+  progress?: BookProgress | null;
 };
 
 export type BookDetailResponse = {

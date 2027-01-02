@@ -18,3 +18,4 @@ export * from './booksViewModel';
 export * from './audioPlayerViewModel';
 export * from './wakeLockViewModel';
 export * from './accessViewModel';
+export * from './readerViewModel';

@@ -295,6 +295,126 @@ await fs.writeFile(
 );
 
 // Synthetic Books (Contract D), Courses (Contract E1), and Radio (Contract E2) fixtures
+function buildBrowserZip(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name, 'utf8');
+    const data = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, 'utf8');
+    const l = Buffer.alloc(30 + name.length);
+    l.writeUInt32LE(0x04034b50, 0);
+    l.writeUInt16LE(20, 4);
+    l.writeUInt32LE(data.length, 18);
+    l.writeUInt32LE(data.length, 22);
+    l.writeUInt16LE(name.length, 26);
+    name.copy(l, 30);
+
+    const c = Buffer.alloc(46 + name.length);
+    c.writeUInt32LE(0x02014b50, 0);
+    c.writeUInt16LE(20, 4);
+    c.writeUInt16LE(20, 6);
+    c.writeUInt32LE(data.length, 20);
+    c.writeUInt32LE(data.length, 24);
+    c.writeUInt16LE(name.length, 28);
+    c.writeUInt32LE(offset, 42);
+    name.copy(c, 46);
+
+    locals.push(l, data);
+    centrals.push(c);
+    offset += l.length + data.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, eocd]);
+}
+
+function buildBrowserEpub(title, author) {
+  return buildBrowserZip([
+    { name: 'mimetype', data: 'application/epub+zip' },
+    {
+      name: 'META-INF/container.xml',
+      data: '<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    },
+    {
+      name: 'OEBPS/nav.xhtml',
+      data: '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Chapter 1: Foundations</a></li><li><a href="ch2.xhtml">Chapter 2: Empire</a></li></ol></nav></body></html>',
+    },
+    {
+      name: 'OEBPS/ch1.xhtml',
+      data: `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 1</title></head><body><h1>Chapter 1: Foundations</h1><p>Welcome to ${title} by ${author}. Folio streams chapters directly from EPUB archives.</p></body></html>`,
+    },
+    {
+      name: 'OEBPS/ch2.xhtml',
+      data: '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 2</title></head><body><h1>Chapter 2: Empire</h1><p>The astrolabe meridian chapter confirms smooth pagination and search.</p></body></html>',
+    },
+    {
+      name: 'OEBPS/content.opf',
+      data: `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:folio:e2e</dc:identifier><dc:title>${title}</dc:title><dc:creator>${author}</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/></spine></package>`,
+    },
+  ]);
+}
+
+function buildBrowserPdf(pages) {
+  const objects = [];
+  const addObj = (body) => {
+    objects.push(body);
+    return objects.length;
+  };
+  const catalogId = addObj('');
+  const pagesId = addObj('');
+  const fontId = addObj(
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  );
+  const pageIds = [];
+  for (const text of pages) {
+    const stream = `BT /F1 18 Tf 72 720 Td (${text}) Tj ET`;
+    const contentId = addObj(
+      `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+    );
+    pageIds.push(
+      addObj(
+        `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentId} 0 R >>`,
+      ),
+    );
+  }
+  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  objects[pagesId - 1] =
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`;
+  const chunks = [Buffer.from('%PDF-1.4\n', 'ascii')];
+  const offsets = [0];
+  let cursor = chunks[0].length;
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(cursor);
+    const c = Buffer.from(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`, 'ascii');
+    chunks.push(c);
+    cursor += c.length;
+  }
+  const xrefPos = cursor;
+  const xrefLines = [`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`];
+  for (let i = 1; i <= objects.length; i++) {
+    xrefLines.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  }
+  chunks.push(
+    Buffer.from(
+      `${xrefLines.join('')}trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`,
+      'ascii',
+    ),
+  );
+  return Buffer.concat(chunks);
+}
+
+const sampleEpub = buildBrowserEpub('Ancient Rome', 'Marcus Aurelius');
+const samplePdf = buildBrowserPdf([
+  'Quantum Primer - Page 1: Foundations',
+  'Quantum Primer - Page 2: Wave Functions',
+]);
+
 const booksRoot = path.join(fixture, 'books');
 for (const [cat, work, files] of [
   ['History', 'Ancient Rome', ['Ancient Rome.epub', 'cover.png']],
@@ -312,7 +432,11 @@ for (const [cat, work, files] of [
   for (const f of files) {
     await fs.writeFile(
       path.join(dir, f),
-      f.endsWith('.png') ? fixturePng(96) : `mock ${f}`,
+      f.endsWith('.png')
+        ? fixturePng(96)
+        : f.endsWith('.epub')
+          ? sampleEpub
+          : samplePdf,
     );
   }
 }
@@ -1795,17 +1919,102 @@ try {
       }
     };
 
-    // 1. Books module: cover gallery + category rail + detail modal
+    // 1. Books module: cover gallery + category rail + detail modal + EPUB/PDF stage reader
     await navModule(/^Books\b/);
     await page.getByRole('heading', { name: 'Books', level: 1 }).waitFor();
     await page.locator('.book-card').first().waitFor({ timeout: 6000 });
     await verifyCompactHeader('books', true);
     await checkLayout(page, 'books', width);
-    await page.locator('.book-card .book-card-media').first().click();
+    await page
+      .locator('.book-card')
+      .filter({ hasText: 'Ancient Rome' })
+      .locator('.book-card-media')
+      .click();
     await page.locator('.book-detail-dialog').waitFor();
     await checkLayout(page, 'book-modal', width);
-    await page.keyboard.press('Escape');
-    await page.locator('.book-detail-dialog').waitFor({ state: 'hidden' });
+
+    // Launch unified Folio Stage EPUB reader (verify foliate-js chapter render, TOC, typography popover, theme switch)
+    await page
+      .locator('.book-detail-dialog')
+      .getByRole('button', { name: /^Read|^Continue/ })
+      .first()
+      .click();
+    await page.locator('.folio-stage.reader').waitFor({ timeout: 10000 });
+    await page
+      .locator('.folio-stage.reader .fs-epub-host.ready')
+      .waitFor({ timeout: 10000 });
+    await page
+      .locator('.folio-stage.reader')
+      .getByRole('button', { name: 'Table of contents' })
+      .click();
+    await page.locator('.folio-stage.reader .fs-sheet').waitFor();
+    await page
+      .locator('.folio-stage.reader .fs-toc-btn', {
+        hasText: 'Chapter 2: Empire',
+      })
+      .click();
+    await page
+      .locator('.folio-stage.reader')
+      .getByRole('button', { name: 'Typography and display' })
+      .click();
+    await page
+      .locator('.folio-stage.reader .fs-menu')
+      .getByRole('button', { name: 'Night' })
+      .click();
+    assert.ok(
+      await page.locator('.folio-stage.reader.reader-theme-dark').isVisible(),
+      `${width} EPUB reader switches to Night theme`,
+    );
+    await page
+      .locator('.folio-stage.reader .fs-menu')
+      .getByRole('button', { name: 'Paper' })
+      .click();
+    await page
+      .locator('.folio-stage.reader')
+      .getByRole('button', { name: 'Close reader' })
+      .click();
+    await page
+      .locator('.folio-stage.reader')
+      .waitFor({ state: 'hidden', timeout: 6000 });
+
+    // Launch unified Folio Stage PDF reader on desktop viewport (verify pdfjs-dist Range 206 canvas render)
+    if (width >= 1024) {
+      await page
+        .locator('.book-card')
+        .filter({ hasText: 'Quantum Primer' })
+        .locator('.book-card-media')
+        .click();
+      await page.locator('.book-detail-dialog').waitFor();
+      await page
+        .locator('.book-detail-dialog')
+        .getByRole('button', { name: /^Read|^Continue/ })
+        .first()
+        .click();
+      await page.locator('.folio-stage.reader').waitFor({ timeout: 10000 });
+      await page
+        .locator(
+          '.folio-stage.reader [data-reader-engine="pdf"] canvas.fs-pdf-canvas',
+        )
+        .first()
+        .waitFor({ timeout: 12000 });
+      const canvasSize = await page.evaluate(() => {
+        const c = document.querySelector(
+          '.folio-stage.reader canvas.fs-pdf-canvas',
+        );
+        return c ? { w: c.width, h: c.height } : null;
+      });
+      assert.ok(
+        canvasSize && canvasSize.w > 100 && canvasSize.h > 100,
+        `${width} PDF reader rendered crisp canvas (${JSON.stringify(canvasSize)})`,
+      );
+      await page
+        .locator('.folio-stage.reader')
+        .getByRole('button', { name: 'Close reader' })
+        .click();
+      await page
+        .locator('.folio-stage.reader')
+        .waitFor({ state: 'hidden', timeout: 6000 });
+    }
 
     // 2. Courses module: grid + 2-chapter CourseTitleView hero & lesson cards
     await navModule(/^Courses\b/);

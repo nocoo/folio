@@ -15,11 +15,14 @@ import type { Client } from '../api/client';
 import type {
   Book,
   BookDetailResponse,
+  BookFile,
+  BookProgress,
   BooksStatsResponse,
   PageResult,
   Series,
   SeriesPayload,
 } from '../api/types';
+import type { BookReaderSession } from '../components/BookReader';
 import {
   BOOK_SORT_FIELDS,
   type PageStateCache,
@@ -71,6 +74,8 @@ export function BooksView({
   pageCache,
   onBack,
   backLabel,
+  onOpenReader,
+  latestBookProgress,
   onScan,
   onError,
   onScrollTop,
@@ -82,6 +87,8 @@ export function BooksView({
   pageCache?: PageStateCache;
   onBack?: () => void;
   backLabel?: string;
+  onOpenReader?: (session: BookReaderSession) => void;
+  latestBookProgress?: { bookId: string; progress: BookProgress } | null;
   onScan: () => void;
   onError: (e: unknown) => void;
   onScrollTop: () => void;
@@ -295,6 +302,41 @@ export function BooksView({
       })
       .catch(onError)
       .finally(() => setModalLoading(false));
+  };
+
+  useEffect(() => {
+    if (!latestBookProgress) return;
+    const { bookId, progress } = latestBookProgress;
+    setResult((prev) =>
+      prev.items.some((b) => b.id === bookId)
+        ? {
+            ...prev,
+            items: prev.items.map((b) =>
+              b.id === bookId ? { ...b, progress } : b,
+            ),
+          }
+        : prev,
+    );
+    setModalDetail((prev) =>
+      prev && prev.book.id === bookId
+        ? {
+            ...prev,
+            book: { ...prev.book, progress },
+            files: prev.files.map((f) =>
+              f.id === progress.fileId ? { ...f, progress } : f,
+            ),
+          }
+        : prev,
+    );
+  }, [latestBookProgress]);
+
+  const handleReadFromModal = (b: Book, file?: BookFile) => {
+    setModalOpen(false);
+    onOpenReader?.({
+      book: b,
+      files: modalDetail?.book.id === b.id ? modalDetail.files : undefined,
+      fileId: file?.id ?? null,
+    });
   };
 
   const indexing = archive.scanning && !archive.ready;
@@ -654,6 +696,7 @@ export function BooksView({
         onOpenChange={setModalOpen}
         detail={modalDetail}
         loading={modalLoading}
+        onRead={onOpenReader ? handleReadFromModal : undefined}
       />
     </div>
   );

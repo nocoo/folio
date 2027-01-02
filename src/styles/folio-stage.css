@@ -2448,6 +2448,539 @@
   }
 }
 
+/* ───────── Book reader specifics (.folio-stage.reader) ───────── */
+
+.folio-stage.reader {
+  background: var(--reader-bg, #faf9f6);
+  color: var(--reader-fg, #1d1b18);
+  animation: fs-stage-in 260ms var(--fs-ease) both;
+  transition:
+    background-color 320ms var(--fs-ease),
+    color 320ms var(--fs-ease);
+}
+
+.folio-stage.reader.reader-light {
+  --fs-ink: #faf9f6;
+  --fs-plume: #1d1b18;
+  --fs-plume-2: rgb(29 27 24 / 0.76);
+  --fs-plume-3: rgb(29 27 24 / 0.56);
+  --fs-glass: rgb(252 250 246 / 0.76);
+  --fs-glass-strong: rgb(252 250 246 / 0.9);
+  --fs-glass-gain: 1.02;
+  --fs-hover: rgb(29 27 24 / 0.08);
+  --fs-press: rgb(29 27 24 / 0.14);
+}
+
+.folio-stage.reader.reader-theme-sepia {
+  --fs-ink: #f4ede0;
+  --fs-plume: #2d241b;
+  --fs-plume-2: rgb(45 36 27 / 0.78);
+  --fs-plume-3: rgb(45 36 27 / 0.56);
+  --fs-glass: rgb(246 239 227 / 0.8);
+  --fs-glass-strong: rgb(246 239 227 / 0.92);
+}
+
+.folio-stage.reader.reader-theme-sage {
+  --fs-ink: #ebf2ec;
+  --fs-plume: #1e2d24;
+  --fs-plume-2: rgb(30 45 36 / 0.78);
+  --fs-plume-3: rgb(30 45 36 / 0.56);
+  --fs-glass: rgb(236 244 238 / 0.8);
+  --fs-glass-strong: rgb(236 244 238 / 0.92);
+}
+
+.folio-stage.reader.reader-light .fs-glass {
+  box-shadow:
+    0 18px 36px -18px rgb(20 18 14 / 0.24),
+    0 2px 8px -2px rgb(20 18 14 / 0.12);
+}
+
+.folio-stage.reader.reader-light .fs-glass::before {
+  background: linear-gradient(
+    var(--rim-angle, 160deg),
+    rgb(29 27 24 / 0.16),
+    rgb(29 27 24 / 0.07) 35%,
+    rgb(29 27 24 / 0.05) 60%,
+    rgb(29 27 24 / 0.12)
+  );
+}
+
+.folio-stage.reader.reader-light .fs-glass::after {
+  background: radial-gradient(
+    220px circle at var(--mx, 50%) var(--my, 50%),
+    rgb(29 27 24 / 0.06),
+    transparent 60%
+  );
+}
+
+.folio-stage.reader.reader-light .fs-sep {
+  background: rgb(29 27 24 / 0.12);
+}
+
+.folio-stage.reader.reader-light .fs-rail .track {
+  background: rgb(29 27 24 / 0.14);
+}
+
+.folio-stage.reader.reader-light .fs-rail .fill {
+  background: var(--fs-plume);
+}
+
+.folio-stage.reader.reader-light .fs-rail .knob {
+  background: var(--fs-plume);
+}
+
+.folio-stage.reader.reader-light .fs-seg {
+  background: rgb(29 27 24 / 0.08);
+  box-shadow: inset 0 0 0 0.5px rgb(29 27 24 / 0.08);
+}
+
+.folio-stage.reader.reader-light .fs-seg .fs-lens {
+  background: rgb(255 255 255 / 0.9);
+  box-shadow:
+    inset 0 0 0 0.5px rgb(29 27 24 / 0.08),
+    0 2px 6px rgb(29 27 24 / 0.12);
+}
+
+.folio-stage.reader.reader-light .fs-stepper .fs-btn {
+  background: rgb(29 27 24 / 0.08);
+}
+
+.folio-stage.reader.reader-light .fs-switch {
+  background: rgb(29 27 24 / 0.18);
+}
+
+.folio-stage.reader.reader-light .fs-menu-sep,
+.folio-stage.reader.reader-light .fs-sheet dl,
+.folio-stage.reader.reader-light .fs-sheet .actions {
+  border-color: rgb(29 27 24 / 0.1);
+}
+
+.folio-stage.reader.reader-light .fs-menu-sep {
+  background: rgb(29 27 24 / 0.1);
+}
+
+.folio-stage.reader.reader-light .fs-chip {
+  background: rgb(29 27 24 / 0.08);
+  color: var(--fs-plume-2);
+}
+
+.folio-stage.reader.reader-light kbd {
+  background: rgb(29 27 24 / 0.08);
+  box-shadow: inset 0 -1px 0 rgb(29 27 24 / 0.12);
+}
+
+.folio-stage.reader.reader-light .fs-help {
+  background: rgb(20 18 14 / 0.28);
+}
+
+.folio-stage.reader.idle {
+  cursor: auto;
+}
+
+.folio-stage.reader .fs-reader-viewport {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.folio-stage.reader .fs-epub-host {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 280ms var(--fs-ease);
+}
+
+.folio-stage.reader .fs-epub-host.ready {
+  opacity: 1;
+}
+
+.folio-stage.reader .fs-epub-host foliate-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.folio-stage.reader .fs-reader-statusline {
+  position: absolute;
+  z-index: 4;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--fs-safe-bottom) + 10px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 clamp(20px, 5vw, 56px);
+  font-size: 11.5px;
+  color: var(--reader-muted, var(--fs-plume-3));
+  pointer-events: none;
+  opacity: 0.85;
+  transition: opacity 320ms var(--fs-ease);
+}
+
+.folio-stage.reader:not(.idle) .fs-reader-statusline {
+  opacity: 0;
+}
+
+.folio-stage.reader .fs-reader-statusline span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folio-stage.reader .fs-reader-statusline span:last-child {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* PDF virtualized viewport */
+.folio-stage.reader .fs-pdf-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  padding: calc(var(--fs-safe-top) + 74px) clamp(10px, 2.5vw, 32px)
+    calc(var(--fs-safe-bottom) + 112px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  scroll-behavior: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.folio-stage.reader .fs-pdf-scroll.spread {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  justify-content: center;
+  align-content: start;
+  gap: 14px 12px;
+}
+
+@media (max-width: 899px) {
+  .folio-stage.reader .fs-pdf-scroll.spread {
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+.folio-stage.reader .fs-pdf-page-slot {
+  position: relative;
+  flex: none;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow:
+    0 12px 28px -12px rgb(0 0 0 / 0.28),
+    0 1px 4px rgb(0 0 0 / 0.12);
+  transition: box-shadow 240ms var(--fs-ease);
+}
+
+.folio-stage.reader.reader-theme-dark .fs-pdf-page-slot {
+  background: #1d1d1c;
+  box-shadow:
+    0 16px 36px -14px rgb(0 0 0 / 0.65),
+    0 1px 3px rgb(0 0 0 / 0.4);
+}
+
+.folio-stage.reader .fs-pdf-page-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.folio-stage.reader .fs-pdf-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.folio-stage.reader .fs-pdf-page-slot.filter-invert .fs-pdf-canvas {
+  filter: invert(0.91) hue-rotate(180deg) contrast(0.95) brightness(0.98);
+}
+
+.folio-stage.reader .fs-pdf-page-slot.filter-sepia .fs-pdf-canvas {
+  filter: sepia(0.22) brightness(0.97) contrast(0.98);
+}
+
+.folio-stage.reader .fs-pdf-page-slot.filter-sage .fs-pdf-canvas {
+  filter: sepia(0.14) hue-rotate(68deg) saturate(0.75) brightness(0.96);
+}
+
+.folio-stage.reader .fs-pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  user-select: text;
+  -webkit-user-select: text;
+  pointer-events: auto;
+}
+
+.folio-stage.reader .fs-pdf-text-layer span {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  transform-origin: 0% 0%;
+  cursor: text;
+}
+
+.folio-stage.reader .fs-pdf-page-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgb(0 0 0 / 0.45);
+  color: #fff;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms var(--fs-ease);
+}
+
+.folio-stage.reader .fs-pdf-page-slot:hover .fs-pdf-page-badge {
+  opacity: 1;
+}
+
+/* Reader theme swatches inside popover */
+.folio-stage.reader .fs-theme-swatches {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin: 4px 6px 10px;
+}
+
+.folio-stage.reader .fs-theme-swatch {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 7px 4px;
+  border: 1px solid rgb(128 128 128 / 0.25);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--fs-plume);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform 320ms var(--fs-spring),
+    border-color 200ms var(--fs-ease);
+}
+
+.folio-stage.reader .fs-theme-swatch:hover {
+  transform: translateY(-1px);
+}
+
+.folio-stage.reader .fs-theme-swatch[aria-pressed='true'] {
+  border-color: var(--fs-crown);
+  box-shadow: 0 0 0 1px var(--fs-crown);
+}
+
+.folio-stage.reader .fs-theme-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid rgb(128 128 128 / 0.35);
+}
+
+/* Reader right sheet: TOC, Volumes, Search */
+.folio-stage.reader .fs-reader-sheet-tabs {
+  margin: 0 0 12px;
+}
+
+.folio-stage.reader .fs-toc-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.folio-stage.reader .fs-toc-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--fs-plume);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 160ms var(--fs-ease);
+}
+
+.folio-stage.reader .fs-toc-btn:hover {
+  background: var(--fs-hover);
+}
+
+.folio-stage.reader .fs-toc-btn.active {
+  background: rgb(242 95 100 / 0.14);
+  color: var(--fs-crown);
+  font-weight: 600;
+}
+
+.folio-stage.reader .fs-toc-btn .meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--fs-plume-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-stage.reader .fs-reader-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.folio-stage.reader .fs-reader-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid rgb(128 128 128 / 0.25);
+  border-radius: 11px;
+  background: rgb(128 128 128 / 0.08);
+  color: var(--fs-plume);
+  font-size: 13px;
+  outline: none;
+}
+
+.folio-stage.reader .fs-reader-search-input:focus {
+  border-color: var(--fs-crown);
+}
+
+.folio-stage.reader .fs-search-hit {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--fs-plume);
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: background-color 160ms var(--fs-ease);
+}
+
+.folio-stage.reader .fs-search-hit:hover {
+  background: var(--fs-hover);
+}
+
+.folio-stage.reader .fs-search-hit small {
+  font-size: 11px;
+  color: var(--fs-plume-3);
+}
+
+.folio-stage.reader .fs-search-hit mark {
+  background: rgb(242 95 100 / 0.28);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+/* Footnote floating card */
+.folio-stage.reader .fs-footnote-card {
+  position: absolute;
+  z-index: 35;
+  left: 50%;
+  bottom: calc(
+    var(--fs-safe-bottom) + var(--fs-gutter) + var(--dock-h, 108px) + 12px
+  );
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 24px));
+  max-height: 40vh;
+  overflow: auto;
+  border-radius: 22px;
+  padding: 14px 16px;
+  animation: fs-menu-in 260ms var(--fs-ease) both;
+}
+
+.folio-stage.reader .fs-footnote-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fs-plume-3);
+}
+
+.folio-stage.reader .fs-footnote-body {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--fs-plume);
+  user-select: text;
+}
+
+/* Reader loading / error center plate */
+.folio-stage.reader .fs-reader-state {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 20px 26px;
+  border-radius: 22px;
+  text-align: center;
+  max-width: min(400px, calc(100vw - 32px));
+}
+
+.folio-stage.reader .fs-reader-state p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--fs-plume-2);
+}
+
+.folio-stage.reader .fs-reader-dock {
+  display: grid;
+  gap: 4px;
+}
+
+.folio-stage.reader .fs-reader-dock-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--fs-plume-2);
+  min-width: 0;
+}
+
+.folio-stage.reader .fs-reader-dock-chapter {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folio-stage.reader .fs-reader-dock-pct {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .folio-stage,
   .folio-stage *,

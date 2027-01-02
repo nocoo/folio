@@ -20,12 +20,13 @@ import {
   Layers,
   User,
 } from '@nocoo/basalt/icons';
-import type { Book, BookDetailResponse } from '../api/types';
+import type { Book, BookDetailResponse, BookFile } from '../api/types';
 import {
   buildPosterTheme,
   formatBookFormatLabel,
   formatBookVolumeSummary,
   formatBytes,
+  formatReaderProgressPct,
 } from '../viewmodels';
 import { CurationActions } from './ui';
 
@@ -43,6 +44,7 @@ export function BookCover({
     | 'volumeCount'
     | 'isMultiVolume'
     | 'coverUrl'
+    | 'progress'
   >;
   size?: 'card' | 'detail';
 }) {
@@ -94,6 +96,19 @@ export function BookCover({
       {book.isMultiVolume && (
         <span className="book-vols-pill" aria-hidden="true">
           {book.volumeCount} vols
+        </span>
+      )}
+      {book.progress && book.progress.fraction > 0 && (
+        <span
+          className="book-cover-progress"
+          aria-hidden="true"
+          title={`Read ${formatReaderProgressPct(book.progress.fraction)}`}
+        >
+          <span
+            style={{
+              width: `${Math.max(4, Math.min(100, Math.round(book.progress.fraction * 100)))}%`,
+            }}
+          />
         </span>
       )}
     </div>
@@ -164,14 +179,20 @@ export function BookDetailModal({
   onOpenChange,
   detail,
   loading,
+  onRead,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   detail: BookDetailResponse | null;
   loading: boolean;
+  onRead?: (book: Book, file?: BookFile) => void;
 }) {
   const book = detail?.book ?? null;
   const files = detail?.files ?? [];
+  const hasProgress = Boolean(book?.progress && book.progress.fraction > 0);
+  const readCtaLabel = hasProgress
+    ? `Continue (${formatReaderProgressPct(book?.progress?.fraction ?? 0)})`
+    : 'Read';
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -250,6 +271,23 @@ export function BookDetailModal({
                 </div>
 
                 <div className="book-detail-curation">
+                  {onRead && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={loading && files.length === 0}
+                      icon={
+                        <BookOpen
+                          size={14}
+                          strokeWidth={1.7}
+                          aria-hidden="true"
+                        />
+                      }
+                      onClick={() => onRead(book)}
+                    >
+                      {readCtaLabel}
+                    </Button>
+                  )}
                   <CurationActions
                     kind="book"
                     id={book.id}
@@ -281,30 +319,65 @@ export function BookDetailModal({
                           {formatBookFormatLabel(f.format)}
                         </Badge>
                         <span>{formatBytes(f.sizeBytes)}</span>
+                        {f.progress && f.progress.fraction > 0 && (
+                          <span>
+                            {formatReaderProgressPct(f.progress.fraction)}
+                          </span>
+                        )}
                       </span>
                     </div>
-                    <Button
-                      asChild
-                      variant="outline"
-                      size="sm"
-                      icon={
-                        <Download
-                          size={14}
-                          strokeWidth={1.6}
-                          aria-hidden="true"
-                        />
-                      }
-                    >
-                      <a href={f.downloadUrl} download={f.filename}>
-                        Download
-                      </a>
-                    </Button>
+                    <div className="book-file-actions">
+                      {onRead && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          icon={
+                            <BookOpen
+                              size={14}
+                              strokeWidth={1.6}
+                              aria-hidden="true"
+                            />
+                          }
+                          onClick={() => onRead(book, f)}
+                        >
+                          Read
+                        </Button>
+                      )}
+                      <Button
+                        asChild
+                        variant="outline"
+                        size="sm"
+                        icon={
+                          <Download
+                            size={14}
+                            strokeWidth={1.6}
+                            aria-hidden="true"
+                          />
+                        }
+                      >
+                        <a href={f.downloadUrl} download={f.filename}>
+                          Download
+                        </a>
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
 
             <DialogFooter>
+              {onRead && (
+                <Button
+                  type="button"
+                  disabled={loading && files.length === 0}
+                  icon={
+                    <BookOpen size={14} strokeWidth={1.7} aria-hidden="true" />
+                  }
+                  onClick={() => onRead(book)}
+                >
+                  {readCtaLabel}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"

@@ -4,6 +4,8 @@ import type {
   AlbumSummary,
   Auth,
   BookDetailResponse,
+  BookEpubManifest,
+  BookProgress,
   BooksListResponse,
   BooksStatsResponse,
   CinemaItem,
@@ -355,6 +357,35 @@ export function createClient(
       ),
     book: (id: string) =>
       request<BookDetailResponse>(`/api/books/${encodeURIComponent(id)}`),
+    bookEpubManifest: (bookId: string, fileId: string) =>
+      request<BookEpubManifest>(
+        `/api/books/${encodeURIComponent(bookId)}/files/${encodeURIComponent(fileId)}/epub-manifest`,
+      ),
+    bookProgress: (bookId: string, fileId: string) =>
+      request<{ progress: BookProgress | null }>(
+        `/api/books/${encodeURIComponent(bookId)}/files/${encodeURIComponent(fileId)}/progress`,
+      ),
+    saveBookProgress: (
+      bookId: string,
+      fileId: string,
+      progress: {
+        locator?: string;
+        fraction?: number;
+        pageNum?: number | null;
+        totalPages?: number | null;
+        label?: string;
+      },
+    ) =>
+      send<{ progress: BookProgress | null }>(
+        'PUT',
+        `/api/books/${encodeURIComponent(bookId)}/files/${encodeURIComponent(fileId)}/progress`,
+        progress,
+      ),
+    deleteBookProgress: (bookId: string, fileId: string) =>
+      send<{ deleted: boolean }>(
+        'DELETE',
+        `/api/books/${encodeURIComponent(bookId)}/files/${encodeURIComponent(fileId)}/progress`,
+      ),
 
     models: (params?: QueryParams) =>
       request<PageResult<Model>>(`/api/models${buildQuery(params)}`),

@@ -1,9 +1,21 @@
 [fmt]
 singleQuote = true
-ignorePatterns = ["dist/**", "dist-spk/**", "coverage/**", ".local/**"]
+ignorePatterns = [
+  "dist/**",
+  "dist-spk/**",
+  "coverage/**",
+  ".local/**",
+  "src/vendor/foliate-js/**",
+]
 
 [lint]
-ignorePatterns = ["dist/**", "dist-spk/**", "coverage/**", ".local/**"]
+ignorePatterns = [
+  "dist/**",
+  "dist-spk/**",
+  "coverage/**",
+  ".local/**",
+  "src/vendor/foliate-js/**",
+]
 
 [lint.rules]
 "bun:test/no-focused-tests" = "error"
@@ -16,6 +28,7 @@ coveragePathIgnorePatterns = [
   "scripts/**",
   "src/views/**",
   "src/components/**",
+  "src/vendor/**",
   "src/main.tsx",
   "src/api/types.ts",
   "src/viewmodels/index.ts",

@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -77,6 +79,7 @@ import type {
   AuthUser,
   Book,
   BookDetailResponse,
+  BookProgress,
   CinemaItem,
   CinemaTitle,
   CinemaTitleDetailResponse,
@@ -134,6 +137,11 @@ import { MiniAudioPlayer } from './components/MiniAudioPlayer';
 import { ModuleBar } from './components/ModuleBar';
 import { AlbumSkeleton, Loading, issue } from './components/ui';
 import { CinemaPlayer, type PlaybackSource } from './components/CinemaPlayer';
+import type { BookReaderSession } from './components/BookReader';
+
+const LazyBookReader = lazy(() =>
+  import('./components/BookReader').then((m) => ({ default: m.BookReader })),
+);
 import { PinView } from './views/PinView';
 import { ArchiveView } from './views/ArchiveView';
 import { ModelsView } from './views/ModelsView';
@@ -335,6 +343,13 @@ function App() {
   const [bookModalDetail, setBookModalDetail] =
     useState<BookDetailResponse | null>(null);
   const [bookModalLoading, setBookModalLoading] = useState(false);
+  const [readerSession, setReaderSession] = useState<BookReaderSession | null>(
+    null,
+  );
+  const [latestBookProgress, setLatestBookProgress] = useState<{
+    bookId: string;
+    progress: BookProgress;
+  } | null>(null);
   const [lightbox, setLightbox] = useState<LightboxSession | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanRevision, setScanRevision] = useState(0);
@@ -360,7 +375,15 @@ function App() {
     setPlayerSource(source);
   }, []);
 
-  const stageModalOpen = Boolean(lightbox || playerSource);
+  const openBookReader = useCallback((session: BookReaderSession) => {
+    if (!wasLightboxOpenRef.current) {
+      lightboxOpenerRef.current = document.activeElement as HTMLElement | null;
+    }
+    setBookModalOpen(false);
+    setReaderSession(session);
+  }, []);
+
+  const stageModalOpen = Boolean(lightbox || playerSource || readerSession);
 
   // Coordinate inert background with post-close focus restoration so focus never lands on BODY.
   useLayoutEffect(() => {
@@ -616,7 +639,7 @@ function App() {
   useEffect(() => {
     if (!shellReady) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (lightbox || playerSource || unlockDialogOpen) return;
+      if (lightbox || playerSource || readerSession || unlockDialogOpen) return;
       if (isGlobalSearchShortcut(e)) {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
@@ -624,7 +647,7 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [shellReady, lightbox, playerSource, unlockDialogOpen]);
+  }, [shellReady, lightbox, playerSource, readerSession, unlockDialogOpen]);
 
   useEffect(() => {
     void auth
@@ -1637,7 +1660,7 @@ function App() {
     <LinkProvider render={HistoryLink}>
       <div
         ref={shellWrapRef}
-        aria-hidden={lightbox ? 'true' : undefined}
+        aria-hidden={stageModalOpen ? 'true' : undefined}
         style={{ display: 'contents' }}
       >
         <AppShell
@@ -1764,6 +1787,8 @@ function App() {
                     pageCache={pageCache}
                     onBack={handleBack}
                     backLabel={backLabel}
+                    onOpenReader={openBookReader}
+                    latestBookProgress={latestBookProgress}
                     onScan={scan}
                     onError={handleError}
                     onScrollTop={() => scrollIslandTop('smooth')}
@@ -2225,11 +2250,49 @@ function App() {
         />
       )}
 
+      {readerSession && (
+        <Suspense fallback={null}>
+          <LazyBookReader
+            client={client}
+            session={readerSession}
+            appDark={
+              typeof document !== 'undefined' &&
+              document.documentElement.classList.contains('dark')
+            }
+            onProgressChange={(bookId, progress) => {
+              setLatestBookProgress({ bookId, progress });
+              setBookModalDetail((prev) =>
+                prev && prev.book.id === bookId
+                  ? {
+                      ...prev,
+                      book: { ...prev.book, progress },
+                      files: prev.files.map((f) =>
+                        f.id === progress.fileId ? { ...f, progress } : f,
+                      ),
+                    }
+                  : prev,
+              );
+            }}
+            onClose={() => setReaderSession(null)}
+          />
+        </Suspense>
+      )}
+
       <BookDetailModal
         open={bookModalOpen}
         onOpenChange={setBookModalOpen}
         detail={bookModalDetail}
         loading={bookModalLoading}
+        onRead={(book, file) =>
+          openBookReader({
+            book,
+            files:
+              bookModalDetail?.book.id === book.id
+                ? bookModalDetail.files
+                : undefined,
+            fileId: file?.id ?? null,
+          })
+        }
       />
 
       <Dialog

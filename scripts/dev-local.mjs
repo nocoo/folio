@@ -228,6 +228,58 @@ function buildStoredZip(entries) {
   return Buffer.concat([...localChunks, centralDir, eocd]);
 }
 
+function buildSyntheticPdf(pages) {
+  const objects = [];
+  const addObj = (body) => {
+    objects.push(body);
+    return objects.length;
+  };
+  const catalogId = addObj('');
+  const pagesId = addObj('');
+  const fontId = addObj(
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  );
+  const pageIds = [];
+  for (const text of pages) {
+    const safe = String(text)
+      .replace(/\\/g, '\\\\')
+      .replace(/\(/g, '\\(')
+      .replace(/\)/g, '\\)');
+    const stream = `BT /F1 18 Tf 72 720 Td (${safe}) Tj ET`;
+    const contentId = addObj(
+      `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+    );
+    const pageId = addObj(
+      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentId} 0 R >>`,
+    );
+    pageIds.push(pageId);
+  }
+  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  objects[pagesId - 1] =
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`;
+
+  const chunks = [Buffer.from('%PDF-1.4\n', 'ascii')];
+  const offsets = [0];
+  let cursor = chunks[0].length;
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(cursor);
+    const chunk = Buffer.from(
+      `${i + 1} 0 obj\n${objects[i]}\nendobj\n`,
+      'ascii',
+    );
+    chunks.push(chunk);
+    cursor += chunk.length;
+  }
+  const xrefPos = cursor;
+  const xrefLines = [`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`];
+  for (let i = 1; i <= objects.length; i++) {
+    xrefLines.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  }
+  const trailer = `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  chunks.push(Buffer.from(xrefLines.join('') + trailer, 'ascii'));
+  return Buffer.concat(chunks);
+}
+
 function buildSyntheticEpub({ title, author, publisher, language, coverJpeg }) {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -235,22 +287,65 @@ function buildSyntheticEpub({ title, author, publisher, language, coverJpeg }) {
     <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
   </rootfiles>
 </container>`;
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <head><title>Contents</title></head>
+  <body>
+    <nav epub:type="toc" id="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="ch1.xhtml">Chapter 1: Foundations</a></li>
+        <li><a href="ch2.xhtml">Chapter 2: Horizons</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+  const ch1Xhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <head><title>Chapter 1: Foundations</title></head>
+  <body>
+    <h1>Chapter 1: Foundations</h1>
+    <p>Reading ${title} by ${author} demonstrates Folio EPUB streaming with instant chapter delivery and refined typography.<a epub:type="noteref" href="#fn1">1</a></p>
+    <p>Every chapter is fetched on demand directly from the ZIP central directory on the NAS without downloading the entire book archive upfront.</p>
+    <aside epub:type="footnote" id="fn1"><p>Footnote 1: Served directly via Folio range-indexed EPUB entry streaming.</p></aside>
+  </body>
+</html>`;
+  const ch2Xhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>Chapter 2: Horizons</title></head>
+  <body>
+    <h1>Chapter 2: Horizons</h1>
+    <p>In the second chapter, typography themes, dual-column spreads, and CFI progress restoration stay synchronized across desktop and mobile devices.</p>
+    <p>Searchable passage keyword: astrolabe meridian chronicle.</p>
+  </body>
+</html>`;
   const opf = `<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:folio:${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}</dc:identifier>
     <dc:title>${title}</dc:title>
     <dc:creator>${author}</dc:creator>
     <dc:publisher>${publisher}</dc:publisher>
     <dc:language>${language}</dc:language>
   </metadata>
   <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
     <item id="cover-img" href="images/cover.jpg" media-type="image/jpeg" properties="cover-image"/>
   </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
 </package>`;
   return buildStoredZip([
     { name: 'mimetype', data: 'application/epub+zip' },
     { name: 'META-INF/container.xml', data: containerXml },
     { name: 'OEBPS/content.opf', data: opf },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml },
+    { name: 'OEBPS/ch1.xhtml', data: ch1Xhtml },
+    { name: 'OEBPS/ch2.xhtml', data: ch2Xhtml },
     { name: 'OEBPS/images/cover.jpg', data: coverJpeg },
   ]);
 }
@@ -262,9 +357,10 @@ async function seedBooksFixture(rootDir, photoPool) {
     '# Synthetic Books Fixture\n',
   );
 
-  const mockPdf = Buffer.from(
-    '%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n',
-  );
+  const mockPdf = buildSyntheticPdf([
+    'Folio Synthetic PDF - Page 1: Introduction to Visual Archives',
+    'Folio Synthetic PDF - Page 2: Streaming Range Delivery and Virtual Canvas',
+  ]);
 
   const romeDir = path.join(rootDir, 'History', 'Ancient Rome');
   await fs.mkdir(romeDir, { recursive: true });

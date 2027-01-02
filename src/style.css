@@ -4368,6 +4368,30 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+.book-file-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.book-cover-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgb(0 0 0 / 0.35);
+  z-index: 3;
+}
+
+.book-cover-progress > span {
+  display: block;
+  height: 100%;
+  background: #f25f64;
+  transition: width 260ms ease;
+}
+
 .course-att-chip {
   display: inline-flex;
   align-items: center;
