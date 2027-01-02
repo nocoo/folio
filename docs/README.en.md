@@ -1,20 +1,20 @@
 <p align="center"><img src="../public/logo-mark.png" width="128" alt="Folio logo" /></p>
 <h1 align="center">Folio</h1>
-<p align="center">Read-only, multi-series SQLite visual archive for a personal photography studio on Synology DSM 7 and Node.js v26.</p>
+<p align="center">Read-only, multi-domain SQLite personal media &amp; knowledge archive for Synology DSM 7 and Node.js v26.</p>
 <p align="center"><a href="../README.md">简体中文</a></p>
 
 ## What it does
 
-Folio is a read-only photography and film archive web application and CLI built for Synology DSM 7 running Node.js v26 in user space. Backed by built-in `node:sqlite`, it models a four-tier hierarchy (`Series -> Global Cross-Series Model -> Album / Film -> Image`) with 5-layer curation, global search, and bot-friendly CLI automation. No real media is bundled in this repository; local development and automated tests run against isolated synthetic fixtures.
+Folio is a read-only personal media and knowledge archive web application and CLI built for Synology DSM 7 running Node.js v26 in user space. Backed by built-in `node:sqlite`, it organizes six canonical modules—**Cinema**, **Moments**, **Galleries**, **Books**, **Courses**, and **Radio**—with scoped PIN privacy, domain-unified Favorites & Bookmarks (with optional notes), global search, and bot-friendly CLI automation. No real media is bundled in this repository; local development and automated tests run against isolated synthetic fixtures.
 
 ## Features
 
-- **Zero-dependency SQLite core**: Uses Node.js v26 built-in `node:sqlite` (WAL mode) in `DATA_DIR/folio.db` for series/source mappings, global cross-series models, model aliases, albums, videos, images (with cached header dimensions), 5-layer curations, settings, and 30-day persisted PIN sessions.
-- **Switchable series views & cross-series Models**: Toggle any series between **`By Model`** and **`By Album`** layouts with full sorting and 50-item SQL pagination, or browse the dedicated **`Models`** view to inspect cross-series works with one-click series filtering.
-- **5-layer Like & Mark curation**: Like (red heart) and Mark (bookmark) across Series, Models, Albums, Films, and individual Photos—persisted in SQLite, synced across devices, accessible via Lightbox `L`/`M` shortcuts and 5-tab `Likes`/`Marks` views.
-- **Global Search (`⌘K` / `/`)**: Standard sidebar search trigger and keyboard shortcut opening a command palette matching all 5 entity layers (including model aliases, issues, and filenames), plus a dedicated paginated search results page.
-- **Read-only media & access isolation**: Strictly read-only `MEDIA_ROOT` with `realpath` prefix enforcement, local PIN sessions, Cloudflare Access identity headers, and HTTP range video streaming / on-demand transcoding.
-- **NAS Bot CLI & Companion Skill**: Ships `bin/folio.mjs` (`--json` machine output, incremental scan, doctor, series management, model merge/alias, 5-layer curations, and read-only path export) paired with [skills/folio/SKILL.md](../skills/folio/SKILL.md).
+- **Clean 3-group Sidebar & in-page library switching**: Sidebar collapses into `Media` (Cinema, Moments, Galleries), `Knowledge` (Books, Courses, Radio), and `Personal` (Favorites, Bookmarks, Settings), with in-page sub-library bars for multi-library modules.
+- **Scoped PIN privacy (`pinScopes`)**: Single PIN protecting your chosen modules or individual libraries. Public modules open immediately; protected modules show an inline unlock card and are strictly excluded server-side from search, curations, thumbnails, streams, and admin routes until unlocked.
+- **Domain-organized Favorites & Bookmarks with notes**: Favorites (♥) and Bookmarks (🔖 with optional reminder notes) span all 6 domains including individual episodes, lessons, and radio programs.
+- **Global Search (`⌘K` / `/`)**: Search across all unlocked modules, including episodes, lessons, books, events, models, sets, and filenames.
+- **Zero-dependency SQLite core**: Uses Node.js v26 built-in `node:sqlite` (WAL mode) in `DATA_DIR/folio.db`, shared live between the HTTP server and `bin/folio.mjs`.
+- **Read-only media & NAS Bot CLI**: Strictly read-only `MEDIA_ROOT` with `realpath` prefix checks, Range video/audio streaming, persistent Mini Audio Player, and [skills/folio/SKILL.md](../skills/folio/SKILL.md).
 
 ## Usage
 

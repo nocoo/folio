@@ -12,11 +12,11 @@ Vite, React, TypeScript, and `@nocoo/basalt` for the UI; native Node.js v26 ESM 
 
 ## Users
 
-A personal photography studio operator browsing, curating, and reviewing portrait shoots, editorial sessions, and studio reels stored on a local NAS, plus NAS automation bots managing scans, model aliases, and curations via CLI.
+A personal NAS archive owner browsing, curating, and reviewing films, family moments, photo galleries, e-books, video courses, and spoken-word radio stored on a local NAS, plus NAS automation bots managing scans, metadata, and curations via CLI.
 
 ## Product Purpose
 
-Folio provides a SQLite-backed four-tier archive (`series -> global cross-series models -> albums/videos -> images`) with switchable display modes (`By Model` / `By Album`), 50-item SQL pagination, full sorting, 5-layer Like/Mark curation, global `⌘K` search across all entities, full-screen lightbox review, and a zero-dependency CLI.
+Folio provides a unified SQLite-backed personal media and knowledge archive spanning six canonical modules (`Cinema`, `Moments`, `Galleries`, `Books`, `Courses`, `Radio`), with scoped PIN privacy protection, domain-unified Favorites & Bookmarks (with optional notes), global `⌘K` search across every entity and episode, full-screen media viewers, a persistent mini audio player, and a zero-dependency CLI.
 
 ## Operating Context
 
@@ -24,11 +24,11 @@ Synology DSM 7, Node.js v26 in user space, strictly read-only media root, single
 
 ## Capabilities and Constraints
 
-PIN defaults on at `0000` (30-day persisted sessions in SQLite); strictly read-only media; incremental SQLite indexing with cached image dimensions; cross-series model deduplication and alias locks; 5-layer server-persisted Like/Mark; global search (`⌘K` / `/`); natural cover selection; video range streaming; pure DSM shortcut SPK + separate user-space runtime tarball with bundled `bin/folio.mjs` CLI.
+Scoped PIN protection defaults on at `0000` (30-day persisted sessions in SQLite; configurable per module or per library via `pinScopes`); strictly read-only media; incremental SQLite indexing with cached dimensions; cross-series model deduplication and alias locks; server-persisted Favorites & Bookmarks (with notes); global search (`⌘K` / `/`); HTTP Range video/audio streaming; pure DSM shortcut SPK + separate user-space runtime tarball with bundled `bin/folio.mjs` CLI.
 
 ## Brand Commitments
 
-Folio — Personal Photography Studio Archive. Built on `@nocoo/basalt` matte surface hierarchy (L0–L3) with a restrained crimson/copper accent and top-aligned portrait framing.
+Folio — Personal Media & Knowledge Archive. Built on `@nocoo/basalt` matte surface hierarchy (L0–L3) with a restrained crimson accent and calm, content-first framing.
 
 ## Product Principles
 

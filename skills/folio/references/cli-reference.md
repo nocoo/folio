@@ -37,8 +37,8 @@ node bin/folio.mjs <command> [subcommand] [args...] [options]
 
 ### Global Search
 
-- `folio search <query> [--type <series|model|album|video|image|title|timeline_event|timeline_asset|book>] [--limit <n>] [--page <n>] [--json]`
-  Matches tokens across all entity layers (including `model_aliases`, books, courses, radio, cinema, and timeline). Omit `--type` for grouped top matches; pass `--type` for paginated single-layer results (`limit` defaults to `50` in typed mode, `10` in grouped mode).
+- `folio search <query> [--domain <visual|cinema|timeline|books|courses|radio>] [--type <series|model|album|video|image|title|media_item|timeline_event|timeline_asset|book>] [--limit <n>] [--page <n>] [--json]`
+  Matches tokens across all entity layers (including `model_aliases`, episodes/lessons `media_item`, books, courses, radio, cinema, and timeline). Omit `--type`/`--domain` for grouped top matches; pass `--domain` or `--type` for filtered/paginated results.
 
 ### Series & Source Mappings
 
@@ -88,5 +88,6 @@ node bin/folio.mjs <command> [subcommand] [args...] [options]
 ### Config & Sessions
 
 - `folio config get [key] [--json]`
-- `folio config set <pin|pinEnabled|mediaRoot|slideInterval|gridColumns> <value> [--json]`
+- `folio config set <pin|pinEnabled|pinScopes|mediaRoot|slideInterval|gridColumns> <value> [--json]`
+  For `pinScopes`, pass JSON (`'{"domains":["visual"],"seriesIds":[]}'`) or a comma-separated list of domains (`visual,timeline`).
 - `folio session clear [--json]`

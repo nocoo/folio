@@ -1,20 +1,20 @@
 <p align="center"><img src="public/logo-mark.png" width="128" alt="Folio logo" /></p>
 <h1 align="center">Folio</h1>
-<p align="center">面向个人摄影工作室的只读、多系列 SQLite 视觉档案库（Synology DSM 7 / Node.js v26）。</p>
+<p align="center">面向个人 NAS 的只读多域 SQLite 媒体与知识档案库（Synology DSM 7 / Node.js v26）。</p>
 <p align="center"><a href="docs/README.en.md">English</a></p>
 
 ## 这是什么
 
-Folio 是一个运行在 Synology DSM 7 用户态 Node.js v26 上的只读摄影与影片档案 Web 应用及 CLI 工具，基于内置 `node:sqlite` 构建“系列（Series）→ 跨系列人物（Model）→ 相册/影片（Album / Film）→ 图片（Image）”四级实体存储与全层级策展能力。仓库不包含任何真实媒体文件；开发与测试均使用本地隔离的合成数据。
+Folio 是一个运行在 Synology DSM 7 用户态 Node.js v26 上的只读个人媒体与知识档案 Web 应用及 CLI 工具，基于内置 `node:sqlite` 统一索引 **Cinema**（影视）、**Moments**（照片时间轴）、**Galleries**（图库与人物）、**Books**（电子书）、**Courses**（视频课程）与 **Radio**（音频电台）六大模块。仓库不包含任何真实媒体文件；开发与测试均使用本地隔离的合成数据。
 
 ## 功能
 
-- **SQLite 单库与零原生依赖**：依托 Node.js v26 原生 `node:sqlite`（WAL 模式），将系列映射、跨系列模特与别名表、相册、影片、图片（含文件头宽高缓存）、全 5 层 Like/Mark、系统配置与 30 天 PIN 会话统一存放在 `DATA_DIR/folio.db`，Web 与 CLI 并发读写无需停服。
-- **双展示模式与跨系列聚合**：系列页支持 **`By Model`**（按人物分组）与 **`By Album`**（按相册平铺）即时切换、全维度排序与 50 条/页 SQL 分页；侧栏独立 **`Models`** 入口跨系列合并同名模特，一键查看跨系列作品并按系列筛选。
-- **全 5 层 Like / Mark 策展**：Series、Model、Album、Film、Image 全部支持红心 Like 与书签 Mark，服务端 SQLite 持久化多设备同步；瀑布流图块悬浮按钮与 Lightbox（`L` / `M` 快捷键）均可即时标记，侧栏 `Likes` / `Marks` 5 Tab 独立浏览。
-- **全局搜索（`⌘K` / `/`）**：侧栏内置标准搜索入口与全局快捷键唤起命令面板，跨全部 5 层实体（含模特别名、期号与文件名）即时匹配直达，支持完整分页搜索结果页。
-- **只读与安全隔离**：严格只读访问 `MEDIA_ROOT`，所有媒体读取均做 `realpath` 前缀校验；支持 PIN 锁与 Cloudflare Access 身份头解析；原生 MP4 Range 播放与按需转码降级。
-- **NAS Bot CLI 与配套 Skill**：内置 `bin/folio.mjs`（支持 `--json` 机器输出、增量扫库、诊断、系列配置、模特跨系列归并/别名、5 层收藏与只读路径导出），配套 [skills/folio/SKILL.md](skills/folio/SKILL.md)。
+- **六大内容域与收敛侧栏**：侧栏按 `Media`（Cinema / Moments / Galleries）、`Knowledge`（Books / Courses / Radio）与 `Personal`（Favorites / Bookmarks / Settings）三组组织，多子库模块内置页内切换条。
+- **模块级 PIN 隐私保护**：单一 PIN + 可配置保护范围（`pinScopes`，支持按模块或单库勾选）。公开模块免解锁直达，受保护模块在主区域内联解锁，且服务端对搜索、收藏、缩略图、媒体流与设置写接口实施严格隔离。
+- **按域归类的 Favorites & Bookmarks（支持笔记）**：红心 Favorites 与书签 Bookmarks（支持短笔记）覆盖全部内容域及单集/单课/单期，按 6 大模块分页筛选。
+- **全局搜索（`⌘K` / `/`）**：跨六大内容域（含单集、单课、单期、电子书、模特别名与文件名）即时检索，未解锁模块自动过滤。
+- **SQLite 单库与零原生依赖**：依托 Node.js v26 原生 `node:sqlite`（WAL 模式），所有实体、收藏、进度、设置与 30 天 PIN 会话均存储在 `DATA_DIR/folio.db`，Web 与 CLI 并发安全。
+- **只读媒体与 NAS Bot CLI**：严格只读访问 `MEDIA_ROOT` 并强制 `realpath` 前缀校验；内置 `bin/folio.mjs`（支持 `--json`），配套 [skills/folio/SKILL.md](skills/folio/SKILL.md)。
 
 ## 使用
 
