@@ -194,7 +194,7 @@ export class ArtworkCache {
       const res = await this.fetchImpl(url, {
         headers: {
           Accept: 'image/jpeg,image/png,image/webp,*/*',
-          'User-Agent': 'Folio/0.8.1',
+          'User-Agent': 'Folio/0.8.2',
         },
         signal: combinedSignal,
       });
@@ -388,7 +388,7 @@ export class MetadataService {
     for (const [k, v] of cleanParams) url.searchParams.set(k, String(v));
     const headers = {
       Accept: 'application/json',
-      'User-Agent': 'Folio/0.8.1',
+      'User-Agent': 'Folio/0.8.2',
     };
     if (cfg.authMode === 'api_key') {
       url.searchParams.set('api_key', cfg.token);
@@ -546,7 +546,7 @@ export class MetadataService {
       const res = await this.fetchImpl(url, {
         headers: {
           Accept: 'application/json',
-          'User-Agent': 'Folio/0.8.1 (https://github.com/nocoo/folio)',
+          'User-Agent': 'Folio/0.8.2 (https://github.com/nocoo/folio)',
         },
         signal: sig,
       });
