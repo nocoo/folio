@@ -141,6 +141,14 @@ export function TimelineEventCard({
               {event.folderName}
             </p>
           )}
+          {(event.note ?? event.markNote) && (
+            <p
+              className="card-bookmark-note"
+              title={event.note ?? event.markNote ?? undefined}
+            >
+              <span>{event.note ?? event.markNote}</span>
+            </p>
+          )}
         </div>
       </LayerCard.Body>
       <LayerCard.Footer className="gallery-card-footer">
@@ -153,6 +161,7 @@ export function TimelineEventCard({
           title={event.title}
           liked={event.liked}
           marked={event.marked}
+          note={event.note ?? event.markNote ?? null}
           stopPropagation
         />
       </LayerCard.Footer>

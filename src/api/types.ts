@@ -55,6 +55,13 @@ export type PageResult<T> = {
   end: number;
 };
 
+export type PinScopes = {
+  domains: SeriesDomain[];
+  seriesIds: string[];
+};
+
+export type DomainCounts = Record<SeriesDomain, number>;
+
 export type CurationCounts = {
   series: number;
   model: number;
@@ -67,12 +74,27 @@ export type CurationCounts = {
   timeline_asset?: number;
   book?: number;
   total: number;
+  byDomain?: DomainCounts;
 };
 
 export type CurationSummary = {
   likes: CurationCounts;
   marks: CurationCounts;
   revision?: number;
+};
+
+export type CuratedEntry = {
+  entityType: EntityType;
+  domain: SeriesDomain;
+  id: string;
+  curatedAt: number;
+  note: string | null;
+  item: Record<string, unknown>;
+};
+
+export type CuratedDomainPage = PageResult<CuratedEntry> & {
+  domainCounts: DomainCounts & { all: number };
+  subTypeCounts: Partial<Record<EntityType, number>>;
 };
 
 export type SeriesSource = {
@@ -91,6 +113,7 @@ export type Series = {
   rootPath?: string;
   adapter?: string;
   enabled: boolean;
+  locked?: boolean;
   photoPattern?: string;
   videoPattern?: string;
   sources: SeriesSource[];
@@ -120,6 +143,7 @@ export type Series = {
   coverAssetId?: string | null;
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -373,6 +397,7 @@ export type CinemaItem = {
   mtimeMs: number;
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -452,6 +477,7 @@ export type CinemaTitle = {
   candidates?: MetadataCandidate[];
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -510,6 +536,7 @@ export type Book = {
   relDir: string;
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -588,6 +615,7 @@ export type Model = {
   aliases?: { alias: string; source: string }[];
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -614,6 +642,7 @@ export type AlbumSummary = {
   sizeBytes?: number;
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -629,6 +658,7 @@ export type AlbumImage = {
   mtimeMs?: number | null;
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
 };
 
 export type AlbumDetail = AlbumSummary & {
@@ -652,6 +682,7 @@ export type Video = {
   sizeBytes?: number;
   liked?: boolean;
   marked?: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -673,6 +704,7 @@ export type ImageItem = {
   seriesName: string;
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -730,6 +762,7 @@ export type TimelineEvent = {
   latestMtimeMs: number;
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -768,6 +801,7 @@ export type TimelineAsset = {
   audioCodec: string | null;
   liked: boolean;
   marked: boolean;
+  markNote?: string | null;
   curatedAt?: number;
   note?: string | null;
 };
@@ -892,18 +926,22 @@ export type CurationMutationResponse = {
   entityType: EntityType;
   entityId: string;
   active: boolean;
+  note?: string | null;
   summary: CurationSummary;
 };
 
 export type SearchResponse = {
   query: string;
   counts: CurationCounts;
+  domainCounts?: DomainCounts;
+  excludedLockedCount?: number;
   series: Series[];
   models: Model[];
   albums: AlbumSummary[];
   videos: Video[];
   images: ImageItem[];
   titles?: CinemaTitle[];
+  mediaItems?: CinemaItem[];
   timelineEvents?: TimelineEvent[];
   timelineAssets?: TimelineAsset[];
   books?: Book[];
@@ -920,6 +958,7 @@ export type SearchResponse = {
 export type Settings = {
   pinEnabled: boolean;
   pin: string;
+  pinScopes?: PinScopes;
   mediaRoot: string;
   slideInterval: number;
   gridColumns: number;
@@ -947,5 +986,15 @@ export type AuthUser = {
 export type Auth = {
   enabled: boolean;
   unlocked: boolean;
+  hasProtection?: boolean;
+  allProtected?: boolean;
+  protectedDomains?: SeriesDomain[];
+  protectedSeriesIds?: string[];
+  lockedDomains?: SeriesDomain[];
+  lockedSeriesIds?: string[];
+  preferences?: {
+    slideInterval: number;
+    gridColumns: number;
+  };
   user?: AuthUser | null;
 };

@@ -537,17 +537,17 @@ try {
       );
     });
 
-    // Navigate into Studio Archive (inside Photos group) to run all visual archive layout & pagination checks
+    // Navigate into Galleries (defaulting to Studio Archive) to run all visual archive layout & pagination checks
     if (width >= 768) {
       await page
-        .getByRole('button', { name: /Studio Archive/ })
+        .getByRole('button', { name: /Galleries/ })
         .first()
         .click();
     } else {
       await page.getByRole('button', { name: 'Open navigation' }).click();
       await page
         .getByRole('dialog')
-        .getByRole('button', { name: /Studio Archive/ })
+        .getByRole('button', { name: /Galleries/ })
         .click();
     }
     await page.getByRole('heading', { name: 'Studio Archive' }).waitFor();
@@ -652,7 +652,7 @@ try {
     await checkLayout(page, 'series-models', width);
 
     if (width === 1440) {
-      // Verify sidebar places Cinema on top, merges All Models into Photos (no standalone Models group), then Studio
+      // Verify v0.8 sidebar collapses into clean Media + Personal groups (no fragmented Studio/Photos/Models groups)
       const sidebarGroups = await page.evaluate(() =>
         [
           ...document.querySelectorAll(
@@ -661,24 +661,21 @@ try {
         ].map((el) => el.textContent?.trim() || ''),
       );
       assert.equal(
-        /^Cinema(?:\s|\d|$)/i.test(sidebarGroups[0] || ''),
+        /^Media(?:\s|\d|$)/i.test(sidebarGroups[0] || ''),
         true,
-        `Expected Cinema sidebar group first, got ${JSON.stringify(sidebarGroups)}`,
+        `Expected Media sidebar group first, got ${JSON.stringify(sidebarGroups)}`,
       );
       assert.equal(
-        /^Timeline(?:\s|\d|$)/i.test(sidebarGroups[1] || ''),
+        /^Personal(?:\s|\d|$)/i.test(
+          sidebarGroups[sidebarGroups.length - 1] || '',
+        ),
         true,
-        `Expected Timeline sidebar group second, got ${JSON.stringify(sidebarGroups)}`,
+        `Expected Personal sidebar group last, got ${JSON.stringify(sidebarGroups)}`,
       );
       assert.equal(
-        /^Photos(?:\s|\d|$)/i.test(sidebarGroups[2] || ''),
-        true,
-        `Expected Photos sidebar group third (containing All Models + visual series), got ${JSON.stringify(sidebarGroups)}`,
-      );
-      assert.equal(
-        sidebarGroups.some((g) => /^Models$/i.test(g)),
+        sidebarGroups.some((g) => /^Studio$/i.test(g) || /^Models$/i.test(g)),
         false,
-        `Models must live inside Photos group, not standalone: ${JSON.stringify(sidebarGroups)}`,
+        `Sidebar must not expose legacy Studio or standalone Models groups: ${JSON.stringify(sidebarGroups)}`,
       );
 
       const page1Count = initialGrid.total;
@@ -797,33 +794,37 @@ try {
       await verifyAlignedGrid('.album-card', `series-albums@${width}`);
       await checkLayout(page, 'series-albums', width);
 
-      // Like series itself
-      await page.getByRole('button', { name: 'Like Studio Archive' }).click();
+      // Favorite series itself
+      await page
+        .getByRole('button', { name: 'Add Studio Archive to Favorites' })
+        .click();
       assert.equal(
         await page
-          .getByRole('button', { name: 'Unlike Studio Archive' })
+          .getByRole('button', {
+            name: 'Remove Studio Archive from Favorites',
+          })
           .getAttribute('aria-pressed'),
         'true',
       );
 
-      // Switch back to By Model and test model Like + Mark
+      // Switch back to By Model and test model Favorite
       await page.getByRole('tab', { name: /By Model/ }).click();
       await page.locator('.model-card').first().waitFor();
       await page
         .locator('.model-card')
         .filter({ hasText: 'Clara Lin' })
-        .getByRole('button', { name: 'Like Clara Lin' })
+        .getByRole('button', { name: 'Add Clara Lin to Favorites' })
         .click();
       assert.equal(
         await page
-          .getByRole('button', { name: 'Unlike Clara Lin' })
+          .getByRole('button', { name: 'Remove Clara Lin from Favorites' })
           .getAttribute('aria-pressed'),
         'true',
       );
 
-      // Open cross-series Models view
+      // Open cross-series Models view via in-page Galleries ModuleBar
       await page
-        .getByRole('button', { name: /All Models/ })
+        .getByRole('tab', { name: /All Models/ })
         .first()
         .click();
       await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
@@ -1090,7 +1091,7 @@ try {
       await page.getByRole('button', { name: 'Back', exact: true }).waitFor();
       await page
         .getByRole('navigation', { name: 'Archive navigation' })
-        .getByRole('link', { name: 'Models' })
+        .getByRole('link', { name: 'Galleries' })
         .click();
       await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
       await page.waitForTimeout(150);
@@ -1127,7 +1128,7 @@ try {
       // Test Global Search palette via keyboard shortcut '/'
       await page.keyboard.press('/');
       const searchBox = page.getByPlaceholder(
-        'Search series, models, albums, films or photos…',
+        'Search Cinema, Moments, Galleries, Books, Courses & Radio…',
       );
       await searchBox.waitFor();
       await searchBox.fill('Clara');
@@ -1150,7 +1151,11 @@ try {
       await page.locator('.model-card').first().waitFor();
       await checkLayout(page, 'search-page', width);
       await page
-        .getByRole('button', { name: /Models/ })
+        .getByRole('button', { name: /Galleries/ })
+        .first()
+        .click();
+      await page
+        .getByRole('tab', { name: /All Models/ })
         .first()
         .click();
       await page.getByRole('heading', { name: 'Models', level: 1 }).waitFor();
@@ -1313,18 +1318,18 @@ try {
     }
 
     if (width === 1440) {
-      // Likes page verifies 5 entity tabs including Series, Models, Photos
-      await page.getByRole('button', { name: /Likes/ }).first().click();
-      await page.getByRole('heading', { name: 'Likes' }).waitFor();
-      await page.getByRole('tab', { name: /Series/ }).waitFor();
-      await page.getByRole('tab', { name: /Models/ }).waitFor();
-      await page.getByRole('tab', { name: /Albums/ }).waitFor();
-      await page.getByRole('tab', { name: /Films/ }).waitFor();
-      await page.getByRole('tab', { name: /Photos/ }).click();
+      // Favorites page verifies domain tabs + sub-type filter pills (Galleries -> Photos)
+      await page
+        .getByRole('button', { name: /Favorites/ })
+        .first()
+        .click();
+      await page.getByRole('heading', { name: 'Favorites' }).waitFor();
+      await page.getByRole('tab', { name: /Galleries/ }).click();
+      await page.getByRole('button', { name: /Photos/ }).click();
       await page.locator('.curated-photo-card').first().waitFor();
       await checkLayout(page, 'likes-photos', width);
 
-      // R3-05: In Likes Lightbox, pressing M marks and survives list refresh, and second M unmarks cleanly
+      // R3-05: In Favorites Lightbox, pressing M bookmarks and survives list refresh, and second M unmarks cleanly
       await page.locator('.curated-photo-btn').first().click();
       await page.getByRole('dialog', { name: 'Image viewer' }).waitFor();
       await Promise.all([
@@ -1336,7 +1341,7 @@ try {
         ),
         page.waitForResponse(
           (res) =>
-            res.url().includes('/api/curations/like/image') &&
+            res.url().includes('/api/curations/like') &&
             res.request().method() === 'GET' &&
             res.status() === 200,
         ),
@@ -1347,7 +1352,7 @@ try {
           .getByRole('button', { name: 'Unmark image' })
           .getAttribute('aria-pressed'),
         'true',
-        'Mark button must stay pressed after Likes list refresh',
+        'Mark button must stay pressed after Favorites list refresh',
       );
       assert.equal(server.folio.repo.getCurationSummary().marks.image, 1);
       await Promise.all([
@@ -1375,14 +1380,14 @@ try {
 
     if (width >= 768) {
       await page
-        .getByRole('button', { name: /Movies/ })
+        .getByRole('button', { name: /Cinema/ })
         .first()
         .click();
     } else {
       await page.getByRole('button', { name: 'Open navigation' }).click();
       await page
         .getByRole('dialog')
-        .getByRole('button', { name: /Movies/ })
+        .getByRole('button', { name: /Cinema/ })
         .click();
     }
     await page.getByRole('heading', { name: 'Movies', level: 1 }).waitFor();
@@ -1460,8 +1465,12 @@ try {
       .waitFor({ state: 'hidden' });
 
     if (width === 1440) {
-      // Open TV library -> open Friends -> verify Season 1 & Season 2 tabs + MKV HLS remux playback
-      await page.getByRole('button', { name: /TV/ }).first().click();
+      // Return to Cinema hub then switch to TV library via in-page ModuleBar -> open Friends -> verify Season 1 & Season 2 tabs + MKV HLS remux playback
+      await page
+        .getByRole('button', { name: /Cinema/ })
+        .first()
+        .click();
+      await page.getByRole('tab', { name: /TV/ }).first().click();
       await page.getByRole('heading', { name: 'TV', level: 1 }).waitFor();
       await page
         .locator('[data-cinema-card="true"]')
@@ -1502,17 +1511,17 @@ try {
         .waitFor({ state: 'hidden' });
     }
 
-    // Verify independent Timeline module: default Waterfall + Live Photo/RAW Stage + Events Grid + Event Detail
+    // Verify independent Moments module: default Waterfall + Live Photo/RAW Stage + Events Grid + Event Detail
     if (width >= 768) {
       await page
-        .getByRole('button', { name: /Photo Timeline/ })
+        .getByRole('button', { name: /Moments/ })
         .first()
         .click();
     } else {
       await page.getByRole('button', { name: 'Open navigation' }).click();
       await page
         .getByRole('dialog')
-        .getByRole('button', { name: /Photo Timeline/ })
+        .getByRole('button', { name: /Moments/ })
         .click();
     }
     await page

@@ -35,8 +35,8 @@ test('gallery cards expose Basalt structure and accessible favorite actions', ()
   expect(html).toContain('data-slot="card-body"');
   expect(html).toContain('data-slot="card-footer"');
   expect(html).toContain('aria-label="Open No.1300"');
-  expect(html).toContain('aria-label="Like No.1300"');
-  expect(html).toContain('aria-label="Mark No.1300"');
+  expect(html).toContain('aria-label="Add No.1300 to Favorites"');
+  expect(html).toContain('aria-label="Bookmark No.1300"');
   expect(html).toContain('aria-pressed="false"');
   expect(html).toContain('2026-01-02');
   expect(html).toContain('12 frames');

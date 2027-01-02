@@ -4,20 +4,83 @@ import type {
   CurationCounts,
   CurationMutationResponse,
   CurationSummary,
+  DomainCounts,
   EntityType,
+  SeriesDomain,
 } from '../api/types';
 
+export const CURATION_DOMAINS: readonly {
+  value: SeriesDomain;
+  label: string;
+}[] = [
+  { value: 'cinema', label: 'Cinema' },
+  { value: 'timeline', label: 'Moments' },
+  { value: 'visual', label: 'Galleries' },
+  { value: 'books', label: 'Books' },
+  { value: 'courses', label: 'Courses' },
+  { value: 'radio', label: 'Radio' },
+];
+
+export const DOMAIN_SUBTYPES: Record<
+  SeriesDomain,
+  readonly { value: EntityType; label: string }[]
+> = {
+  cinema: [
+    { value: 'title', label: 'Titles' },
+    { value: 'media_item', label: 'Episodes' },
+    { value: 'series', label: 'Libraries' },
+  ],
+  timeline: [
+    { value: 'timeline_event', label: 'Events' },
+    { value: 'timeline_asset', label: 'Media' },
+    { value: 'series', label: 'Libraries' },
+  ],
+  visual: [
+    { value: 'model', label: 'Models' },
+    { value: 'album', label: 'Sets' },
+    { value: 'video', label: 'Reels' },
+    { value: 'image', label: 'Photos' },
+    { value: 'series', label: 'Libraries' },
+  ],
+  books: [
+    { value: 'book', label: 'Books' },
+    { value: 'series', label: 'Libraries' },
+  ],
+  courses: [
+    { value: 'title', label: 'Courses' },
+    { value: 'media_item', label: 'Lessons' },
+    { value: 'series', label: 'Libraries' },
+  ],
+  radio: [
+    { value: 'title', label: 'Shows' },
+    { value: 'media_item', label: 'Episodes' },
+    { value: 'series', label: 'Libraries' },
+  ],
+};
+
 export const CURATION_TABS: readonly { value: EntityType; label: string }[] = [
-  { value: 'series', label: 'Series' },
+  { value: 'series', label: 'Libraries' },
   { value: 'model', label: 'Models' },
-  { value: 'title', label: 'Media' },
+  { value: 'title', label: 'Titles' },
+  { value: 'media_item', label: 'Episodes' },
   { value: 'book', label: 'Books' },
   { value: 'timeline_event', label: 'Events' },
-  { value: 'timeline_asset', label: 'Timeline' },
-  { value: 'album', label: 'Albums' },
-  { value: 'video', label: 'Films' },
+  { value: 'timeline_asset', label: 'Moments' },
+  { value: 'album', label: 'Sets' },
+  { value: 'video', label: 'Reels' },
   { value: 'image', label: 'Photos' },
 ];
+
+export function emptyDomainCounts(): DomainCounts {
+  return {
+    cinema: 0,
+    timeline: 0,
+    visual: 0,
+    books: 0,
+    courses: 0,
+    radio: 0,
+  };
+}
 
 export function emptyCurationCounts(): CurationCounts {
   return {
@@ -32,6 +95,7 @@ export function emptyCurationCounts(): CurationCounts {
     timeline_asset: 0,
     book: 0,
     total: 0,
+    byDomain: emptyDomainCounts(),
   };
 }
 
@@ -51,6 +115,20 @@ export function curationKey(
   return `${action}:${entityType}:${entityId}`;
 }
 
+export function noteKey(entityType: EntityType, entityId: string): string {
+  return `${entityType}:${entityId}`;
+}
+
+export function firstNonEmptyCurationDomain(
+  counts: CurationCounts,
+): SeriesDomain | 'all' {
+  const byDomain = counts.byDomain;
+  if (!byDomain) return 'all';
+  const nonZero = CURATION_DOMAINS.filter((d) => (byDomain[d.value] ?? 0) > 0);
+  if (nonZero.length === 1) return nonZero[0].value;
+  return 'all';
+}
+
 export function firstNonEmptyCurationTab(counts: CurationCounts): EntityType {
   for (const tab of CURATION_TABS) {
     if ((counts[tab.value] ?? 0) > 0) return tab.value;
@@ -63,6 +141,7 @@ export type CurationReadEntity = {
   id: string;
   liked?: boolean;
   marked?: boolean;
+  note?: string | null;
 };
 
 type OverrideEntry = {
@@ -89,6 +168,10 @@ export function curationViewModel(client: Client) {
   let waveHadFailure = false;
   const overrides = new Map<string, OverrideEntry>();
   const knownServer = new Map<string, OverrideEntry>();
+  const noteOverrides = new Map<
+    string,
+    { value: string | null; gen: number }
+  >();
   const workers = new Map<string, KeyState>();
   const listeners = new Set<() => void>();
 
@@ -181,6 +264,9 @@ export function curationViewModel(client: Client) {
       for (const [key, entry] of [...knownServer.entries()]) {
         if (!workers.has(key) && entry.gen <= cutoff) knownServer.delete(key);
       }
+      for (const [key, entry] of [...noteOverrides.entries()]) {
+        if (entry.gen <= cutoff) noteOverrides.delete(key);
+      }
       if (nextSummary && workers.size === 0) {
         const reqVersion = ++summaryVersion;
         applySummary(nextSummary, reqVersion);
@@ -199,6 +285,54 @@ export function curationViewModel(client: Client) {
       const known = knownServer.get(key);
       if (known !== undefined) return known.value;
       return serverValue;
+    },
+    getNote(
+      entityType: EntityType,
+      entityId: string,
+      serverValue: string | null = null,
+    ): string | null {
+      const nKey = noteKey(entityType, entityId);
+      const entry = noteOverrides.get(nKey);
+      if (entry !== undefined) return entry.value;
+      return serverValue ?? null;
+    },
+    async saveNote(
+      entityType: EntityType,
+      entityId: string,
+      rawNote: string | null,
+    ): Promise<CurationMutationResponse> {
+      const trimmed = typeof rawNote === 'string' ? rawNote.trim() : '';
+      const normalized = trimmed.length ? trimmed : null;
+      const nKey = noteKey(entityType, entityId);
+      const mKey = curationKey('mark', entityType, entityId);
+      const prevNote = noteOverrides.get(nKey);
+      const gen = ++mutationGen;
+      noteOverrides.set(nKey, { value: normalized, gen });
+      overrides.set(mKey, { value: true, gen });
+      notify();
+      try {
+        const reqVersion = ++summaryVersion;
+        const res = await client.setCuration(
+          'mark',
+          entityType,
+          entityId,
+          normalized,
+        );
+        applySummary(res.summary, reqVersion);
+        const settleGen = ++mutationGen;
+        noteOverrides.set(nKey, {
+          value: res.note ?? normalized,
+          gen: settleGen,
+        });
+        overrides.set(mKey, { value: true, gen: settleGen });
+        notify();
+        return res;
+      } catch (error) {
+        if (prevNote) noteOverrides.set(nKey, prevNote);
+        else noteOverrides.delete(nKey);
+        notify();
+        throw error;
+      }
     },
     toggle(
       action: CurationAction,

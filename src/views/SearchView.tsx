@@ -1,24 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Button,
   Input,
   Tabs,
-  TabsContent,
   TabsList,
   TabsTrigger,
 } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
+import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import {
   BookOpen,
   Calendar,
-  Clapperboard,
+  Camera,
   Film,
-  FolderOpen,
-  Image as ImageIcon,
-  Layers,
+  GraduationCap,
+  Lock,
+  Radio,
   Search,
-  Users,
   X,
 } from '@nocoo/basalt/icons';
 import {
@@ -29,24 +28,28 @@ import {
 } from '../api/client';
 import type {
   AlbumSummary,
+  Auth,
   Book,
+  CinemaItem,
   CinemaTitle,
   EntityType,
   ImageItem,
   Model,
   SearchResponse,
   Series,
+  SeriesDomain,
   TimelineAsset,
   TimelineEvent,
   Video,
 } from '../api/types';
 import {
-  CURATION_TABS,
+  CURATION_DOMAINS,
   type PageStateCache,
   albumCaption,
   emptySearchResponse,
-  firstNonEmptySearchTab,
+  firstNonEmptySearchDomain,
   issueRange,
+  moduleLabel,
   plural,
   remapPageForSize,
   searchViewModel,
@@ -65,29 +68,53 @@ import {
 } from '../components/ui';
 import { BookCard } from '../components/books-ui';
 import { CinemaCard } from '../components/cinema-ui';
+import { MediaItemCard } from '../components/MediaItemCard';
 import { TimelineEventCard } from '../components/TimelineEventCard';
 import { useCurationController } from '../components/curation-context';
 
+type DomainTab = 'all' | SeriesDomain;
+
 type SearchSnapshot = {
-  tab: EntityType;
+  domain: DomainTab;
   page: number;
   pageSize: number;
   result: SearchResponse;
   querySig: string;
 };
 
+function domainIcon(domain: SeriesDomain) {
+  switch (domain) {
+    case 'cinema':
+      return <Film size={12} strokeWidth={1.6} />;
+    case 'timeline':
+      return <Calendar size={12} strokeWidth={1.6} />;
+    case 'visual':
+      return <Camera size={12} strokeWidth={1.6} />;
+    case 'books':
+      return <BookOpen size={12} strokeWidth={1.6} />;
+    case 'courses':
+      return <GraduationCap size={12} strokeWidth={1.6} />;
+    case 'radio':
+      return <Radio size={12} strokeWidth={1.6} />;
+  }
+}
+
 export function SearchView({
   client,
   query,
+  initialDomain,
   initialType,
+  authStatus,
   scanRevision,
   pageCache,
   onBack,
   backLabel,
+  onRequestUnlock,
   onUpdateRoute,
   onOpenSeries,
   onOpenModel,
   onOpenTitle,
+  onPlayMediaItem,
   onOpenBook,
   onOpenTimelineEvent,
   onOpenTimelineAsset,
@@ -99,15 +126,19 @@ export function SearchView({
 }: {
   client: Client;
   query: string;
+  initialDomain?: SeriesDomain;
   initialType?: EntityType;
+  authStatus?: Auth | null;
   scanRevision: number;
   pageCache?: PageStateCache;
   onBack?: () => void;
   backLabel?: string;
-  onUpdateRoute: (q: string, type?: EntityType) => void;
+  onRequestUnlock?: () => void;
+  onUpdateRoute: (q: string, domain?: SeriesDomain, type?: EntityType) => void;
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
-  onOpenTitle?: (t: CinemaTitle) => void;
+  onOpenTitle?: (t: CinemaTitle | string) => void;
+  onPlayMediaItem?: (item: CinemaItem, list?: CinemaItem[]) => void;
   onOpenBook?: (b: Book) => void;
   onOpenTimelineEvent?: (eventId: string) => void;
   onOpenTimelineAsset?: (asset: TimelineAsset, list: TimelineAsset[]) => void;
@@ -119,23 +150,24 @@ export function SearchView({
 }) {
   const curationController = useCurationController();
   const [vm] = useState(() => searchViewModel(client));
-  const cacheKey = `search:${query.trim()}:${initialType || ''}`;
+  const cacheKey = `search:${query.trim()}:${initialDomain || 'all'}:${initialType || ''}`;
   const initialRef = useRef<SearchSnapshot | undefined>(
     pageCache?.get<SearchSnapshot>(cacheKey),
   );
   const initial = initialRef.current;
 
   const [input, setInput] = useState(query);
-  const [tab, setTab] = useState<EntityType>(
-    () => initial?.tab ?? initialType ?? 'model',
+  const [domain, setDomain] = useState<DomainTab>(
+    () => initial?.domain ?? initialDomain ?? 'all',
   );
   const [page, setPage] = useState(() => initial?.page ?? 1);
   const grid = useGridPagination(
-    tab === 'image' || tab === 'timeline_asset'
-      ? 'photo'
-      : tab === 'title'
-        ? 'cinema'
-        : 'gallery',
+    domain === 'cinema' ||
+      domain === 'books' ||
+      domain === 'courses' ||
+      domain === 'radio'
+      ? 'cinema'
+      : 'gallery',
     {
       initialPageSize: initial?.pageSize,
       onPageSizeChange: (prev, next) =>
@@ -148,25 +180,27 @@ export function SearchView({
 
   const querySig = JSON.stringify([
     query.trim(),
-    tab,
+    domain,
+    initialType || '',
     page,
     grid.pageSize,
     scanRevision,
+    authStatus?.unlocked ?? true,
   ]);
   const [loading, setLoading] = useState(
     () => !!query.trim() && !(initial && initial.querySig === querySig),
   );
 
-  const routeKey = `${query}\0${initialType || ''}`;
+  const routeKey = `${query}\0${initialDomain || ''}\0${initialType || ''}`;
   const prevRouteKeyRef = useRef(routeKey);
   useEffect(() => {
     if (prevRouteKeyRef.current !== routeKey) {
       prevRouteKeyRef.current = routeKey;
       setInput(query);
       setPage(1);
-      if (initialType) setTab(initialType);
+      setDomain(initialDomain ?? 'all');
     }
-  }, [routeKey, query, initialType]);
+  }, [routeKey, query, initialDomain]);
 
   useEffect(() => {
     const clean = query.trim();
@@ -186,7 +220,12 @@ export function SearchView({
     setLoading(true);
     const readGen = curationController?.beginRead() ?? 0;
     void vm
-      .queryPage(clean, tab, page, grid.pageSize)
+      .queryPage(clean, {
+        domain,
+        ...(initialType ? { type: initialType } : {}),
+        page,
+        pageSize: grid.pageSize,
+      })
       .then((res) => {
         if (!cancelled && res) {
           curationController?.syncFromRead(readGen, [
@@ -226,6 +265,12 @@ export function SearchView({
               liked: t.liked,
               marked: t.marked,
             })),
+            ...(res.mediaItems || []).map((mi) => ({
+              type: 'media_item' as const,
+              id: mi.id,
+              liked: mi.liked,
+              marked: mi.marked,
+            })),
             ...(res.books || []).map((b: Book) => ({
               type: 'book' as const,
               id: b.id,
@@ -246,23 +291,16 @@ export function SearchView({
             })),
           ]);
           setResult(res);
-          const nextTab =
-            !initialType && (res.counts[tab] ?? 0) === 0 && res.counts.total > 0
-              ? firstNonEmptySearchTab(res.counts)
-              : tab;
-          if (nextTab !== tab) setTab(nextTab);
+          const autoDomain =
+            !initialDomain && domain === 'all'
+              ? firstNonEmptySearchDomain(res)
+              : domain;
           pageCache?.set<SearchSnapshot>(cacheKey, {
-            tab: nextTab,
+            domain: autoDomain,
             page,
             pageSize: grid.pageSize,
             result: res,
-            querySig: JSON.stringify([
-              clean,
-              nextTab,
-              page,
-              grid.pageSize,
-              scanRevision,
-            ]),
+            querySig,
           });
         }
       })
@@ -279,13 +317,13 @@ export function SearchView({
     vm,
     cacheKey,
     query,
-    tab,
+    domain,
+    initialDomain,
+    initialType,
     page,
     grid.ready,
     grid.pageSize,
-    initialType,
     querySig,
-    scanRevision,
     pageCache,
     curationController,
     onError,
@@ -293,91 +331,30 @@ export function SearchView({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateRoute(input.trim(), tab);
+    onUpdateRoute(input.trim(), domain === 'all' ? undefined : domain);
   };
 
   const trimmedQuery = query.trim();
-  const searchLayerStats: Array<StatStripItem & { count: number }> = [
-    {
-      key: 'series',
-      count: result.counts.series ?? 0,
-      icon: <Layers size={12} strokeWidth={1.6} />,
-      label: plural(result.counts.series ?? 0, 'series'),
-      title: 'Series',
-      value: format(result.counts.series ?? 0),
-    },
-    {
-      key: 'model',
-      count: result.counts.model ?? 0,
-      icon: <Users size={12} strokeWidth={1.6} />,
-      label: plural(result.counts.model ?? 0, 'model'),
-      title: 'Models',
-      value: format(result.counts.model ?? 0),
-    },
-    {
-      key: 'title',
-      count: result.counts.title ?? 0,
-      icon: <Clapperboard size={12} strokeWidth={1.6} />,
-      label: plural(result.counts.title ?? 0, 'title'),
-      title: 'Media titles',
-      value: format(result.counts.title ?? 0),
-    },
-    {
-      key: 'book',
-      count: result.counts.book ?? 0,
-      icon: <BookOpen size={12} strokeWidth={1.6} />,
-      label: plural(result.counts.book ?? 0, 'book'),
-      title: 'Books',
-      value: format(result.counts.book ?? 0),
-    },
-    {
-      key: 'timeline_event',
-      count: result.counts.timeline_event ?? 0,
-      icon: <Calendar size={12} strokeWidth={1.6} />,
-      label: plural(result.counts.timeline_event ?? 0, 'event'),
-      title: 'Events',
-      value: format(result.counts.timeline_event ?? 0),
-    },
-    {
-      key: 'timeline_asset',
-      count: result.counts.timeline_asset ?? 0,
-      icon: <ImageIcon size={12} strokeWidth={1.6} />,
-      label: plural(result.counts.timeline_asset ?? 0, 'timeline item'),
-      title: 'Timeline items',
-      value: format(result.counts.timeline_asset ?? 0),
-    },
-    {
-      key: 'album',
-      count: result.counts.album ?? 0,
-      icon: <FolderOpen size={12} strokeWidth={1.6} />,
-      label: plural(result.counts.album ?? 0, 'set'),
-      title: 'Photo sets',
-      value: format(result.counts.album ?? 0),
-    },
-    {
-      key: 'video',
-      count: result.counts.video ?? 0,
-      icon: <Film size={12} strokeWidth={1.6} />,
-      label: plural(result.counts.video ?? 0, 'film'),
-      title: 'Films',
-      value: format(result.counts.video ?? 0),
-    },
-    {
-      key: 'image',
-      count: result.counts.image ?? 0,
-      icon: <ImageIcon size={12} strokeWidth={1.6} />,
-      label: plural(result.counts.image ?? 0, 'photo'),
-      title: 'Photos',
-      value: format(result.counts.image ?? 0),
-    },
-  ];
-  const topSearchKeys = new Set(
-    searchLayerStats
-      .filter((item) => item.count > 0)
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 1)
-      .map((item) => item.key),
+  const dc = useMemo(
+    () =>
+      result.domainCounts ?? {
+        cinema: 0,
+        timeline: 0,
+        visual: 0,
+        books: 0,
+        courses: 0,
+        radio: 0,
+      },
+    [result.domainCounts],
   );
+  const visibleDomainTabs = useMemo(
+    () =>
+      CURATION_DOMAINS.filter(
+        (d) => (dc[d.value] ?? 0) > 0 || domain === d.value,
+      ),
+    [dc, domain],
+  );
+
   const headerStats: StatStripItem[] = trimmedQuery
     ? [
         {
@@ -395,18 +372,40 @@ export function SearchView({
           title: 'Query',
           value: trimmedQuery,
         },
-        ...searchLayerStats.map(({ count: _count, ...item }) => ({
-          ...item,
-          core: topSearchKeys.has(item.key),
+        ...CURATION_DOMAINS.filter((d) => (dc[d.value] ?? 0) > 0).map((d) => ({
+          key: d.value,
+          icon: domainIcon(d.value),
+          label: `${format(dc[d.value] ?? 0)} ${d.label}`,
+          title: d.label,
+          value: format(dc[d.value] ?? 0),
         })),
       ]
     : [
         {
           key: 'scope',
           icon: <Search size={12} strokeWidth={1.6} />,
-          label: 'All layers',
+          label: 'All modules',
         },
       ];
+
+  const titles = result.titles || [];
+  const mediaItems = result.mediaItems || [];
+  const books = result.books || [];
+  const timelineEvents = result.timelineEvents || [];
+  const timelineAssets = result.timelineAssets || [];
+  const hasVisibleMatches =
+    result.series.length > 0 ||
+    titles.length > 0 ||
+    mediaItems.length > 0 ||
+    books.length > 0 ||
+    timelineEvents.length > 0 ||
+    timelineAssets.length > 0 ||
+    result.models.length > 0 ||
+    result.albums.length > 0 ||
+    result.videos.length > 0 ||
+    result.images.length > 0;
+
+  const excludedLocked = result.excludedLockedCount ?? 0;
 
   return (
     <div ref={grid.ref} className="page-stack view-enter">
@@ -429,7 +428,7 @@ export function SearchView({
                 type="search"
                 size="sm"
                 aria-label="Global search"
-                placeholder="Search series, models, titles, events, albums, films or photos…"
+                placeholder="Search across Cinema, Moments, Galleries, Books, Courses & Radio…"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
               />
@@ -442,7 +441,7 @@ export function SearchView({
                   aria-label="Clear search"
                   onClick={() => {
                     setInput('');
-                    onUpdateRoute('', tab);
+                    onUpdateRoute('');
                   }}
                 >
                   <X size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -456,20 +455,38 @@ export function SearchView({
         }
       />
 
+      {excludedLocked > 0 && (
+        <div className="locked-notice-bar" role="status">
+          <span className="locked-notice-text">
+            <Lock size={13} strokeWidth={1.7} aria-hidden="true" />
+            <span>
+              {plural(excludedLocked, 'protected library')} excluded from search
+              results.
+            </span>
+          </span>
+          {onRequestUnlock && (
+            <Button size="sm" variant="outline" onClick={onRequestUnlock}>
+              Unlock
+            </Button>
+          )}
+        </div>
+      )}
+
       {!trimmedQuery ? (
         <Empty
           className="empty"
           icon={<Search size={32} strokeWidth={1.5} aria-hidden="true" />}
           title="Start typing to search"
+          description="Find titles, courses, radio episodes, books, moments, models, sets, and photos."
         />
       ) : (
         <Tabs
-          value={tab}
+          value={domain}
           onValueChange={(v) => {
-            const next = v as EntityType;
-            setTab(next);
+            const next = v as DomainTab;
+            setDomain(next);
             setPage(1);
-            onUpdateRoute(trimmedQuery, next);
+            onUpdateRoute(trimmedQuery, next === 'all' ? undefined : next);
           }}
         >
           <div className="tabs-toolbar">
@@ -479,9 +496,12 @@ export function SearchView({
               syncKey={result.counts.total}
             >
               <TabsList className="scroll-tabs-list">
-                {CURATION_TABS.map((t) => (
-                  <TabsTrigger key={t.value} value={t.value}>
-                    {t.label} <Badge>{result.counts[t.value] ?? 0}</Badge>
+                <TabsTrigger value="all">
+                  All <Badge>{result.counts.total}</Badge>
+                </TabsTrigger>
+                {visibleDomainTabs.map((d) => (
+                  <TabsTrigger key={d.value} value={d.value}>
+                    {d.label} <Badge>{dc[d.value] ?? 0}</Badge>
                   </TabsTrigger>
                 ))}
               </TabsList>
@@ -496,371 +516,349 @@ export function SearchView({
             />
           )}
 
-          <TabsContent value="series">
-            {tab === 'series' &&
-              (loading ? (
-                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
-              ) : result.series.length ? (
-                <div className="model-grid" style={grid.gridStyle}>
-                  {result.series.map((s) => (
-                    <GalleryCard
-                      key={s.id}
-                      id={s.id}
-                      kind="series"
-                      title={s.name}
-                      album={s.cover}
-                      index={s.coverIndex}
-                      liked={s.liked}
-                      marked={s.marked}
-                      badge="Series"
-                      chips={[
-                        plural(s.models, 'model'),
-                        plural(s.albums, 'set'),
-                      ]}
-                      open={() => onOpenSeries(s)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Empty
-                  className="empty"
-                  icon={
-                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
-                  }
-                  title="No matching series"
-                />
-              ))}
-          </TabsContent>
+          {loading && !hasVisibleMatches ? (
+            <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
+          ) : !hasVisibleMatches ? (
+            <Empty
+              className="empty"
+              icon={<Search size={32} strokeWidth={1.5} aria-hidden="true" />}
+              title={`No matches for “${trimmedQuery}”`}
+              description={
+                domain !== 'all'
+                  ? `No results found in ${moduleLabel(domain)}. Try switching back to All.`
+                  : undefined
+              }
+            />
+          ) : (
+            <div className="search-sections">
+              {titles.length > 0 && (
+                <section className="search-section">
+                  <SectionRule
+                    title={
+                      domain === 'courses'
+                        ? `Courses · ${format(titles.length)}`
+                        : domain === 'radio'
+                          ? `Radio Shows · ${format(titles.length)}`
+                          : domain === 'cinema'
+                            ? `Cinema Titles · ${format(titles.length)}`
+                            : `Titles, Courses & Shows · ${format(titles.length)}`
+                    }
+                  />
+                  <div className="cinema-grid" style={grid.gridStyle}>
+                    {titles.map((t) => (
+                      <CinemaCard
+                        key={t.id}
+                        item={t}
+                        onOpen={() => onOpenTitle?.(t)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
 
-          <TabsContent value="model">
-            {tab === 'model' &&
-              (loading ? (
-                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
-              ) : result.models.length ? (
-                <div className="model-grid" style={grid.gridStyle}>
-                  {result.models.map((m, idx) => (
-                    <GalleryCard
-                      key={m.id}
-                      id={m.id}
-                      kind="model"
-                      title={m.name}
-                      subtitle={m.seriesList.map((s) => s.name).join(' · ')}
-                      album={m.cover}
-                      index={m.coverIndex}
-                      eager={idx < grid.columns * 2}
-                      liked={m.liked}
-                      marked={m.marked}
-                      badge={
-                        m.seriesCount > 1
-                          ? `${m.seriesCount} series`
-                          : issueRange(m.first, m.latest)
-                      }
-                      chips={[
-                        plural(m.albumCount, 'set'),
-                        plural(m.imageCount, 'frame'),
-                      ]}
-                      open={() => onOpenModel(m)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Empty
-                  className="empty"
-                  icon={
-                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
-                  }
-                  title="No matching models"
-                />
-              ))}
-          </TabsContent>
-
-          <TabsContent value="title">
-            {tab === 'title' &&
-              (loading ? (
-                <Loading
-                  variant="cinema"
-                  columns={grid.columns}
-                  gridStyle={grid.gridStyle}
-                />
-              ) : (result.titles?.length || 0) > 0 ? (
-                <div className="model-grid cinema-grid" style={grid.gridStyle}>
-                  {(result.titles || []).map((t) => (
-                    <CinemaCard
-                      key={t.id}
-                      item={t}
-                      showSeries
-                      onOpen={() => onOpenTitle?.(t)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Empty
-                  className="empty"
-                  icon={
-                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
-                  }
-                  title="No matching titles"
-                />
-              ))}
-          </TabsContent>
-
-          <TabsContent value="book">
-            {tab === 'book' &&
-              (loading ? (
-                <Loading
-                  variant="cinema"
-                  columns={grid.columns}
-                  gridStyle={grid.gridStyle}
-                />
-              ) : (result.books?.length || 0) > 0 ? (
-                <div className="model-grid cinema-grid" style={grid.gridStyle}>
-                  {(result.books || []).map((b) => (
-                    <BookCard
-                      key={b.id}
-                      book={b}
-                      onClick={() => onOpenBook?.(b)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Empty
-                  className="empty"
-                  icon={
-                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
-                  }
-                  title="No matching books"
-                />
-              ))}
-          </TabsContent>
-
-          <TabsContent value="timeline_event">
-            {tab === 'timeline_event' &&
-              (loading ? (
-                <Loading variant="timeline_event" columns={4} />
-              ) : (result.timelineEvents?.length || 0) > 0 ? (
-                <div className="timeline-event-grid">
-                  {(result.timelineEvents || []).map((ev, idx) => (
-                    <TimelineEventCard
-                      key={ev.id}
-                      event={ev}
-                      eager={idx < 8}
-                      onOpen={() => onOpenTimelineEvent?.(ev.id)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Empty
-                  className="empty"
-                  icon={
-                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
-                  }
-                  title="No matching timeline events"
-                />
-              ))}
-          </TabsContent>
-
-          <TabsContent value="timeline_asset">
-            {tab === 'timeline_asset' &&
-              (loading ? (
-                <Loading
-                  variant="photo"
-                  columns={grid.columns}
-                  gridStyle={grid.gridStyle}
-                />
-              ) : (result.timelineAssets?.length || 0) > 0 ? (
-                <div className="curated-photo-grid" style={grid.gridStyle}>
-                  {(result.timelineAssets || []).map((asset, idx) => (
-                    <div key={asset.id} className="curated-photo-card">
-                      <button
-                        type="button"
-                        className="curated-photo-btn"
-                        aria-label={`Open ${asset.filename}`}
-                        onClick={() =>
-                          onOpenTimelineAsset?.(
-                            asset,
-                            result.timelineAssets || [],
-                          )
+              {mediaItems.length > 0 && (
+                <section className="search-section">
+                  <SectionRule
+                    title={
+                      domain === 'courses'
+                        ? `Lessons · ${format(mediaItems.length)}`
+                        : domain === 'radio'
+                          ? `Radio Episodes · ${format(mediaItems.length)}`
+                          : `Episodes & Lessons · ${format(mediaItems.length)}`
+                    }
+                  />
+                  <div className="model-grid" style={grid.gridStyle}>
+                    {mediaItems.map((mi) => (
+                      <MediaItemCard
+                        key={mi.id}
+                        item={mi}
+                        onPlay={() => onPlayMediaItem?.(mi, mediaItems)}
+                        onOpenTitle={
+                          onOpenTitle
+                            ? () =>
+                                onOpenTitle({
+                                  id: mi.titleId,
+                                  domain: mi.domain,
+                                } as CinemaTitle)
+                            : undefined
                         }
-                      >
-                        <img
-                          src={timelineThumbUrl(
-                            asset.id,
-                            THUMB_MEDIUM,
-                            asset.mtimeMs,
-                          )}
-                          alt={asset.filename}
-                          loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
-                          decoding="async"
-                        />
-                        <span className="curated-photo-caption">
-                          <strong>
-                            {asset.eventDate ||
-                              asset.effectiveDate ||
-                              asset.year}
-                          </strong>
-                          <span>{asset.filename}</span>
-                        </span>
-                      </button>
-                      <div className="photo-curation-overlay pinned">
-                        <CurationActions
-                          kind="timeline_asset"
-                          id={asset.id}
-                          title={asset.filename}
-                          liked={asset.liked}
-                          marked={asset.marked}
-                          stopPropagation
-                        />
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {books.length > 0 && (
+                <section className="search-section">
+                  <SectionRule title={`Books · ${format(books.length)}`} />
+                  <div className="books-grid" style={grid.gridStyle}>
+                    {books.map((b) => (
+                      <BookCard
+                        key={b.id}
+                        book={b}
+                        onClick={() => onOpenBook?.(b)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {timelineEvents.length > 0 && (
+                <section className="search-section">
+                  <SectionRule
+                    title={`Moments · Events · ${format(timelineEvents.length)}`}
+                  />
+                  <div className="timeline-event-grid" style={grid.gridStyle}>
+                    {timelineEvents.map((ev) => (
+                      <TimelineEventCard
+                        key={ev.id}
+                        event={ev}
+                        onOpen={() => onOpenTimelineEvent?.(ev.id)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {timelineAssets.length > 0 && (
+                <section className="search-section">
+                  <SectionRule
+                    title={`Moments · Media · ${format(timelineAssets.length)}`}
+                  />
+                  <div className="curated-photo-grid" style={grid.gridStyle}>
+                    {timelineAssets.map((asset, idx) => (
+                      <div key={asset.id} className="curated-photo-card">
+                        <button
+                          type="button"
+                          className="curated-photo-btn"
+                          aria-label={`Open ${asset.filename}`}
+                          onClick={() =>
+                            onOpenTimelineAsset?.(asset, timelineAssets)
+                          }
+                        >
+                          <img
+                            src={timelineThumbUrl(
+                              asset.id,
+                              THUMB_MEDIUM,
+                              asset.mtimeMs,
+                            )}
+                            alt={asset.filename}
+                            loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
+                          />
+                          <span className="curated-photo-caption">
+                            <strong title={asset.eventTitle}>
+                              {asset.eventTitle}
+                            </strong>
+                            <span>
+                              {asset.eventDate || asset.effectiveDate}
+                            </span>
+                          </span>
+                        </button>
+                        <div className="photo-curation-overlay">
+                          <CurationActions
+                            kind="timeline_asset"
+                            id={asset.id}
+                            title={asset.filename}
+                            liked={asset.liked}
+                            marked={asset.marked}
+                            note={asset.markNote ?? null}
+                            stopPropagation
+                          />
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <Empty
-                  className="empty"
-                  icon={
-                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
-                  }
-                  title="No matching timeline items"
-                />
-              ))}
-          </TabsContent>
+                    ))}
+                  </div>
+                </section>
+              )}
 
-          <TabsContent value="album">
-            {tab === 'album' &&
-              (loading ? (
-                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
-              ) : result.albums.length ? (
-                <div className="album-grid" style={grid.gridStyle}>
-                  {result.albums.map((a, idx) => (
-                    <GalleryCard
-                      key={a.id}
-                      id={a.id}
-                      kind="album"
-                      title={a.number === null ? a.title : issue(a.number)}
-                      subtitle={`${a.modelName} · ${a.seriesName}`}
-                      badge={a.group}
-                      album={a.id}
-                      index={a.coverIndex}
-                      eager={idx < grid.columns * 2}
-                      liked={a.liked}
-                      marked={a.marked}
-                      chips={[plural(a.count, 'frame')]}
-                      open={() => onOpenAlbum(a)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Empty
-                  className="empty"
-                  icon={
-                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
-                  }
-                  title="No matching albums"
-                />
-              ))}
-          </TabsContent>
+              {result.models.length > 0 && (
+                <section className="search-section">
+                  <SectionRule
+                    title={`Galleries · Models · ${format(result.models.length)}`}
+                  />
+                  <div className="model-grid" style={grid.gridStyle}>
+                    {result.models.map((m, idx) => (
+                      <GalleryCard
+                        key={m.id}
+                        id={m.id}
+                        kind="model"
+                        title={m.name}
+                        subtitle={m.seriesList.map((s) => s.name).join(' · ')}
+                        album={m.cover}
+                        index={m.coverIndex || 0}
+                        eager={idx < grid.columns * 2}
+                        liked={m.liked}
+                        marked={m.marked}
+                        note={m.markNote ?? null}
+                        badge={
+                          m.seriesCount > 1
+                            ? `${m.seriesCount} libraries`
+                            : issueRange(m.first, m.latest)
+                        }
+                        chips={[
+                          plural(m.albumCount, 'set'),
+                          plural(m.imageCount, 'frame'),
+                        ]}
+                        open={() => onOpenModel(m)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
 
-          <TabsContent value="video">
-            {tab === 'video' &&
-              (loading ? (
-                <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
-              ) : result.videos.length ? (
-                <div className="album-grid" style={grid.gridStyle}>
-                  {result.videos.map((v) => (
-                    <GalleryCard
-                      key={v.id}
-                      id={v.id}
-                      kind="video"
-                      title={v.number === null ? v.title : issue(v.number)}
-                      subtitle={
-                        [v.modelName, albumCaption(v.title, v.modelName || '')]
-                          .filter(Boolean)
-                          .join(' · ') || undefined
-                      }
-                      badge={v.group}
-                      video
-                      liked={v.liked}
-                      marked={v.marked}
-                      chips={[v.name.split('.').pop()?.toUpperCase() || '']}
-                      open={() => onOpenVideo(v, result.videos)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Empty
-                  className="empty"
-                  icon={
-                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
-                  }
-                  title="No matching films"
-                />
-              ))}
-          </TabsContent>
+              {result.albums.length > 0 && (
+                <section className="search-section">
+                  <SectionRule
+                    title={`Galleries · Sets · ${format(result.albums.length)}`}
+                  />
+                  <div className="model-grid" style={grid.gridStyle}>
+                    {result.albums.map((a, idx) => (
+                      <GalleryCard
+                        key={a.id}
+                        id={a.id}
+                        kind="album"
+                        title={albumCaption(a.title, a.modelName)}
+                        subtitle={a.modelName}
+                        date={a.date}
+                        badge={a.number !== null ? issue(a.number) : a.group}
+                        album={a.cover ? a.id : null}
+                        index={a.coverIndex || 0}
+                        eager={idx < grid.columns * 2}
+                        liked={a.liked}
+                        marked={a.marked}
+                        note={a.markNote ?? null}
+                        chips={[plural(a.count, 'frame'), a.seriesName]}
+                        open={() => onOpenAlbum(a)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
 
-          <TabsContent value="image">
-            {tab === 'image' &&
-              (loading ? (
-                <Loading
-                  variant="photo"
-                  columns={grid.columns}
-                  gridStyle={grid.gridStyle}
-                />
-              ) : result.images.length ? (
-                <div className="curated-photo-grid" style={grid.gridStyle}>
-                  {result.images.map((img, idx) => (
-                    <div key={img.id} className="curated-photo-card">
-                      <button
-                        type="button"
-                        className="curated-photo-btn"
-                        aria-label={`Open ${img.filename}`}
-                        onClick={() => onOpenImage(img, result.images)}
-                      >
-                        <img
-                          src={thumbById(img.id, THUMB_MEDIUM)}
-                          alt={img.filename}
-                          loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
-                          decoding="async"
-                        />
-                        <span className="curated-photo-caption">
-                          <strong>{img.modelName}</strong>
-                          <span>{img.filename}</span>
-                        </span>
-                      </button>
-                      <div className="photo-curation-overlay pinned">
-                        <CurationActions
-                          kind="image"
-                          id={img.id}
-                          title={img.filename}
-                          liked={img.liked}
-                          marked={img.marked}
-                          stopPropagation
-                        />
+              {result.videos.length > 0 && (
+                <section className="search-section">
+                  <SectionRule
+                    title={`Galleries · Reels · ${format(result.videos.length)}`}
+                  />
+                  <div className="model-grid" style={grid.gridStyle}>
+                    {result.videos.map((v) => (
+                      <GalleryCard
+                        key={v.id}
+                        id={v.id}
+                        kind="video"
+                        video
+                        title={v.title}
+                        subtitle={v.modelName}
+                        date={v.date}
+                        badge="Reel"
+                        liked={!!v.liked}
+                        marked={!!v.marked}
+                        note={v.markNote ?? null}
+                        chips={[v.group, v.seriesName || ''].filter(Boolean)}
+                        open={() => onOpenVideo(v, result.videos)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {result.images.length > 0 && (
+                <section className="search-section">
+                  <SectionRule
+                    title={`Galleries · Photos · ${format(result.images.length)}`}
+                  />
+                  <div className="curated-photo-grid" style={grid.gridStyle}>
+                    {result.images.map((img, idx) => (
+                      <div key={img.id} className="curated-photo-card">
+                        <button
+                          type="button"
+                          className="curated-photo-btn"
+                          aria-label={`Open ${img.filename}`}
+                          onClick={() => onOpenImage(img, result.images)}
+                        >
+                          <img
+                            src={thumbById(img.id, THUMB_MEDIUM)}
+                            alt={img.filename}
+                            loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
+                          />
+                          <span className="curated-photo-caption">
+                            <strong title={img.modelName}>
+                              {img.modelName}
+                            </strong>
+                            <span>
+                              {img.albumNumber !== null
+                                ? issue(img.albumNumber)
+                                : img.albumTitle}
+                            </span>
+                          </span>
+                        </button>
+                        <div className="photo-curation-overlay">
+                          <CurationActions
+                            kind="image"
+                            id={img.id}
+                            title={img.filename}
+                            liked={img.liked}
+                            marked={img.marked}
+                            note={img.markNote ?? null}
+                            stopPropagation
+                          />
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <Empty
-                  className="empty"
-                  icon={
-                    <Search size={32} strokeWidth={1.5} aria-hidden="true" />
-                  }
-                  title="No matching photos"
-                />
-              ))}
-          </TabsContent>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {result.series.length > 0 && (
+                <section className="search-section">
+                  <SectionRule
+                    title={`Libraries · ${format(result.series.length)}`}
+                  />
+                  <div className="model-grid" style={grid.gridStyle}>
+                    {result.series.map((s, idx) => (
+                      <GalleryCard
+                        key={s.id}
+                        id={s.id}
+                        kind="series"
+                        title={s.name}
+                        album={s.cover}
+                        index={s.coverIndex || 0}
+                        eager={idx < grid.columns * 2}
+                        liked={s.liked}
+                        marked={s.marked}
+                        note={s.markNote ?? null}
+                        badge={moduleLabel(s.domain)}
+                        chips={[
+                          s.domain === 'books'
+                            ? plural(s.books || 0, 'book')
+                            : s.domain === 'timeline'
+                              ? plural(s.timelineEvents || 0, 'event')
+                              : s.domain === 'cinema' ||
+                                  s.domain === 'courses' ||
+                                  s.domain === 'radio'
+                                ? plural(s.titles || 0, 'title')
+                                : plural(s.albums, 'set'),
+                        ]}
+                        open={() => onOpenSeries(s)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+
+          {result.pagination && (
+            <PageBar
+              placement="bottom"
+              value={result.pagination}
+              change={(nextPage) => {
+                setPage(nextPage);
+                onScrollTop();
+              }}
+            />
+          )}
         </Tabs>
-      )}
-
-      {result.pagination && (
-        <PageBar
-          placement="bottom"
-          value={result.pagination}
-          change={(next) => {
-            setPage(next);
-            onScrollTop();
-          }}
-        />
       )}
     </div>
   );

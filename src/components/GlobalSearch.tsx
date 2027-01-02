@@ -20,7 +20,10 @@ import {
   Film,
   FolderOpen,
   GraduationCap,
+  Headphones,
   Image as ImageIcon,
+  Lock,
+  Play,
   Radio,
   Search,
   Users,
@@ -35,6 +38,7 @@ import {
 import type {
   AlbumSummary,
   Book,
+  CinemaItem,
   CinemaTitle,
   ImageItem,
   Model,
@@ -44,7 +48,12 @@ import type {
   TimelineEvent,
   Video,
 } from '../api/types';
-import { emptySearchResponse, plural, searchViewModel } from '../viewmodels';
+import {
+  emptySearchResponse,
+  moduleLabel,
+  plural,
+  searchViewModel,
+} from '../viewmodels';
 import { issue } from './ui';
 
 export function GlobalSearch({
@@ -54,6 +63,7 @@ export function GlobalSearch({
   onSelectSeries,
   onSelectModel,
   onSelectTitle,
+  onSelectMediaItem,
   onSelectBook,
   onSelectTimelineEvent,
   onSelectTimelineAsset,
@@ -61,6 +71,7 @@ export function GlobalSearch({
   onSelectVideo,
   onSelectImage,
   onViewAll,
+  onRequestUnlock,
   onError,
 }: {
   open: boolean;
@@ -69,6 +80,7 @@ export function GlobalSearch({
   onSelectSeries: (s: Series) => void;
   onSelectModel: (m: Model) => void;
   onSelectTitle?: (t: CinemaTitle) => void;
+  onSelectMediaItem?: (item: CinemaItem) => void;
   onSelectBook?: (b: Book) => void;
   onSelectTimelineEvent?: (ev: TimelineEvent) => void;
   onSelectTimelineAsset?: (asset: TimelineAsset, list: TimelineAsset[]) => void;
@@ -76,6 +88,7 @@ export function GlobalSearch({
   onSelectVideo: (v: Video) => void;
   onSelectImage: (img: ImageItem, list: ImageItem[]) => void;
   onViewAll: (query: string) => void;
+  onRequestUnlock?: () => void;
   onError: (e: unknown) => void;
 }) {
   const [vm] = useState(() => searchViewModel(client));
@@ -90,7 +103,6 @@ export function GlobalSearch({
   useEffect(() => {
     const reqId = ++reqIdRef.current;
     vm.cancel();
-    // Always clear stale rows immediately on open/close or query change.
     setResult(emptySearchResponse(''));
     setFailed(false);
     if (!open) {
@@ -138,6 +150,7 @@ export function GlobalSearch({
   const matched =
     open && hasQuery && !loading && !failed && result.query === trimmed;
   const hasResults = matched && result.counts.total > 0;
+  const excludedLocked = result.excludedLockedCount ?? 0;
 
   return (
     <CommandPalette
@@ -150,7 +163,7 @@ export function GlobalSearch({
       <CommandInput
         value={query}
         onValueChange={setQuery}
-        placeholder="Search series, models, albums, films or photos…"
+        placeholder="Search Cinema, Moments, Galleries, Books, Courses & Radio…"
         trailing={loading ? <Spinner size="sm" /> : null}
       />
       <CommandList label="Global search results">
@@ -158,8 +171,8 @@ export function GlobalSearch({
           <div className="search-palette-hint">
             <Search size={18} strokeWidth={1.5} aria-hidden="true" />
             <span>
-              Type a name, issue number, alias or filename to search every layer
-              of Folio.
+              Type a title, episode, book, author, event, model or filename to
+              search across Folio.
             </span>
           </div>
         ) : failed ? (
@@ -167,49 +180,6 @@ export function GlobalSearch({
         ) : !loading && matched && !hasResults ? (
           <CommandEmpty>No matches for “{trimmed}”.</CommandEmpty>
         ) : null}
-
-        {matched && result.series.length > 0 && (
-          <CommandGroup heading={`Series · ${result.counts.series}`}>
-            {result.series.map((s) => (
-              <CommandItem
-                key={`series:${s.id}`}
-                value={`series:${s.id}`}
-                onSelect={() => closeAnd(() => onSelectSeries(s))}
-              >
-                <Camera size={15} strokeWidth={1.5} aria-hidden="true" />
-                <span className="search-item-label">{s.name}</span>
-                <CommandItemMeta>
-                  {s.domain === 'cinema'
-                    ? plural(s.titles || 0, 'title')
-                    : s.domain === 'courses'
-                      ? plural(s.titles || 0, 'course')
-                      : s.domain === 'radio'
-                        ? plural(s.titles || 0, 'show')
-                        : s.domain === 'books'
-                          ? plural(s.books || 0, 'book')
-                          : s.domain === 'timeline'
-                            ? `${plural(s.timelineEvents || 0, 'event')} · ${plural(s.timelineAssets || 0, 'item')}`
-                            : `${plural(s.models, 'model')} · ${plural(s.albums, 'set')}`}
-                </CommandItemMeta>
-                <CommandItemTrailing>
-                  <Badge variant="outline">
-                    {s.domain === 'cinema'
-                      ? 'Cinema'
-                      : s.domain === 'courses'
-                        ? 'Courses'
-                        : s.domain === 'radio'
-                          ? 'Radio'
-                          : s.domain === 'books'
-                            ? 'Books'
-                            : s.domain === 'timeline'
-                              ? 'Timeline'
-                              : 'Series'}
-                  </Badge>
-                </CommandItemTrailing>
-              </CommandItem>
-            ))}
-          </CommandGroup>
-        )}
 
         {matched && (result.titles?.length || 0) > 0 && onSelectTitle && (
           <CommandGroup heading={`Titles · ${result.counts.title || 0}`}>
@@ -237,20 +207,47 @@ export function GlobalSearch({
                   {t.resolution ? ` · ${t.resolution}` : ''}
                 </CommandItemMeta>
                 <CommandItemTrailing>
-                  <Badge variant="outline">
-                    {t.domain === 'courses'
-                      ? 'Course'
-                      : t.domain === 'radio'
-                        ? 'Radio'
-                        : t.primaryContainer
-                          ? t.primaryContainer.toUpperCase()
-                          : 'Cinema'}
-                  </Badge>
+                  <Badge variant="outline">{moduleLabel(t.domain)}</Badge>
                 </CommandItemTrailing>
               </CommandItem>
             ))}
           </CommandGroup>
         )}
+
+        {matched &&
+          (result.mediaItems?.length || 0) > 0 &&
+          onSelectMediaItem && (
+            <CommandGroup
+              heading={`Episodes & Lessons · ${result.counts.media_item || 0}`}
+            >
+              {(result.mediaItems || []).map((mi) => (
+                <CommandItem
+                  key={`media_item:${mi.id}`}
+                  value={`media_item:${mi.id}`}
+                  onSelect={() => closeAnd(() => onSelectMediaItem(mi))}
+                >
+                  {mi.domain === 'radio' ? (
+                    <Headphones
+                      size={15}
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Play size={15} strokeWidth={1.5} aria-hidden="true" />
+                  )}
+                  <span className="search-item-label">
+                    {mi.episodeName || mi.title || mi.filename}
+                  </span>
+                  <CommandItemMeta>
+                    {mi.titleName} · {mi.seriesName}
+                  </CommandItemMeta>
+                  <CommandItemTrailing>
+                    <Badge variant="outline">{moduleLabel(mi.domain)}</Badge>
+                  </CommandItemTrailing>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
 
         {matched && (result.books?.length || 0) > 0 && onSelectBook && (
           <CommandGroup heading={`Books · ${result.counts.book || 0}`}>
@@ -280,7 +277,7 @@ export function GlobalSearch({
           (result.timelineEvents?.length || 0) > 0 &&
           onSelectTimelineEvent && (
             <CommandGroup
-              heading={`Timeline Events · ${result.counts.timeline_event || 0}`}
+              heading={`Moments · Events · ${result.counts.timeline_event || 0}`}
             >
               {(result.timelineEvents || []).map((ev) => (
                 <CommandItem
@@ -319,7 +316,7 @@ export function GlobalSearch({
           (result.timelineAssets?.length || 0) > 0 &&
           onSelectTimelineAsset && (
             <CommandGroup
-              heading={`Timeline Media · ${result.counts.timeline_asset || 0}`}
+              heading={`Moments · Media · ${result.counts.timeline_asset || 0}`}
             >
               {(result.timelineAssets || []).map((asset) => (
                 <CommandItem
@@ -358,7 +355,7 @@ export function GlobalSearch({
           )}
 
         {matched && result.models.length > 0 && (
-          <CommandGroup heading={`Models · ${result.counts.model}`}>
+          <CommandGroup heading={`Galleries · Models · ${result.counts.model}`}>
             {result.models.map((m) => (
               <CommandItem
                 key={`model:${m.id}`}
@@ -377,7 +374,7 @@ export function GlobalSearch({
                 <span className="search-item-label">{m.name}</span>
                 <CommandItemMeta>
                   {plural(m.albumCount, 'set')}
-                  {m.seriesCount > 1 ? ` · ${m.seriesCount} series` : ''}
+                  {m.seriesCount > 1 ? ` · ${m.seriesCount} libraries` : ''}
                 </CommandItemMeta>
                 <CommandItemTrailing>
                   <Badge variant="outline">Model</Badge>
@@ -388,7 +385,7 @@ export function GlobalSearch({
         )}
 
         {matched && result.albums.length > 0 && (
-          <CommandGroup heading={`Albums · ${result.counts.album}`}>
+          <CommandGroup heading={`Galleries · Sets · ${result.counts.album}`}>
             {result.albums.map((a) => (
               <CommandItem
                 key={`album:${a.id}`}
@@ -417,7 +414,7 @@ export function GlobalSearch({
         )}
 
         {matched && result.videos.length > 0 && (
-          <CommandGroup heading={`Films · ${result.counts.video}`}>
+          <CommandGroup heading={`Galleries · Reels · ${result.counts.video}`}>
             {result.videos.map((v) => (
               <CommandItem
                 key={`video:${v.id}`}
@@ -430,7 +427,7 @@ export function GlobalSearch({
                   {v.modelName} · {v.group}
                 </CommandItemMeta>
                 <CommandItemTrailing>
-                  <Badge variant="outline">Film</Badge>
+                  <Badge variant="outline">Reel</Badge>
                 </CommandItemTrailing>
               </CommandItem>
             ))}
@@ -438,7 +435,7 @@ export function GlobalSearch({
         )}
 
         {matched && result.images.length > 0 && (
-          <CommandGroup heading={`Photos · ${result.counts.image}`}>
+          <CommandGroup heading={`Galleries · Photos · ${result.counts.image}`}>
             {result.images.map((img) => (
               <CommandItem
                 key={`image:${img.id}`}
@@ -467,20 +464,65 @@ export function GlobalSearch({
           </CommandGroup>
         )}
 
-        {matched && hasResults && (
+        {matched && result.series.length > 0 && (
+          <CommandGroup heading={`Libraries · ${result.counts.series}`}>
+            {result.series.map((s) => (
+              <CommandItem
+                key={`series:${s.id}`}
+                value={`series:${s.id}`}
+                onSelect={() => closeAnd(() => onSelectSeries(s))}
+              >
+                <Camera size={15} strokeWidth={1.5} aria-hidden="true" />
+                <span className="search-item-label">{s.name}</span>
+                <CommandItemMeta>
+                  {s.domain === 'cinema'
+                    ? plural(s.titles || 0, 'title')
+                    : s.domain === 'courses'
+                      ? plural(s.titles || 0, 'course')
+                      : s.domain === 'radio'
+                        ? plural(s.titles || 0, 'show')
+                        : s.domain === 'books'
+                          ? plural(s.books || 0, 'book')
+                          : s.domain === 'timeline'
+                            ? `${plural(s.timelineEvents || 0, 'event')} · ${plural(s.timelineAssets || 0, 'item')}`
+                            : `${plural(s.models, 'model')} · ${plural(s.albums, 'set')}`}
+                </CommandItemMeta>
+                <CommandItemTrailing>
+                  <Badge variant="outline">{moduleLabel(s.domain)}</Badge>
+                </CommandItemTrailing>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+
+        {matched && (hasResults || excludedLocked > 0) && (
           <>
             <CommandSeparator alwaysRender />
-            <CommandGroup heading="Full search">
-              <CommandItem
-                value={`view-all:${trimmed}`}
-                onSelect={() => closeAnd(() => onViewAll(trimmed))}
-              >
-                <ArrowRight size={15} strokeWidth={1.5} aria-hidden="true" />
-                <span className="search-item-label">
-                  View all {result.counts.total.toLocaleString('en-US')} results
-                  for “{trimmed}”
-                </span>
-              </CommandItem>
+            <CommandGroup heading="Actions">
+              {hasResults && (
+                <CommandItem
+                  value={`view-all:${trimmed}`}
+                  onSelect={() => closeAnd(() => onViewAll(trimmed))}
+                >
+                  <ArrowRight size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span className="search-item-label">
+                    View all {result.counts.total.toLocaleString('en-US')}{' '}
+                    results for “{trimmed}”
+                  </span>
+                </CommandItem>
+              )}
+              {excludedLocked > 0 && onRequestUnlock && (
+                <CommandItem
+                  value="unlock-protected"
+                  onSelect={() => closeAnd(() => onRequestUnlock())}
+                >
+                  <Lock size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span className="search-item-label">
+                    Unlock {plural(excludedLocked, 'protected library')} to
+                    search all content
+                  </span>
+                </CommandItem>
+              )}
             </CommandGroup>
           </>
         )}

@@ -303,12 +303,17 @@ test('router parses and formats clean History API paths without hash', () => {
     id: 'alb1',
     photo: 4,
   });
-  expect(parseRoute('/likes')).toEqual({ page: 'likes' });
-  expect(parseRoute('/marks')).toEqual({ page: 'marks' });
+  expect(parseRoute('/favorites')).toEqual({ page: 'likes' });
+  expect(parseRoute('/bookmarks')).toEqual({ page: 'marks' });
   expect(parseRoute('/search?q=Clara&type=album')).toEqual({
     page: 'search',
     q: 'Clara',
     type: 'album',
+  });
+  expect(parseRoute('/search?q=Clara&domain=books')).toEqual({
+    page: 'search',
+    q: 'Clara',
+    domain: 'books',
   });
   expect(parseRoute('/search?q=Clara&type=bogus')).toEqual({
     page: 'search',
@@ -350,8 +355,11 @@ test('router parses and formats clean History API paths without hash', () => {
   expect(formatRoute({ page: 'album', id: 'a1', photo: 3 })).toBe(
     '/albums/a1?photo=3',
   );
-  expect(formatRoute({ page: 'likes' })).toBe('/likes');
-  expect(formatRoute({ page: 'marks' })).toBe('/marks');
+  expect(formatRoute({ page: 'likes' })).toBe('/favorites');
+  expect(formatRoute({ page: 'marks' })).toBe('/bookmarks');
+  expect(formatRoute({ page: 'search', q: 'Rome', domain: 'books' })).toBe(
+    '/search?q=Rome&domain=books',
+  );
   expect(formatRoute({ page: 'search', q: '' })).toBe('/search');
   expect(formatRoute({ page: 'search', q: 'Clara', type: 'image' })).toBe(
     '/search?q=Clara&type=image',
@@ -511,6 +519,7 @@ test('server-backed 5-layer curation viewmodel handles optimistic toggle and err
     'series',
     'model',
     'title',
+    'media_item',
     'book',
     'timeline_event',
     'timeline_asset',
@@ -1447,8 +1456,8 @@ test('PIN auth, model detail, album lightbox mapping, slideshow, masonry and set
     path: '/models',
     restoreScroll: 0,
   });
-  expect(router.navigatePath('/likes', 40)).toMatchObject({
-    path: '/likes',
+  expect(router.navigatePath('/favorites', 40)).toMatchObject({
+    path: '/favorites',
     depth: 1,
     canGoBack: true,
   });

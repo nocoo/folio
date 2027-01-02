@@ -1,22 +1,45 @@
 import type { Client } from '../api/client';
-import type { CurationCounts, EntityType, SearchResponse } from '../api/types';
-import { CURATION_TABS, emptyCurationCounts } from './curationViewModel';
+import type {
+  CurationCounts,
+  EntityType,
+  SearchResponse,
+  SeriesDomain,
+} from '../api/types';
+import {
+  CURATION_DOMAINS,
+  CURATION_TABS,
+  emptyCurationCounts,
+  emptyDomainCounts,
+} from './curationViewModel';
 import { PAGE_SIZE } from './paginationViewModel';
 
 export function emptySearchResponse(query = ''): SearchResponse {
   return {
     query,
     counts: emptyCurationCounts(),
+    domainCounts: emptyDomainCounts(),
+    excludedLockedCount: 0,
     series: [],
     models: [],
     albums: [],
     videos: [],
     images: [],
     titles: [],
+    mediaItems: [],
     timelineEvents: [],
     timelineAssets: [],
     books: [],
   };
+}
+
+export function firstNonEmptySearchDomain(
+  res: SearchResponse,
+): SeriesDomain | 'all' {
+  const dc = res.domainCounts;
+  if (!dc) return 'all';
+  const nonZero = CURATION_DOMAINS.filter((d) => (dc[d.value] ?? 0) > 0);
+  if (nonZero.length === 1) return nonZero[0].value;
+  return 'all';
 }
 
 export function firstNonEmptySearchTab(counts: CurationCounts): EntityType {
@@ -79,19 +102,33 @@ export function searchViewModel(client: Client) {
     },
     async queryPage(
       q: string,
-      type: EntityType,
-      page = 1,
-      pageSize = PAGE_SIZE,
+      options:
+        | EntityType
+        | {
+            domain?: SeriesDomain | 'all';
+            type?: EntityType;
+            page?: number;
+            pageSize?: number;
+          } = {},
+      pageArg = 1,
+      pageSizeArg = PAGE_SIZE,
     ): Promise<SearchResponse | null> {
       const clean = q.trim();
       const id = ++seq;
       if (!clean) return emptySearchResponse('');
+      const opts =
+        typeof options === 'string'
+          ? { type: options, page: pageArg, pageSize: pageSizeArg }
+          : options;
       const res = await client.search({
         q: clean,
-        type,
+        ...(opts.domain && opts.domain !== 'all'
+          ? { domain: opts.domain }
+          : {}),
+        ...(opts.type ? { type: opts.type } : {}),
         mode: 'page',
-        page,
-        pageSize,
+        page: opts.page ?? 1,
+        pageSize: opts.pageSize ?? PAGE_SIZE,
       });
       return id === seq ? res : null;
     },

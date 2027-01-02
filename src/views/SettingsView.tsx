@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Badge, Button, Input, LayerCard, Switch } from '@nocoo/basalt';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Input,
+  LayerCard,
+  Switch,
+} from '@nocoo/basalt';
 import {
   AlertTriangle,
   Check,
@@ -20,11 +27,18 @@ import type {
   MediaRoot,
   MetadataStatusResponse,
   MetadataTestResponse,
+  PinScopes,
+  SeriesDomain,
   SeriesPayload,
   SeriesUiPreset,
   Settings,
 } from '../api/types';
-import { formatBytes } from '../viewmodels';
+import {
+  CANONICAL_MODULES,
+  formatBytes,
+  moduleLabel,
+  plural,
+} from '../viewmodels';
 import { Choice, FolioPageHeader, SettingsSkeleton } from '../components/ui';
 
 const scannedLabel = (data: SeriesPayload) => {
@@ -319,6 +333,52 @@ export function SettingsView({
     }
   };
 
+  const pinScopes: PinScopes = settings?.pinScopes ?? {
+    domains: CANONICAL_MODULES.map((m) => m.domain),
+    seriesIds: [],
+  };
+  const pinEnabled = settings?.pinEnabled ?? true;
+  const protectedDomainSet = new Set<SeriesDomain>(pinScopes.domains);
+  const protectedSeriesSet = new Set<string>(pinScopes.seriesIds);
+  const enabledAllSeries = allSeries.filter((s) => s.enabled);
+
+  const updatePinScopes = (next: PinScopes) => {
+    save({ pinScopes: next });
+  };
+
+  const toggleProtectedDomain = (domain: SeriesDomain, checked: boolean) => {
+    const nextDomains = checked
+      ? [...new Set([...pinScopes.domains, domain])]
+      : pinScopes.domains.filter((d) => d !== domain);
+    updatePinScopes({
+      domains: nextDomains,
+      seriesIds: pinScopes.seriesIds,
+    });
+  };
+
+  const toggleProtectedSeries = (seriesId: string, checked: boolean) => {
+    const nextSeriesIds = checked
+      ? [...new Set([...pinScopes.seriesIds, seriesId])]
+      : pinScopes.seriesIds.filter((id) => id !== seriesId);
+    updatePinScopes({
+      domains: pinScopes.domains,
+      seriesIds: nextSeriesIds,
+    });
+  };
+
+  const hasAnyProtection =
+    pinEnabled &&
+    (pinScopes.domains.length > 0 || pinScopes.seriesIds.length > 0);
+  const protectionSummary = !pinEnabled
+    ? 'PIN protection disabled — all modules open'
+    : !hasAnyProtection
+      ? 'No modules selected — all modules open'
+      : `Protecting ${plural(pinScopes.domains.length, 'module')}${
+          pinScopes.seriesIds.length > 0
+            ? ` · ${plural(pinScopes.seriesIds.length, 'library')}`
+            : ''
+        }`;
+
   if (!settings) {
     return <SettingsSkeleton />;
   }
@@ -329,15 +389,15 @@ export function SettingsView({
 
       <LayerCard>
         <LayerCard.Header divided>
-          <LayerCard.Title>Access</LayerCard.Title>
+          <LayerCard.Title>Access &amp; Privacy</LayerCard.Title>
         </LayerCard.Header>
         <LayerCard.Body className="settings-body">
           <label className="setting-row inline">
             <span>PIN lock</span>
             <Switch
               aria-label="PIN lock"
-              checked={settings?.pinEnabled ?? true}
-              onCheckedChange={(pinEnabled) => save({ pinEnabled })}
+              checked={pinEnabled}
+              onCheckedChange={(checked) => save({ pinEnabled: checked })}
             />
           </label>
           <label className="setting-row">
@@ -350,18 +410,140 @@ export function SettingsView({
               defaultValue={settings?.pin || ''}
               maxLength={8}
               className="setting-input"
-              disabled={settings ? !settings.pinEnabled : false}
+              disabled={!pinEnabled}
               onBlur={(e) => {
                 if (e.target.value !== settings?.pin)
                   save({ pin: e.target.value });
               }}
             />
           </label>
+
+          <div className="pin-scope-section">
+            <div className="pin-scope-header">
+              <div>
+                <span className="pin-scope-title">Protected modules</span>
+                <p className="pin-scope-desc">
+                  Choose which modules require your PIN. Unchecked modules open
+                  immediately; unlocking once opens all protected modules in the
+                  session.
+                </p>
+              </div>
+              <div className="pin-scope-presets">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={!pinEnabled}
+                  onClick={() =>
+                    updatePinScopes({
+                      domains: CANONICAL_MODULES.map((m) => m.domain),
+                      seriesIds: [],
+                    })
+                  }
+                >
+                  All
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={!pinEnabled}
+                  onClick={() =>
+                    updatePinScopes({
+                      domains: ['visual'],
+                      seriesIds: [],
+                    })
+                  }
+                >
+                  Galleries only
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={!pinEnabled}
+                  onClick={() =>
+                    updatePinScopes({
+                      domains: [],
+                      seriesIds: [],
+                    })
+                  }
+                >
+                  None
+                </Button>
+              </div>
+            </div>
+
+            <div className="pin-scope-grid">
+              {CANONICAL_MODULES.map((mod) => {
+                const checked = protectedDomainSet.has(mod.domain);
+                return (
+                  <label
+                    key={mod.domain}
+                    className={`pin-scope-item${checked ? ' checked' : ''}${!pinEnabled ? ' disabled' : ''}`}
+                  >
+                    <Checkbox
+                      checked={checked}
+                      disabled={!pinEnabled}
+                      aria-label={`Protect ${mod.label}`}
+                      onCheckedChange={(val) =>
+                        toggleProtectedDomain(mod.domain, Boolean(val))
+                      }
+                    />
+                    <span className="pin-scope-item-copy">
+                      <strong>{mod.label}</strong>
+                      <span>{mod.description}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+
+            {enabledAllSeries.length > 0 && (
+              <details className="pin-advanced-details">
+                <summary>
+                  Advanced: protect individual libraries
+                  {pinScopes.seriesIds.length > 0 && (
+                    <Badge variant="soft">{pinScopes.seriesIds.length}</Badge>
+                  )}
+                </summary>
+                <div className="pin-series-list">
+                  {enabledAllSeries.map((s) => {
+                    const dom = (s.domain || 'visual') as SeriesDomain;
+                    const viaDomain = protectedDomainSet.has(dom);
+                    const explicit = protectedSeriesSet.has(s.id);
+                    return (
+                      <label
+                        key={s.id}
+                        className={`pin-series-item${!pinEnabled ? ' disabled' : ''}`}
+                      >
+                        <Checkbox
+                          checked={viaDomain || explicit}
+                          disabled={!pinEnabled || viaDomain}
+                          aria-label={`Protect library ${s.name}`}
+                          onCheckedChange={(val) =>
+                            toggleProtectedSeries(s.id, Boolean(val))
+                          }
+                        />
+                        <span className="pin-series-name">{s.name}</span>
+                        <Badge variant="outline">{moduleLabel(dom)}</Badge>
+                        {viaDomain && (
+                          <span className="pin-series-hint">via module</span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </details>
+            )}
+          </div>
         </LayerCard.Body>
         <LayerCard.Footer className="setting-footer">
+          <span className="setting-meta">{protectionSummary}</span>
           <Button
             variant="outline"
             size="sm"
+            disabled={!hasAnyProtection}
             icon={<Lock size={15} strokeWidth={1.5} aria-hidden="true" />}
             onClick={lock}
           >
@@ -372,7 +554,7 @@ export function SettingsView({
 
       <LayerCard>
         <LayerCard.Header divided>
-          <LayerCard.Title>Visual Archive</LayerCard.Title>
+          <LayerCard.Title>Galleries Archive</LayerCard.Title>
         </LayerCard.Header>
         <LayerCard.Body className="settings-body">
           <label className="setting-row">
@@ -420,9 +602,7 @@ export function SettingsView({
 
       <LayerCard>
         <LayerCard.Header divided>
-          <LayerCard.Title>
-            Media Roots, Cinema &amp; Timeline Libraries
-          </LayerCard.Title>
+          <LayerCard.Title>Media Roots &amp; Libraries</LayerCard.Title>
         </LayerCard.Header>
         <LayerCard.Body className="settings-body">
           {roots.length > 0 && (

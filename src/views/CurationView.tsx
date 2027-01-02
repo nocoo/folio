@@ -1,17 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
-import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from '@nocoo/basalt';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Badge, Button, Tabs, TabsList, TabsTrigger } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import {
   BookOpen,
   Bookmark,
   Calendar,
-  Clapperboard,
+  Camera,
   Film,
-  FolderOpen,
+  GraduationCap,
   Heart,
-  Image as ImageIcon,
-  Layers,
-  Users,
+  Lock,
+  Radio,
+  StickyNote,
 } from '@nocoo/basalt/icons';
 import {
   type Client,
@@ -21,25 +21,32 @@ import {
 } from '../api/client';
 import type {
   AlbumSummary,
+  Auth,
   Book,
+  CinemaItem,
   CinemaTitle,
+  CuratedDomainPage,
+  CuratedEntry,
   CurationAction,
   EntityType,
   ImageItem,
   Model,
-  PageResult,
   Series,
+  SeriesDomain,
   TimelineAsset,
   TimelineEvent,
   Video,
 } from '../api/types';
 import {
-  CURATION_TABS,
+  CURATION_DOMAINS,
+  DOMAIN_SUBTYPES,
   type PageStateCache,
   albumCaption,
+  emptyDomainCounts,
   emptyPage,
-  firstNonEmptyCurationTab,
+  firstNonEmptyCurationDomain,
   issueRange,
+  moduleLabel,
   parseSortValue,
   plural,
   remapPageForSize,
@@ -63,14 +70,19 @@ import {
 } from '../components/ui';
 import { BookCard } from '../components/books-ui';
 import { CinemaCard } from '../components/cinema-ui';
+import { MediaItemCard } from '../components/MediaItemCard';
 import { TimelineEventCard } from '../components/TimelineEventCard';
 
+type DomainTab = 'all' | SeriesDomain;
+type SubTypeFilter = 'all' | EntityType;
+
 type CurationSnapshot = {
-  tab: EntityType;
+  domain: DomainTab;
+  subType: SubTypeFilter;
   sort: string;
   page: number;
   pageSize: number;
-  loaded: { tab: EntityType; data: PageResult<unknown> };
+  data: CuratedDomainPage;
   querySig: string;
 };
 
@@ -81,16 +93,44 @@ const CURATION_SORTS = [
   { value: 'name:desc', label: 'Name Z–A' },
 ];
 
+function emptyCuratedDomainPage(pageSize: number): CuratedDomainPage {
+  return {
+    ...emptyPage<CuratedEntry>(pageSize),
+    domainCounts: { all: 0, ...emptyDomainCounts() },
+    subTypeCounts: {},
+  };
+}
+
+function domainIcon(domain: SeriesDomain) {
+  switch (domain) {
+    case 'cinema':
+      return <Film size={12} strokeWidth={1.6} />;
+    case 'timeline':
+      return <Calendar size={12} strokeWidth={1.6} />;
+    case 'visual':
+      return <Camera size={12} strokeWidth={1.6} />;
+    case 'books':
+      return <BookOpen size={12} strokeWidth={1.6} />;
+    case 'courses':
+      return <GraduationCap size={12} strokeWidth={1.6} />;
+    case 'radio':
+      return <Radio size={12} strokeWidth={1.6} />;
+  }
+}
+
 export function CurationView({
   action,
   client,
+  authStatus,
   scanRevision,
   pageCache,
   onBack,
   backLabel,
+  onRequestUnlock,
   onOpenSeries,
   onOpenModel,
   onOpenTitle,
+  onPlayMediaItem,
   onOpenBook,
   onOpenTimelineEvent,
   onOpenTimelineAsset,
@@ -102,13 +142,16 @@ export function CurationView({
 }: {
   action: CurationAction;
   client: Client;
+  authStatus?: Auth | null;
   scanRevision: number;
   pageCache?: PageStateCache;
   onBack?: () => void;
   backLabel?: string;
+  onRequestUnlock?: () => void;
   onOpenSeries: (s: Series) => void;
   onOpenModel: (m: Model) => void;
-  onOpenTitle?: (t: CinemaTitle) => void;
+  onOpenTitle?: (t: CinemaTitle | string) => void;
+  onPlayMediaItem?: (item: CinemaItem, list?: CinemaItem[]) => void;
   onOpenBook?: (b: Book) => void;
   onOpenTimelineEvent?: (eventId: string) => void;
   onOpenTimelineAsset?: (asset: TimelineAsset, list: TimelineAsset[]) => void;
@@ -128,43 +171,49 @@ export function CurationView({
   );
   const initial = initialRef.current;
 
-  const [tab, setTab] = useState<EntityType>(
-    () => initial?.tab ?? firstNonEmptyCurationTab(counts),
+  const [domain, setDomain] = useState<DomainTab>(
+    () => initial?.domain ?? firstNonEmptyCurationDomain(counts),
+  );
+  const [subType, setSubType] = useState<SubTypeFilter>(
+    () => initial?.subType ?? 'all',
   );
   const [sort, setSort] = useState(() => initial?.sort ?? 'recent:desc');
   const [page, setPage] = useState(() => initial?.page ?? 1);
-  const grid = useGridPagination(
-    tab === 'image' || tab === 'timeline_asset'
+
+  const gridPreset =
+    subType === 'image' || subType === 'timeline_asset'
       ? 'photo'
-      : tab === 'title'
+      : subType === 'title' || subType === 'book'
         ? 'cinema'
-        : 'gallery',
-    {
-      initialPageSize: initial?.pageSize,
-      onPageSizeChange: (prev, next) =>
-        setPage((p) => remapPageForSize(p, prev, next)),
-    },
+        : 'gallery';
+
+  const grid = useGridPagination(gridPreset, {
+    initialPageSize: initial?.pageSize,
+    onPageSizeChange: (prev, next) =>
+      setPage((p) => remapPageForSize(p, prev, next)),
+  });
+
+  const [data, setData] = useState<CuratedDomainPage>(
+    () => initial?.data ?? emptyCuratedDomainPage(grid.pageSize),
   );
-  const [loaded, setLoaded] = useState<{
-    tab: EntityType;
-    data: PageResult<unknown>;
-  }>(() => initial?.loaded ?? { tab, data: emptyPage<unknown>(grid.pageSize) });
 
   const querySig = JSON.stringify([
     action,
-    tab,
+    domain,
+    subType,
     sort,
     page,
     grid.pageSize,
     counts.total,
     summaryRevision,
     scanRevision,
+    authStatus?.unlocked ?? true,
   ]);
   const [loading, setLoading] = useState(
     () => !(initial && initial.querySig === querySig),
   );
 
-  const filterKey = JSON.stringify([action, tab, sort]);
+  const filterKey = JSON.stringify([action, domain, subType, sort]);
   const prevFilterKeyRef = useRef(filterKey);
   useEffect(() => {
     if (prevFilterKeyRef.current !== filterKey) {
@@ -177,7 +226,7 @@ export function CurationView({
     if (!grid.ready) return;
     const cached = pageCache?.get<CurationSnapshot>(cacheKey);
     if (cached && cached.querySig === querySig) {
-      setLoaded(cached.loaded);
+      setData(cached.data);
       setLoading(false);
       return;
     }
@@ -186,40 +235,36 @@ export function CurationView({
     const parsed = parseSortValue(sort, { sort: 'recent', order: 'desc' });
     const readGen = curationController?.beginRead() ?? 0;
     void client
-      .curationList(action, tab, {
+      .curationByDomain(action, {
+        domain,
+        subType,
         sort: parsed.sort,
         order: parsed.order,
         page,
         pageSize: grid.pageSize,
       })
       .then((res) => {
-        if (!cancelled) {
-          curationController?.syncFromRead(
-            readGen,
-            (
-              res.items as Array<{
-                id: string;
-                liked?: boolean;
-                marked?: boolean;
-              }>
-            ).map((item) => ({
-              type: tab,
-              id: item.id,
-              liked: !!item.liked,
-              marked: !!item.marked,
-            })),
-          );
-          const nextLoaded = { tab, data: res };
-          setLoaded(nextLoaded);
-          pageCache?.set<CurationSnapshot>(cacheKey, {
-            tab,
-            sort,
-            page,
-            pageSize: grid.pageSize,
-            loaded: nextLoaded,
-            querySig,
-          });
-        }
+        if (cancelled) return;
+        curationController?.syncFromRead(
+          readGen,
+          res.items.map((entry) => ({
+            type: entry.entityType,
+            id: entry.id,
+            liked: Boolean((entry.item as { liked?: boolean }).liked),
+            marked: Boolean((entry.item as { marked?: boolean }).marked),
+            note: entry.note,
+          })),
+        );
+        setData(res);
+        pageCache?.set<CurationSnapshot>(cacheKey, {
+          domain,
+          subType,
+          sort,
+          page,
+          pageSize: grid.pageSize,
+          data: res,
+          querySig,
+        });
       })
       .catch((err) => {
         if (!cancelled) onError(err);
@@ -234,7 +279,8 @@ export function CurationView({
     client,
     cacheKey,
     action,
-    tab,
+    domain,
+    subType,
     sort,
     page,
     grid.ready,
@@ -245,131 +291,55 @@ export function CurationView({
     onError,
   ]);
 
-  const result =
-    loaded.tab === tab ? loaded.data : emptyPage<unknown>(grid.pageSize);
-  const isTabLoading = loading || loaded.tab !== tab;
-
   const isLike = action === 'like';
-  const title = isLike ? 'Likes' : 'Marks';
-  const emptyIcon = isLike ? (
-    <Heart size={32} strokeWidth={1.5} aria-hidden="true" />
-  ) : (
-    <Bookmark size={32} strokeWidth={1.5} aria-hidden="true" />
+  const title = isLike ? 'Favorites' : 'Bookmarks';
+  const effectiveDomainCounts = useMemo(() => {
+    const byDomain = counts.byDomain ?? data.domainCounts;
+    const all = counts.total || data.domainCounts.all || 0;
+    return {
+      all,
+      cinema: byDomain?.cinema ?? 0,
+      timeline: byDomain?.timeline ?? 0,
+      visual: byDomain?.visual ?? 0,
+      books: byDomain?.books ?? 0,
+      courses: byDomain?.courses ?? 0,
+      radio: byDomain?.radio ?? 0,
+    };
+  }, [counts, data.domainCounts]);
+
+  const visibleDomainTabs = useMemo(
+    () =>
+      CURATION_DOMAINS.filter(
+        (d) => (effectiveDomainCounts[d.value] ?? 0) > 0 || domain === d.value,
+      ),
+    [effectiveDomainCounts, domain],
   );
-  const empty = (label: string) => (
-    <Empty
-      className="empty"
-      icon={emptyIcon}
-      title={`No ${isLike ? 'liked' : 'marked'} ${label}`}
-    />
-  );
 
-  const seriesItems = (tab === 'series' ? result.items : []) as Series[];
-  const modelItems = (tab === 'model' ? result.items : []) as Model[];
-  const titleItems = (tab === 'title' ? result.items : []) as CinemaTitle[];
-  const bookItems = (tab === 'book' ? result.items : []) as Book[];
-  const timelineEventItems = (
-    tab === 'timeline_event' ? result.items : []
-  ) as TimelineEvent[];
-  const timelineAssetItems = (
-    tab === 'timeline_asset' ? result.items : []
-  ) as TimelineAsset[];
-  const albumItems = (tab === 'album' ? result.items : []) as AlbumSummary[];
-  const videoItems = (tab === 'video' ? result.items : []) as Video[];
-  const imageItems = (tab === 'image' ? result.items : []) as ImageItem[];
+  const activeSubTypes = useMemo(() => {
+    if (domain === 'all') return [];
+    const defs = DOMAIN_SUBTYPES[domain] || [];
+    const available = defs.filter(
+      (st) => (data.subTypeCounts[st.value] ?? 0) > 0 || subType === st.value,
+    );
+    return available.length > 1 ? available : [];
+  }, [domain, data.subTypeCounts, subType]);
 
-  const totalCurated =
-    (counts.series ?? 0) +
-    (counts.model ?? 0) +
-    (counts.title ?? 0) +
-    (counts.book ?? 0) +
-    (counts.timeline_event ?? 0) +
-    (counts.timeline_asset ?? 0) +
-    (counts.album ?? 0) +
-    (counts.video ?? 0) +
-    (counts.image ?? 0);
+  const domainStats: Array<StatStripItem & { count: number }> =
+    CURATION_DOMAINS.map((d) => ({
+      key: d.value,
+      count: effectiveDomainCounts[d.value] ?? 0,
+      icon: domainIcon(d.value),
+      label: `${format(effectiveDomainCounts[d.value] ?? 0)} ${d.label}`,
+      title: d.label,
+      value: format(effectiveDomainCounts[d.value] ?? 0),
+    }));
 
-  const layerStats: Array<StatStripItem & { count: number }> = [
-    {
-      key: 'series',
-      count: counts.series ?? 0,
-      icon: <Layers size={12} strokeWidth={1.6} />,
-      label: plural(counts.series ?? 0, 'series'),
-      title: 'Series',
-      value: format(counts.series ?? 0),
-    },
-    {
-      key: 'model',
-      count: counts.model ?? 0,
-      icon: <Users size={12} strokeWidth={1.6} />,
-      label: plural(counts.model ?? 0, 'model'),
-      title: 'Models',
-      value: format(counts.model ?? 0),
-    },
-    {
-      key: 'title',
-      count: counts.title ?? 0,
-      icon: <Clapperboard size={12} strokeWidth={1.6} />,
-      label: plural(counts.title ?? 0, 'title'),
-      title: 'Media titles',
-      value: format(counts.title ?? 0),
-    },
-    {
-      key: 'book',
-      count: counts.book ?? 0,
-      icon: <BookOpen size={12} strokeWidth={1.6} />,
-      label: plural(counts.book ?? 0, 'book'),
-      title: 'Books',
-      value: format(counts.book ?? 0),
-    },
-    {
-      key: 'timeline_event',
-      count: counts.timeline_event ?? 0,
-      icon: <Calendar size={12} strokeWidth={1.6} />,
-      label: plural(counts.timeline_event ?? 0, 'event'),
-      title: 'Events',
-      value: format(counts.timeline_event ?? 0),
-    },
-    {
-      key: 'timeline_asset',
-      count: counts.timeline_asset ?? 0,
-      icon: <ImageIcon size={12} strokeWidth={1.6} />,
-      label: plural(counts.timeline_asset ?? 0, 'timeline item'),
-      title: 'Timeline items',
-      value: format(counts.timeline_asset ?? 0),
-    },
-    {
-      key: 'album',
-      count: counts.album ?? 0,
-      icon: <FolderOpen size={12} strokeWidth={1.6} />,
-      label: plural(counts.album ?? 0, 'set'),
-      title: 'Photo sets',
-      value: format(counts.album ?? 0),
-    },
-    {
-      key: 'video',
-      count: counts.video ?? 0,
-      icon: <Film size={12} strokeWidth={1.6} />,
-      label: plural(counts.video ?? 0, 'film'),
-      title: 'Films',
-      value: format(counts.video ?? 0),
-    },
-    {
-      key: 'image',
-      count: counts.image ?? 0,
-      icon: <ImageIcon size={12} strokeWidth={1.6} />,
-      label: plural(counts.image ?? 0, 'photo'),
-      title: 'Photos',
-      value: format(counts.image ?? 0),
-    },
-  ];
-
-  const topLayerKeys = new Set(
-    layerStats
-      .filter((item) => item.count > 0)
+  const topDomainKeys = new Set(
+    domainStats
+      .filter((s) => s.count > 0)
       .sort((a, b) => b.count - a.count)
       .slice(0, 2)
-      .map((item) => item.key),
+      .map((s) => s.key),
   );
 
   const headerStats: StatStripItem[] = [
@@ -381,16 +351,316 @@ export function CurationView({
       ) : (
         <Bookmark size={12} strokeWidth={1.6} />
       ),
-      label: `${format(totalCurated)} total`,
-      title: isLike ? 'Total liked' : 'Total marked',
-      value: format(totalCurated),
+      label: `${format(effectiveDomainCounts.all)} ${isLike ? 'favorites' : 'bookmarks'}`,
+      title: title,
+      value: format(effectiveDomainCounts.all),
       wide: true,
     },
-    ...layerStats.map(({ count: _count, ...item }) => ({
+    ...domainStats.map(({ count: _count, ...item }) => ({
       ...item,
-      core: topLayerKeys.has(item.key),
+      core: topDomainKeys.has(item.key),
     })),
   ];
+
+  const lockedCount =
+    authStatus?.hasProtection && !authStatus.unlocked
+      ? (authStatus.lockedSeriesIds?.length ?? 0)
+      : 0;
+
+  const pageImages = useMemo(
+    () =>
+      data.items
+        .filter((e) => e.entityType === 'image')
+        .map((e) => e.item as unknown as ImageItem),
+    [data.items],
+  );
+  const pageTimelineAssets = useMemo(
+    () =>
+      data.items
+        .filter((e) => e.entityType === 'timeline_asset')
+        .map((e) => e.item as unknown as TimelineAsset),
+    [data.items],
+  );
+  const pageVideos = useMemo(
+    () =>
+      data.items
+        .filter((e) => e.entityType === 'video')
+        .map((e) => e.item as unknown as Video),
+    [data.items],
+  );
+  const pageMediaItems = useMemo(
+    () =>
+      data.items
+        .filter((e) => e.entityType === 'media_item')
+        .map((e) => e.item as unknown as CinemaItem),
+    [data.items],
+  );
+
+  const isPurePhotoGrid =
+    data.items.length > 0 &&
+    data.items.every(
+      (e) => e.entityType === 'image' || e.entityType === 'timeline_asset',
+    );
+  const isPureBookGrid =
+    data.items.length > 0 && data.items.every((e) => e.entityType === 'book');
+  const isPureTitleGrid =
+    data.items.length > 0 && data.items.every((e) => e.entityType === 'title');
+  const isPureEventGrid =
+    data.items.length > 0 &&
+    data.items.every((e) => e.entityType === 'timeline_event');
+
+  const renderEntry = (entry: CuratedEntry, idx: number) => {
+    const key = `${entry.entityType}:${entry.id}`;
+    const note = entry.note;
+
+    if (entry.entityType === 'series') {
+      const s = entry.item as unknown as Series;
+      return (
+        <GalleryCard
+          key={key}
+          id={s.id}
+          kind="series"
+          title={s.name}
+          album={s.cover}
+          index={s.coverIndex || 0}
+          eager={idx < grid.columns * 2}
+          liked={s.liked}
+          marked={s.marked}
+          note={note}
+          badge={moduleLabel(s.domain)}
+          chips={[
+            s.domain === 'books'
+              ? plural(s.books || 0, 'book')
+              : s.domain === 'timeline'
+                ? plural(s.timelineEvents || 0, 'event')
+                : s.domain === 'cinema' ||
+                    s.domain === 'courses' ||
+                    s.domain === 'radio'
+                  ? plural(s.titles || 0, 'title')
+                  : plural(s.albums, 'set'),
+          ]}
+          open={() => onOpenSeries(s)}
+        />
+      );
+    }
+
+    if (entry.entityType === 'model') {
+      const m = entry.item as unknown as Model;
+      return (
+        <GalleryCard
+          key={key}
+          id={m.id}
+          kind="model"
+          title={m.name}
+          subtitle={m.seriesList.map((s) => s.name).join(' · ')}
+          album={m.cover}
+          index={m.coverIndex || 0}
+          eager={idx < grid.columns * 2}
+          liked={m.liked}
+          marked={m.marked}
+          note={note}
+          badge={
+            m.seriesCount > 1
+              ? `${m.seriesCount} libraries`
+              : issueRange(m.first, m.latest)
+          }
+          chips={[plural(m.albumCount, 'set'), plural(m.imageCount, 'frame')]}
+          open={() => onOpenModel(m)}
+        />
+      );
+    }
+
+    if (entry.entityType === 'album') {
+      const a = entry.item as unknown as AlbumSummary;
+      return (
+        <GalleryCard
+          key={key}
+          id={a.id}
+          kind="album"
+          title={albumCaption(a.title, a.modelName)}
+          subtitle={a.modelName}
+          date={a.date}
+          badge={a.number !== null ? issue(a.number) : a.group}
+          album={a.cover ? a.id : null}
+          index={a.coverIndex || 0}
+          eager={idx < grid.columns * 2}
+          liked={a.liked}
+          marked={a.marked}
+          note={note}
+          chips={[plural(a.count, 'frame'), a.seriesName]}
+          open={() => onOpenAlbum(a)}
+        />
+      );
+    }
+
+    if (entry.entityType === 'video') {
+      const v = entry.item as unknown as Video;
+      return (
+        <GalleryCard
+          key={key}
+          id={v.id}
+          kind="video"
+          video
+          title={v.title}
+          subtitle={v.modelName}
+          date={v.date}
+          badge="Reel"
+          liked={!!v.liked}
+          marked={!!v.marked}
+          note={note}
+          chips={[v.group, v.seriesName || ''].filter(Boolean)}
+          open={() => onOpenVideo(v, pageVideos)}
+        />
+      );
+    }
+
+    if (entry.entityType === 'title') {
+      const t = entry.item as unknown as CinemaTitle;
+      return (
+        <CinemaCard
+          key={key}
+          item={{ ...t, note }}
+          onOpen={() => onOpenTitle?.(t)}
+        />
+      );
+    }
+
+    if (entry.entityType === 'media_item') {
+      const mi = entry.item as unknown as CinemaItem;
+      const sameDomainQueue = pageMediaItems.filter(
+        (x) => (x.domain || 'cinema') === (mi.domain || 'cinema'),
+      );
+      return (
+        <MediaItemCard
+          key={key}
+          item={mi}
+          note={note}
+          onPlay={() =>
+            onPlayMediaItem?.(
+              mi,
+              sameDomainQueue.length ? sameDomainQueue : [mi],
+            )
+          }
+          onOpenTitle={
+            onOpenTitle
+              ? () =>
+                  onOpenTitle({
+                    id: mi.titleId,
+                    domain: mi.domain,
+                  } as CinemaTitle)
+              : undefined
+          }
+        />
+      );
+    }
+
+    if (entry.entityType === 'book') {
+      const b = entry.item as unknown as Book;
+      return (
+        <BookCard
+          key={key}
+          book={{ ...b, note }}
+          onClick={() => onOpenBook?.(b)}
+        />
+      );
+    }
+
+    if (entry.entityType === 'timeline_event') {
+      const ev = entry.item as unknown as TimelineEvent;
+      return (
+        <TimelineEventCard
+          key={key}
+          event={{ ...ev, note }}
+          onOpen={() => onOpenTimelineEvent?.(ev.id)}
+        />
+      );
+    }
+
+    if (entry.entityType === 'timeline_asset') {
+      const asset = entry.item as unknown as TimelineAsset;
+      return (
+        <div key={key} className="curated-photo-card">
+          <button
+            type="button"
+            className="curated-photo-btn"
+            aria-label={`Open ${asset.filename}`}
+            onClick={() => onOpenTimelineAsset?.(asset, pageTimelineAssets)}
+          >
+            <img
+              src={timelineThumbUrl(asset.id, THUMB_MEDIUM, asset.mtimeMs)}
+              alt={asset.filename}
+              loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
+            />
+            <span className="curated-photo-caption">
+              <strong title={asset.eventTitle}>{asset.eventTitle}</strong>
+              <span>{asset.eventDate || asset.effectiveDate}</span>
+              {note && (
+                <span className="card-bookmark-note" title={note}>
+                  <StickyNote size={10} strokeWidth={1.6} aria-hidden="true" />
+                  <span>{note}</span>
+                </span>
+              )}
+            </span>
+          </button>
+          <div className="photo-curation-overlay">
+            <CurationActions
+              kind="timeline_asset"
+              id={asset.id}
+              title={asset.filename}
+              liked={asset.liked}
+              marked={asset.marked}
+              note={note}
+              stopPropagation
+            />
+          </div>
+        </div>
+      );
+    }
+
+    // image
+    const img = entry.item as unknown as ImageItem;
+    return (
+      <div key={key} className="curated-photo-card">
+        <button
+          type="button"
+          className="curated-photo-btn"
+          aria-label={`Open ${img.filename}`}
+          onClick={() => onOpenImage(img, pageImages)}
+        >
+          <img
+            src={thumbById(img.id, THUMB_MEDIUM)}
+            alt={img.filename}
+            loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
+          />
+          <span className="curated-photo-caption">
+            <strong title={img.modelName}>{img.modelName}</strong>
+            <span>
+              {img.albumNumber !== null
+                ? issue(img.albumNumber)
+                : img.albumTitle}
+            </span>
+            {note && (
+              <span className="card-bookmark-note" title={note}>
+                <StickyNote size={10} strokeWidth={1.6} aria-hidden="true" />
+                <span>{note}</span>
+              </span>
+            )}
+          </span>
+        </button>
+        <div className="photo-curation-overlay">
+          <CurationActions
+            kind="image"
+            id={img.id}
+            title={img.filename}
+            liked={img.liked}
+            marked={img.marked}
+            note={note}
+            stopPropagation
+          />
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div ref={grid.ref} className="page-stack view-enter">
@@ -401,17 +671,44 @@ export function CurationView({
         backLabel={backLabel}
       />
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v as EntityType)}>
+      {lockedCount > 0 && (
+        <div className="locked-notice-bar" role="status">
+          <span className="locked-notice-text">
+            <Lock size={13} strokeWidth={1.7} aria-hidden="true" />
+            <span>
+              {plural(lockedCount, 'protected library')} hidden until PIN is
+              unlocked.
+            </span>
+          </span>
+          {onRequestUnlock && (
+            <Button size="sm" variant="outline" onClick={onRequestUnlock}>
+              Unlock
+            </Button>
+          )}
+        </div>
+      )}
+
+      <Tabs
+        value={domain}
+        onValueChange={(v) => {
+          setDomain(v as DomainTab);
+          setSubType('all');
+          setPage(1);
+        }}
+      >
         <div className="tabs-toolbar">
           <HorizontalScrollStrip
             className="tabs-scroll-strip"
             trackClassName="tabs-scroll-track"
-            syncKey={totalCurated}
+            syncKey={effectiveDomainCounts.all}
           >
             <TabsList className="scroll-tabs-list">
-              {CURATION_TABS.map((t) => (
-                <TabsTrigger key={t.value} value={t.value}>
-                  {t.label} <Badge>{counts[t.value] ?? 0}</Badge>
+              <TabsTrigger value="all">
+                All <Badge>{effectiveDomainCounts.all}</Badge>
+              </TabsTrigger>
+              {visibleDomainTabs.map((d) => (
+                <TabsTrigger key={d.value} value={d.value}>
+                  {d.label} <Badge>{effectiveDomainCounts[d.value] ?? 0}</Badge>
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -419,7 +716,7 @@ export function CurationView({
 
           <div className="toolbar-controls">
             <Choice
-              label="Sort curated items"
+              label={`Sort ${title.toLowerCase()}`}
               size="sm"
               value={sort}
               change={setSort}
@@ -428,337 +725,111 @@ export function CurationView({
           </div>
         </div>
 
-        <PageBar placement="top" value={result} change={setPage} />
-
-        <TabsContent value="series">
-          {tab === 'series' &&
-            (isTabLoading && !seriesItems.length ? (
-              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
-            ) : seriesItems.length ? (
-              <div className="model-grid" style={grid.gridStyle}>
-                {seriesItems.map((s, idx) => (
-                  <GalleryCard
-                    key={s.id}
-                    id={s.id}
-                    kind="series"
-                    title={s.name}
-                    album={s.cover}
-                    index={s.coverIndex || 0}
-                    eager={idx < grid.columns * 2}
-                    liked={s.liked}
-                    marked={s.marked}
-                    badge="Series"
-                    chips={[
-                      plural(s.models, 'model'),
-                      plural(s.albums, 'set'),
-                      plural(s.images, 'frame'),
-                    ]}
-                    open={() => onOpenSeries(s)}
-                  />
-                ))}
-              </div>
-            ) : (
-              empty('series')
-            ))}
-        </TabsContent>
-
-        <TabsContent value="model">
-          {tab === 'model' &&
-            (isTabLoading && !modelItems.length ? (
-              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
-            ) : modelItems.length ? (
-              <div className="model-grid" style={grid.gridStyle}>
-                {modelItems.map((m, idx) => (
-                  <GalleryCard
-                    key={m.id}
-                    id={m.id}
-                    kind="model"
-                    title={m.name}
-                    subtitle={m.seriesList.map((s) => s.name).join(' · ')}
-                    album={m.cover}
-                    index={m.coverIndex || 0}
-                    eager={idx < grid.columns * 2}
-                    liked={m.liked}
-                    marked={m.marked}
-                    badge={
-                      m.seriesCount > 1
-                        ? `${m.seriesCount} series`
-                        : issueRange(m.first, m.latest)
-                    }
-                    chips={[
-                      plural(m.albumCount, 'set'),
-                      plural(m.imageCount, 'frame'),
-                    ]}
-                    open={() => onOpenModel(m)}
-                  />
-                ))}
-              </div>
-            ) : (
-              empty('models')
-            ))}
-        </TabsContent>
-
-        <TabsContent value="title">
-          {tab === 'title' &&
-            (isTabLoading && !titleItems.length ? (
-              <Loading
-                variant="cinema"
-                columns={grid.columns}
-                gridStyle={grid.gridStyle}
-              />
-            ) : titleItems.length ? (
-              <div
-                className="model-grid cinema-grid"
-                style={grid.gridStyle}
-                data-refreshing={isTabLoading ? 'true' : undefined}
+        {activeSubTypes.length > 0 && (
+          <div
+            className="curation-subfilters"
+            role="group"
+            aria-label="Filter by item type"
+          >
+            <button
+              type="button"
+              className={
+                subType === 'all'
+                  ? 'curation-subfilter-pill active'
+                  : 'curation-subfilter-pill'
+              }
+              onClick={() => setSubType('all')}
+            >
+              All
+              <span className="curation-subfilter-count">
+                {effectiveDomainCounts[domain as SeriesDomain] ?? 0}
+              </span>
+            </button>
+            {activeSubTypes.map((st) => (
+              <button
+                key={st.value}
+                type="button"
+                className={
+                  subType === st.value
+                    ? 'curation-subfilter-pill active'
+                    : 'curation-subfilter-pill'
+                }
+                onClick={() => setSubType(st.value)}
               >
-                {titleItems.map((item) => (
-                  <CinemaCard
-                    key={item.id}
-                    item={item}
-                    showSeries
-                    onOpen={() => onOpenTitle?.(item)}
-                  />
-                ))}
-              </div>
-            ) : (
-              empty('titles')
+                {st.label}
+                <span className="curation-subfilter-count">
+                  {data.subTypeCounts[st.value] ?? 0}
+                </span>
+              </button>
             ))}
-        </TabsContent>
+          </div>
+        )}
 
-        <TabsContent value="book">
-          {tab === 'book' &&
-            (isTabLoading && !bookItems.length ? (
-              <Loading
-                variant="cinema"
-                columns={grid.columns}
-                gridStyle={grid.gridStyle}
-              />
-            ) : bookItems.length ? (
-              <div
-                className="model-grid cinema-grid"
-                style={grid.gridStyle}
-                data-refreshing={isTabLoading ? 'true' : undefined}
-              >
-                {bookItems.map((b) => (
-                  <BookCard
-                    key={b.id}
-                    book={b}
-                    onClick={() => onOpenBook?.(b)}
-                  />
-                ))}
-              </div>
-            ) : (
-              empty('books')
-            ))}
-        </TabsContent>
+        <PageBar placement="top" value={data} change={setPage} />
 
-        <TabsContent value="timeline_event">
-          {tab === 'timeline_event' &&
-            (isTabLoading && !timelineEventItems.length ? (
-              <Loading variant="timeline_event" columns={4} />
-            ) : timelineEventItems.length ? (
-              <div
-                className="timeline-event-grid"
-                data-refreshing={isTabLoading ? 'true' : undefined}
-              >
-                {timelineEventItems.map((ev, idx) => (
-                  <TimelineEventCard
-                    key={ev.id}
-                    event={ev}
-                    eager={idx < 8}
-                    onOpen={() => onOpenTimelineEvent?.(ev.id)}
-                  />
-                ))}
-              </div>
-            ) : (
-              empty('timeline events')
-            ))}
-        </TabsContent>
+        {loading && !data.items.length ? (
+          <Loading
+            variant={
+              gridPreset === 'photo'
+                ? 'photo'
+                : gridPreset === 'cinema'
+                  ? 'cinema'
+                  : 'gallery'
+            }
+            columns={grid.columns}
+            gridStyle={grid.gridStyle}
+          />
+        ) : data.items.length ? (
+          <div
+            className={
+              isPurePhotoGrid
+                ? 'curated-photo-grid'
+                : isPureBookGrid
+                  ? 'books-grid'
+                  : isPureTitleGrid
+                    ? 'cinema-grid'
+                    : isPureEventGrid
+                      ? 'timeline-event-grid'
+                      : 'model-grid'
+            }
+            style={grid.gridStyle}
+          >
+            {data.items.map(renderEntry)}
+          </div>
+        ) : (
+          <Empty
+            className="empty"
+            icon={
+              isLike ? (
+                <Heart size={32} strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <Bookmark size={32} strokeWidth={1.5} aria-hidden="true" />
+              )
+            }
+            title={
+              domain === 'all'
+                ? isLike
+                  ? 'No favorites yet'
+                  : 'No bookmarks yet'
+                : `No ${isLike ? 'favorites' : 'bookmarks'} in ${moduleLabel(domain)}`
+            }
+            description={
+              isLike
+                ? 'Tap the heart on any item across Folio to save it here.'
+                : 'Bookmark any title, lesson, episode, book or photo — and add an optional reminder note.'
+            }
+          />
+        )}
 
-        <TabsContent value="timeline_asset">
-          {tab === 'timeline_asset' &&
-            (isTabLoading && !timelineAssetItems.length ? (
-              <Loading
-                variant="photo"
-                columns={grid.columns}
-                gridStyle={grid.gridStyle}
-              />
-            ) : timelineAssetItems.length ? (
-              <div
-                className="curated-photo-grid"
-                style={grid.gridStyle}
-                data-refreshing={isTabLoading ? 'true' : undefined}
-              >
-                {timelineAssetItems.map((asset, idx) => (
-                  <div key={asset.id} className="curated-photo-card">
-                    <button
-                      type="button"
-                      className="curated-photo-btn"
-                      aria-label={`Open ${asset.filename}`}
-                      onClick={() =>
-                        onOpenTimelineAsset?.(asset, timelineAssetItems)
-                      }
-                    >
-                      <img
-                        src={timelineThumbUrl(
-                          asset.id,
-                          THUMB_MEDIUM,
-                          asset.mtimeMs,
-                        )}
-                        alt={asset.filename}
-                        loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
-                        decoding="async"
-                      />
-                      <span className="curated-photo-caption">
-                        <strong>
-                          {asset.eventDate || asset.effectiveDate || asset.year}
-                        </strong>
-                        <span>{asset.eventTitle || asset.filename}</span>
-                      </span>
-                    </button>
-                    <div className="photo-curation-overlay pinned">
-                      <CurationActions
-                        kind="timeline_asset"
-                        id={asset.id}
-                        title={asset.filename}
-                        liked={asset.liked}
-                        marked={asset.marked}
-                        stopPropagation
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              empty('timeline items')
-            ))}
-        </TabsContent>
-
-        <TabsContent value="album">
-          {tab === 'album' &&
-            (isTabLoading && !albumItems.length ? (
-              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
-            ) : albumItems.length ? (
-              <div className="album-grid" style={grid.gridStyle}>
-                {albumItems.map((a, idx) => (
-                  <GalleryCard
-                    key={a.id}
-                    id={a.id}
-                    kind="album"
-                    title={a.number === null ? a.title : issue(a.number)}
-                    subtitle={`${a.modelName} · ${a.seriesName}`}
-                    badge={a.group}
-                    album={a.id}
-                    index={a.coverIndex || 0}
-                    eager={idx < grid.columns * 2}
-                    liked={a.liked}
-                    marked={a.marked}
-                    chips={[plural(a.count, 'frame')]}
-                    open={() => onOpenAlbum(a)}
-                  />
-                ))}
-              </div>
-            ) : (
-              empty('albums')
-            ))}
-        </TabsContent>
-
-        <TabsContent value="video">
-          {tab === 'video' &&
-            (isTabLoading && !videoItems.length ? (
-              <Loading columns={grid.columns} gridStyle={grid.gridStyle} />
-            ) : videoItems.length ? (
-              <div className="album-grid" style={grid.gridStyle}>
-                {videoItems.map((v) => (
-                  <GalleryCard
-                    key={v.id}
-                    id={v.id}
-                    kind="video"
-                    title={v.number === null ? v.title : issue(v.number)}
-                    subtitle={
-                      [v.modelName, albumCaption(v.title, v.modelName || '')]
-                        .filter(Boolean)
-                        .join(' · ') || undefined
-                    }
-                    badge={v.group}
-                    video
-                    liked={v.liked}
-                    marked={v.marked}
-                    chips={[v.name.split('.').pop()?.toUpperCase() || '']}
-                    open={() => onOpenVideo(v, videoItems)}
-                  />
-                ))}
-              </div>
-            ) : (
-              empty('films')
-            ))}
-        </TabsContent>
-
-        <TabsContent value="image">
-          {tab === 'image' &&
-            (isTabLoading && !imageItems.length ? (
-              <Loading
-                variant="photo"
-                columns={grid.columns}
-                gridStyle={grid.gridStyle}
-              />
-            ) : imageItems.length ? (
-              <div
-                className="curated-photo-grid"
-                style={grid.gridStyle}
-                data-refreshing={isTabLoading ? 'true' : undefined}
-              >
-                {imageItems.map((img, idx) => (
-                  <div key={img.id} className="curated-photo-card">
-                    <button
-                      type="button"
-                      className="curated-photo-btn"
-                      aria-label={`Open ${img.filename}`}
-                      onClick={() => onOpenImage(img, imageItems)}
-                    >
-                      <img
-                        src={thumbById(img.id, THUMB_MEDIUM)}
-                        alt={img.filename}
-                        loading={idx < grid.columns * 2 ? 'eager' : 'lazy'}
-                        decoding="async"
-                      />
-                      <span className="curated-photo-caption">
-                        <strong>{img.modelName}</strong>
-                        <span>
-                          {img.albumNumber !== null
-                            ? issue(img.albumNumber)
-                            : img.albumTitle}
-                        </span>
-                      </span>
-                    </button>
-                    <div className="photo-curation-overlay pinned">
-                      <CurationActions
-                        kind="image"
-                        id={img.id}
-                        title={img.filename}
-                        liked={img.liked}
-                        marked={img.marked}
-                        stopPropagation
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              empty('photos')
-            ))}
-        </TabsContent>
+        <PageBar
+          placement="bottom"
+          value={data}
+          change={(nextPage) => {
+            setPage(nextPage);
+            onScrollTop();
+          }}
+        />
       </Tabs>
-
-      <PageBar
-        placement="bottom"
-        value={result}
-        change={(next) => {
-          setPage(next);
-          onScrollTop();
-        }}
-      />
     </div>
   );
 }

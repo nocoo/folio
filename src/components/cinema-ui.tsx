@@ -402,6 +402,7 @@ export function CinemaCard({
             title={item.title}
             liked={item.liked}
             marked={item.marked}
+            note={item.note ?? item.markNote ?? null}
             stopPropagation
           />
         </div>

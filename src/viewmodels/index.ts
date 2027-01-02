@@ -17,3 +17,4 @@ export * from './timelineViewModel';
 export * from './booksViewModel';
 export * from './audioPlayerViewModel';
 export * from './wakeLockViewModel';
+export * from './accessViewModel';

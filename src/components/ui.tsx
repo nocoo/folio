@@ -39,6 +39,7 @@ import {
   Image as ImageIcon,
   Play,
   Search,
+  StickyNote,
   X,
 } from '@nocoo/basalt/icons';
 import type { EntityType, PageResult } from '../api/types';
@@ -914,6 +915,7 @@ export function CurationActions({
   title,
   liked: initialLiked = false,
   marked: initialMarked = false,
+  note: initialNote = null,
   variant = 'ghost',
   stopPropagation = false,
   className = '',
@@ -923,26 +925,46 @@ export function CurationActions({
   title: string;
   liked?: boolean;
   marked?: boolean;
+  note?: string | null;
   variant?: 'ghost' | 'outline';
   stopPropagation?: boolean;
   className?: string;
 }) {
-  const { liked, marked, toggleLike, toggleMark } = useCurationItem(
-    kind,
-    id,
-    initialLiked,
-    initialMarked,
-  );
+  const { liked, marked, note, toggleLike, toggleMark, saveNote } =
+    useCurationItem(kind, id, initialLiked, initialMarked, initialNote);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [draft, setDraft] = useState(note ?? '');
+  const [savingNote, setSavingNote] = useState(false);
+
+  const openNoteEditor = (open: boolean) => {
+    setNoteOpen(open);
+    if (open) setDraft(note ?? '');
+  };
+
+  const commitNote = async (value: string | null) => {
+    setSavingNote(true);
+    try {
+      await saveNote(value);
+      setNoteOpen(false);
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
   return (
     <div
       className={`curation-actions ${className}`.trim()}
       onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
     >
-      <Hint label={liked ? 'Unlike' : 'Like'}>
+      <Hint label={liked ? 'Remove from Favorites' : 'Add to Favorites'}>
         <Button
           size="icon-sm"
           variant={variant}
-          aria-label={liked ? `Unlike ${title}` : `Like ${title}`}
+          aria-label={
+            liked
+              ? `Remove ${title} from Favorites`
+              : `Add ${title} to Favorites`
+          }
           aria-pressed={liked}
           className={
             liked
@@ -962,11 +984,13 @@ export function CurationActions({
           />
         </Button>
       </Hint>
-      <Hint label={marked ? 'Remove mark' : 'Mark for later'}>
+      <Hint label={marked ? 'Remove Bookmark' : 'Bookmark for later'}>
         <Button
           size="icon-sm"
           variant={variant}
-          aria-label={marked ? `Unmark ${title}` : `Mark ${title}`}
+          aria-label={
+            marked ? `Remove Bookmark for ${title}` : `Bookmark ${title}`
+          }
           aria-pressed={marked}
           className={
             marked
@@ -986,6 +1010,82 @@ export function CurationActions({
           />
         </Button>
       </Hint>
+      {marked && (
+        <Popover open={noteOpen} onOpenChange={openNoteEditor}>
+          <PopoverTrigger asChild>
+            <Button
+              size="icon-sm"
+              variant={variant}
+              aria-label={
+                note
+                  ? `Edit bookmark note for ${title}`
+                  : `Add bookmark note for ${title}`
+              }
+              title={note || 'Add bookmark note'}
+              className={
+                note
+                  ? 'curation-btn curation-note active'
+                  : 'curation-btn curation-note'
+              }
+              onClick={(e) => {
+                if (stopPropagation) e.stopPropagation();
+              }}
+            >
+              <StickyNote size={14} strokeWidth={1.6} aria-hidden="true" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            sideOffset={6}
+            className="curation-note-popover"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <form
+              className="curation-note-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void commitNote(draft);
+              }}
+            >
+              <label
+                className="curation-note-label"
+                htmlFor={`note-${kind}-${id}`}
+              >
+                Bookmark note
+              </label>
+              <Input
+                id={`note-${kind}-${id}`}
+                size="sm"
+                placeholder="Add a short reminder…"
+                value={draft}
+                maxLength={240}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+              <div className="curation-note-actions">
+                {note && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={savingNote}
+                    onClick={() => void commitNote(null)}
+                  >
+                    Clear
+                  </Button>
+                )}
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="secondary"
+                  loading={savingNote}
+                >
+                  Save
+                </Button>
+              </div>
+            </form>
+          </PopoverContent>
+        </Popover>
+      )}
     </div>
   );
 }
@@ -1006,6 +1106,7 @@ export function GalleryCard({
   eager = false,
   liked = false,
   marked = false,
+  note = null,
 }: {
   id: string;
   title: string;
@@ -1022,6 +1123,7 @@ export function GalleryCard({
   eager?: boolean;
   liked?: boolean;
   marked?: boolean;
+  note?: string | null;
 }) {
   return (
     <LayerCard padding="none" className={`gallery-card ${kind}-card`}>
@@ -1062,6 +1164,12 @@ export function GalleryCard({
               <p className="card-subtitle">{subtitle}</p>
             ))}
           {date && <time className="card-date">{date}</time>}
+          {note && (
+            <p className="card-bookmark-note" title={note}>
+              <StickyNote size={11} strokeWidth={1.6} aria-hidden="true" />
+              <span>{note}</span>
+            </p>
+          )}
         </div>
       </LayerCard.Body>
       <LayerCard.Footer className="gallery-card-footer">
@@ -1079,6 +1187,7 @@ export function GalleryCard({
           title={title}
           liked={liked}
           marked={marked}
+          note={note}
         />
       </LayerCard.Footer>
     </LayerCard>

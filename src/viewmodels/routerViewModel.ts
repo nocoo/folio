@@ -1,4 +1,4 @@
-import type { EntityType } from '../api/types';
+import type { EntityType, SeriesDomain } from '../api/types';
 import type { TimelineViewMode } from './timelineViewModel';
 
 export type SeriesViewMode = 'models' | 'albums';
@@ -24,7 +24,7 @@ export type Route =
   | { page: 'album'; id: string; photo?: number }
   | { page: 'likes' }
   | { page: 'marks' }
-  | { page: 'search'; q: string; type?: EntityType }
+  | { page: 'search'; q: string; domain?: SeriesDomain; type?: EntityType }
   | { page: 'settings' };
 
 const VALID_TYPES = new Set<EntityType>([
@@ -38,6 +38,15 @@ const VALID_TYPES = new Set<EntityType>([
   'timeline_event',
   'timeline_asset',
   'book',
+]);
+
+const VALID_DOMAINS = new Set<SeriesDomain>([
+  'visual',
+  'cinema',
+  'timeline',
+  'books',
+  'courses',
+  'radio',
 ]);
 
 function safeDecode(segment: string): string {
@@ -133,14 +142,18 @@ export function parseRoute(input: string): Route {
       ...(photo !== undefined ? { photo } : {}),
     };
   }
-  if (parts[0] === 'likes') return { page: 'likes' };
-  if (parts[0] === 'marks') return { page: 'marks' };
+  if (parts[0] === 'favorites') return { page: 'likes' };
+  if (parts[0] === 'bookmarks') return { page: 'marks' };
   if (parts[0] === 'search') {
+    const rawDomain = params.get('domain') as SeriesDomain | null;
+    const domain =
+      rawDomain && VALID_DOMAINS.has(rawDomain) ? rawDomain : undefined;
     const rawType = params.get('type') as EntityType | null;
     const type = rawType && VALID_TYPES.has(rawType) ? rawType : undefined;
     return {
       page: 'search',
       q: params.get('q') || '',
+      ...(domain ? { domain } : {}),
       ...(type ? { type } : {}),
     };
   }
@@ -192,12 +205,13 @@ export function formatRoute(route: Route): string {
       return route.photo !== undefined ? `${base}?photo=${route.photo}` : base;
     }
     case 'likes':
-      return '/likes';
+      return '/favorites';
     case 'marks':
-      return '/marks';
+      return '/bookmarks';
     case 'search': {
       const params = new URLSearchParams();
       if (route.q) params.set('q', route.q);
+      if (route.domain) params.set('domain', route.domain);
       if (route.type) params.set('type', route.type);
       const qs = params.toString();
       return qs ? `/search?${qs}` : '/search';

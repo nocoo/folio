@@ -2,9 +2,11 @@ import { expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { TooltipProvider } from '@nocoo/basalt';
 import { createClient } from '../../src/api/client';
-import type { Book, CinemaItem } from '../../src/api/types';
+import type { Auth, Book, CinemaItem, Series } from '../../src/api/types';
 import { BookCard, BookCover } from '../../src/components/books-ui';
+import { MediaItemCard } from '../../src/components/MediaItemCard';
 import { MiniAudioPlayer } from '../../src/components/MiniAudioPlayer';
+import { ModuleBar } from '../../src/components/ModuleBar';
 import { createMiniAudioState } from '../../src/viewmodels';
 
 test('BookCover and BookCard render cover images, PDF spine fallbacks, and accessible curations', () => {
@@ -49,8 +51,8 @@ test('BookCover and BookCard render cover images, PDF spine fallbacks, and acces
     </TooltipProvider>,
   );
   expect(cardHtml).toContain('aria-label="Open book Ancient Rome"');
-  expect(cardHtml).toContain('aria-label="Like Ancient Rome"');
-  expect(cardHtml).toContain('aria-label="Mark Ancient Rome"');
+  expect(cardHtml).toContain('aria-label="Add Ancient Rome to Favorites"');
+  expect(cardHtml).toContain('aria-label="Bookmark Ancient Rome"');
   expect(cardHtml).toContain('EPUB');
 
   const spineHtml = renderToStaticMarkup(
@@ -121,4 +123,79 @@ test('MiniAudioPlayer renders global playback controls, speed badge, and attachm
   expect(html).toContain('1.0x');
   expect(html).toContain('aria-label="Episode attachments"');
   expect(html).toContain('aria-label="Playback speed"');
+
+  const mediaCardHtml = renderToStaticMarkup(
+    <TooltipProvider>
+      <MediaItemCard
+        item={{ ...item, domain: 'radio', marked: true }}
+        note="Listen during flight"
+        onPlay={() => {}}
+        onOpenTitle={() => {}}
+      />
+    </TooltipProvider>,
+  );
+  expect(mediaCardHtml).toContain('AI Chips');
+  expect(mediaCardHtml).toContain('Tech Weekly');
+  expect(mediaCardHtml).toContain('Listen during flight');
+  expect(mediaCardHtml).toContain('aria-label="Play AI Chips"');
+  expect(mediaCardHtml).toContain(
+    'aria-label="Edit bookmark note for AI Chips"',
+  );
+
+  const seriesList: Series[] = [
+    {
+      id: 'movies',
+      name: 'Movies',
+      domain: 'cinema',
+      enabled: true,
+      sources: [],
+      groups: {},
+      models: 0,
+      albums: 0,
+      images: 0,
+      videos: 0,
+      titles: 12,
+      cover: null,
+      coverIndex: 0,
+      liked: false,
+      marked: false,
+    },
+    {
+      id: 'tv',
+      name: 'TV Shows',
+      domain: 'cinema',
+      enabled: true,
+      locked: true,
+      sources: [],
+      groups: {},
+      models: 0,
+      albums: 0,
+      images: 0,
+      videos: 0,
+      titles: 0,
+      cover: null,
+      coverIndex: 0,
+      liked: false,
+      marked: false,
+    },
+  ];
+  const auth: Auth = {
+    enabled: true,
+    unlocked: false,
+    hasProtection: true,
+    allProtected: false,
+    lockedSeriesIds: ['tv'],
+  };
+  const barHtml = renderToStaticMarkup(
+    <ModuleBar
+      domain="cinema"
+      series={seriesList}
+      route={{ page: 'cinema', id: 'movies' }}
+      authStatus={auth}
+      onSelectRoute={() => {}}
+    />,
+  );
+  expect(barHtml).toContain('Movies');
+  expect(barHtml).toContain('TV Shows');
+  expect(barHtml).toContain('aria-label="PIN protected"');
 });

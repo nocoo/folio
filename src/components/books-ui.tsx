@@ -136,6 +136,14 @@ export function BookCard({
             <span>{book.category}</span>
             {book.author ? <span>· {book.author}</span> : null}
           </div>
+          {(book.note ?? book.markNote) && (
+            <p
+              className="card-bookmark-note"
+              title={book.note ?? book.markNote ?? undefined}
+            >
+              <span>{book.note ?? book.markNote}</span>
+            </p>
+          )}
         </div>
       </button>
       <div className="card-foot">
@@ -148,6 +156,7 @@ export function BookCard({
           title={book.title}
           liked={book.liked}
           marked={book.marked}
+          note={book.note ?? book.markNote ?? null}
         />
       </div>
     </LayerCard>

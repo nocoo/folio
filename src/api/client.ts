@@ -10,6 +10,7 @@ import type {
   CinemaTitle,
   CinemaTitleDetailResponse,
   ClientMediaCapabilities,
+  CuratedDomainPage,
   CurationAction,
   CurationMutationResponse,
   CurationSummary,
@@ -50,6 +51,10 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
+    public locked = false,
+    public scope?: string,
+    public domain?: SeriesDomain | null,
+    public seriesId?: string | null,
   ) {
     super(message);
   }
@@ -100,7 +105,14 @@ export function createClient(
     });
     const data = await response.json();
     if (!response.ok)
-      throw new ApiError(data.error || 'Request failed', response.status);
+      throw new ApiError(
+        data.error || 'Request failed',
+        response.status,
+        Boolean(data.locked),
+        typeof data.scope === 'string' ? data.scope : undefined,
+        (data.domain as SeriesDomain | null | undefined) ?? null,
+        (data.seriesId as string | null | undefined) ?? null,
+      );
     return data as T;
   }
 
@@ -361,6 +373,10 @@ export function createClient(
       ),
 
     curations: () => request<CurationSummary>('/api/curations'),
+    curationByDomain: (action: CurationAction, params?: QueryParams) =>
+      request<CuratedDomainPage>(
+        `/api/curations/${action}${buildQuery(params)}`,
+      ),
     curationList: <T>(
       action: CurationAction,
       entityType: EntityType,
@@ -373,12 +389,12 @@ export function createClient(
       action: CurationAction,
       entityType: EntityType,
       entityId: string,
-      note?: string,
+      note?: string | null,
     ) =>
       send<CurationMutationResponse>(
         'PUT',
         `/api/curations/${action}/${entityType}/${encodeURIComponent(entityId)}`,
-        note ? { note } : undefined,
+        note !== undefined ? { note } : undefined,
       ),
     removeCuration: (
       action: CurationAction,
@@ -392,6 +408,7 @@ export function createClient(
 
     search: (params: {
       q: string;
+      domain?: SeriesDomain | 'all';
       type?: EntityType;
       mode?: 'palette' | 'page';
       limit?: number;

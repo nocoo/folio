@@ -57,13 +57,11 @@ import {
   Film,
   GraduationCap,
   Heart,
+  Lock,
   Radio,
   RefreshCw,
   Search,
   Settings as SettingsIcon,
-  Sparkles,
-  Tv,
-  Users,
 } from '@nocoo/basalt/icons';
 import { AccentProvider } from '@nocoo/basalt/providers/accent';
 import '@nocoo/basalt/fonts.css';
@@ -75,6 +73,7 @@ import { ApiError, createClient } from './api/client';
 import type {
   AlbumDetail,
   AlbumSummary,
+  Auth,
   AuthUser,
   Book,
   BookDetailResponse,
@@ -87,6 +86,7 @@ import type {
   Model,
   ModelDetailResponse,
   Series,
+  SeriesDomain,
   SeriesPayload,
   SeriesUiPreset,
   Settings,
@@ -103,6 +103,7 @@ import {
   albumViewModel,
   archiveViewModel,
   authViewModel,
+  buildSidebarModel,
   computeFabDodgeOffset,
   createBrowserHistoryAdapter,
   createHistoryRouter,
@@ -110,9 +111,14 @@ import {
   createPageStateCache,
   curationViewModel,
   emptyArchive,
+  findFirstPublicRoute,
   formatRoute,
+  getRouteLockState,
   imagesToLightboxPhotos,
   isGlobalSearchShortcut,
+  isRouteInDomain,
+  isSeriesLockedByAuth,
+  moduleLabel,
   resolveFallbackBackRoute,
   resolveInternalHref,
   settingsViewModel,
@@ -125,6 +131,7 @@ import {
 import { BookDetailModal } from './components/books-ui';
 import { GlobalSearch } from './components/GlobalSearch';
 import { MiniAudioPlayer } from './components/MiniAudioPlayer';
+import { ModuleBar } from './components/ModuleBar';
 import { AlbumSkeleton, Loading, issue } from './components/ui';
 import { CinemaPlayer, type PlaybackSource } from './components/CinemaPlayer';
 import { PinView } from './views/PinView';
@@ -152,21 +159,28 @@ const albums = albumViewModel(client);
 const preferences = settingsViewModel(client);
 const curationController = curationViewModel(client);
 
-function cinemaPresetIcon(preset?: SeriesUiPreset) {
-  if (preset === 'tv')
-    return <Tv size={16} strokeWidth={1.5} aria-hidden="true" />;
-  if (preset === 'education')
-    return <GraduationCap size={16} strokeWidth={1.5} aria-hidden="true" />;
-  if (preset === 'children')
-    return <Sparkles size={16} strokeWidth={1.5} aria-hidden="true" />;
-  return <Film size={16} strokeWidth={1.5} aria-hidden="true" />;
+function moduleIcon(domain: SeriesDomain) {
+  switch (domain) {
+    case 'cinema':
+      return <Film size={16} strokeWidth={1.5} aria-hidden="true" />;
+    case 'timeline':
+      return <Calendar size={16} strokeWidth={1.5} aria-hidden="true" />;
+    case 'visual':
+      return <Camera size={16} strokeWidth={1.5} aria-hidden="true" />;
+    case 'books':
+      return <BookOpen size={16} strokeWidth={1.5} aria-hidden="true" />;
+    case 'courses':
+      return <GraduationCap size={16} strokeWidth={1.5} aria-hidden="true" />;
+    case 'radio':
+      return <Radio size={16} strokeWidth={1.5} aria-hidden="true" />;
+  }
 }
 
 function userInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length >= 2)
     return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  return name.slice(0, 2).toUpperCase() || 'FS';
+  return name.slice(0, 2).toUpperCase() || 'FO';
 }
 
 function useIsMobile() {
@@ -275,7 +289,13 @@ type LightboxSession = {
 
 function App() {
   const isMobile = useIsMobile();
-  const [locked, setLocked] = useState<boolean | null>(null);
+  const [authStatus, setAuthStatus] = useState<Auth | null>(null);
+  const [runtimeLock, setRuntimeLock] = useState<{
+    label: string;
+    domain?: SeriesDomain;
+    seriesId?: string;
+  } | null>(null);
+  const [unlockDialogOpen, setUnlockDialogOpen] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [archiveData, setArchiveData] = useState<SeriesPayload>(emptyArchive);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -416,8 +436,42 @@ function App() {
   );
 
   const handleError = useCallback((e: unknown) => {
-    if (e instanceof ApiError && e.status === 401) setLocked(true);
-    else toast((e as Error).message);
+    if (e instanceof ApiError && e.status === 401) {
+      if (e.scope === 'all') {
+        setAuthStatus((prev) =>
+          prev
+            ? { ...prev, unlocked: false, allProtected: true }
+            : {
+                enabled: true,
+                unlocked: false,
+                hasProtection: true,
+                allProtected: true,
+              },
+        );
+        return;
+      }
+      if (e.locked) {
+        setRuntimeLock({
+          label: e.domain
+            ? moduleLabel(e.domain)
+            : e.scope === 'settings'
+              ? 'Settings'
+              : 'Protected content',
+          domain: e.domain ?? undefined,
+          seriesId: e.seriesId ?? undefined,
+        });
+        return;
+      }
+      void auth
+        .status()
+        .then((s) => {
+          setAuthStatus(s);
+          setUser(s.user ?? null);
+        })
+        .catch(() => {});
+      return;
+    }
+    toast((e as Error).message);
   }, []);
 
   const applyNavigation = useCallback(
@@ -512,35 +566,25 @@ function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [router, getIslandScrollTop]);
 
-  // Canonicalize bare root '/' to default Cinema library first (falling back to timeline/visual series).
-  const firstCinemaSeries = archiveData.series.find(
-    (s) => s.enabled && s.domain === 'cinema',
+  // Canonicalize bare root '/' to the first unlocked enabled library in module order.
+  const firstPublicRoute = useMemo(
+    () =>
+      archiveData.series.length > 0
+        ? findFirstPublicRoute(authStatus, archiveData.series)
+        : null,
+    [authStatus, archiveData.series],
   );
-  const firstTimelineSeries = archiveData.series.find(
-    (s) => s.enabled && s.domain === 'timeline',
-  );
-  const firstVisualSeries = archiveData.series.find(
-    (s) => s.enabled && s.domain !== 'cinema' && s.domain !== 'timeline',
-  );
-  const firstEnabledSeries =
-    firstCinemaSeries || firstTimelineSeries || firstVisualSeries;
   useEffect(() => {
-    if (route.page === 'series' && !route.id && firstEnabledSeries) {
-      if (firstEnabledSeries.domain === 'cinema') {
-        navigate({ page: 'cinema', id: firstEnabledSeries.id }, 'replace');
-      } else if (firstEnabledSeries.domain === 'timeline') {
-        navigate(
-          { page: 'timeline', id: firstEnabledSeries.id, view: 'waterfall' },
-          'replace',
-        );
-      } else {
-        navigate(
-          { page: 'series', id: firstEnabledSeries.id, view: route.view },
-          'replace',
-        );
+    if (route.page === 'series' && !route.id && firstPublicRoute) {
+      if (firstPublicRoute.page !== 'series' || firstPublicRoute.id !== '') {
+        navigate(firstPublicRoute, 'replace');
       }
     }
-  }, [route, firstEnabledSeries, navigate]);
+  }, [route, firstPublicRoute, navigate]);
+
+  useEffect(() => {
+    setRuntimeLock(null);
+  }, [nav.path]);
 
   const routeAlbumId = route.page === 'album' ? route.id : '';
   useLayoutEffect(() => {
@@ -564,10 +608,15 @@ function App() {
     }
   }, [nav.key, nav.path, routeAlbumId, loadingAlbum, album]);
 
+  const fullScreenLocked = Boolean(
+    authStatus?.allProtected && !authStatus.unlocked,
+  );
+  const shellReady = authStatus !== null && !fullScreenLocked;
+
   useEffect(() => {
-    if (locked !== false) return;
+    if (!shellReady) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (lightbox || playerSource) return;
+      if (lightbox || playerSource || unlockDialogOpen) return;
       if (isGlobalSearchShortcut(e)) {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
@@ -575,22 +624,30 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [locked, lightbox, playerSource]);
+  }, [shellReady, lightbox, playerSource, unlockDialogOpen]);
 
   useEffect(() => {
     void auth
       .status()
       .then((s) => {
-        setLocked(!s.unlocked);
+        setAuthStatus(s);
         setUser(s.user ?? null);
+        if (s.preferences?.gridColumns) {
+          setGrid(albumColumns(s.preferences.gridColumns, window.innerWidth));
+        }
       })
       .catch(handleError);
   }, [handleError]);
 
+  const authUnlocked = Boolean(authStatus?.unlocked);
+  const authAllProtected = Boolean(authStatus?.allProtected);
+  const authGridColumns = authStatus?.preferences?.gridColumns;
+
   useEffect(() => {
-    if (locked === false) {
-      void archive.refresh().catch(handleError);
-      void curationController.loadSummary().catch(handleError);
+    if (!shellReady) return;
+    void archive.refresh().catch(handleError);
+    void curationController.loadSummary().catch(handleError);
+    if (authUnlocked) {
       void preferences
         .load()
         .then((s) => {
@@ -598,21 +655,38 @@ function App() {
           setGrid(albumColumns(s.gridColumns, window.innerWidth));
         })
         .catch(handleError);
+    } else {
+      setSettings(null);
+      if (authGridColumns) {
+        setGrid(albumColumns(authGridColumns, window.innerWidth));
+      }
     }
     return () => archive.stop();
-  }, [locked, archive, handleError]);
+  }, [
+    shellReady,
+    authUnlocked,
+    authAllProtected,
+    authGridColumns,
+    archive,
+    handleError,
+  ]);
 
   useEffect(() => {
-    const resize = () =>
-      setGrid(albumColumns(settings?.gridColumns || 4, window.innerWidth));
+    const cols =
+      settings?.gridColumns || authStatus?.preferences?.gridColumns || 4;
+    const resize = () => setGrid(albumColumns(cols, window.innerWidth));
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
-  }, [settings?.gridColumns]);
+  }, [settings?.gridColumns, authStatus?.preferences?.gridColumns]);
 
   const loadedAlbumRevRef = useRef(-1);
+  const activeRouteLock = useMemo(
+    () => getRouteLockState(route, authStatus, archiveData.series),
+    [route, authStatus, archiveData.series],
+  );
 
   useEffect(() => {
-    if (locked !== false) return;
+    if (!shellReady || activeRouteLock.locked) return;
     if (route.page !== 'album') return;
     const albumCacheKey = `album:${route.id}`;
     const cachedAlbum = pageCache.get<{
@@ -684,7 +758,11 @@ function App() {
       })
       .catch((e) => {
         if (cancelled) return;
-        navigate({ page: 'models' }, 'root');
+        if (e instanceof ApiError && e.status === 401 && e.locked) {
+          handleError(e);
+          return;
+        }
+        navigate(findFirstPublicRoute(authStatus, archiveData.series), 'root');
         handleError(e);
       })
       .finally(() => {
@@ -694,7 +772,10 @@ function App() {
       cancelled = true;
     };
   }, [
-    locked,
+    shellReady,
+    activeRouteLock.locked,
+    authStatus,
+    archiveData.series,
     route,
     album,
     scanRevision,
@@ -704,7 +785,34 @@ function App() {
     openLightbox,
   ]);
 
+  const handleUnlock = useCallback(() => {
+    setUnlockDialogOpen(false);
+    setRuntimeLock(null);
+    pageCache.clear();
+    void auth
+      .status()
+      .then(async (s) => {
+        setAuthStatus(s);
+        setUser(s.user ?? null);
+        if (s.preferences?.gridColumns) {
+          setGrid(albumColumns(s.preferences.gridColumns, window.innerWidth));
+        }
+        await Promise.all([
+          archive.refresh(),
+          curationController.loadSummary(),
+          s.unlocked ? preferences.load().then(setSettings) : Promise.resolve(),
+        ]);
+        setScanRevision((r) => r + 1);
+      })
+      .catch(handleError);
+  }, [archive, pageCache, handleError]);
+
   const scan = () => {
+    if (authStatus?.hasProtection && !authStatus.unlocked) {
+      setUnlockDialogOpen(true);
+      toast('Unlock PIN to refresh index');
+      return;
+    }
     setScanning(true);
     void archive
       .scan()
@@ -735,13 +843,50 @@ function App() {
   const lock = () => {
     void auth
       .lock()
-      .then(() => {
-        setLocked(true);
+      .then(async () => {
         setLightbox(null);
         setPlayerSource(null);
         setSearchOpen(false);
+        setBookModalOpen(false);
+        setBookModalDetail(null);
+        setAttachmentImageModal(null);
+        setSettings(null);
+        setLoadedModel(null);
+        setLoadedTitle(null);
+        setLoadedTimelineEvent(null);
+        setAlbum(null);
+        setRuntimeLock(null);
         pageCache.clear();
-        navigate({ page: 'series', id: '', view: 'models' }, 'root');
+        curationController.clearOverrides();
+        const nextAuth = await auth.status();
+        setAuthStatus(nextAuth);
+        setUser(nextAuth.user ?? null);
+        setMiniAudio((prev) => {
+          if (!prev) return null;
+          const cur = prev.queue[prev.currentIndex]?.item;
+          if (
+            cur &&
+            isSeriesLockedByAuth(nextAuth, {
+              id: cur.series,
+              domain: cur.domain || 'radio',
+            })
+          ) {
+            return null;
+          }
+          return prev;
+        });
+        if (nextAuth.allProtected && !nextAuth.unlocked) {
+          navigate({ page: 'series', id: '', view: 'models' }, 'root');
+          return;
+        }
+        const nextArchive = await client.series();
+        await archive.refresh();
+        await curationController.loadSummary();
+        setScanRevision((r) => r + 1);
+        const nextSeries = nextArchive.series;
+        if (getRouteLockState(route, nextAuth, nextSeries).locked) {
+          navigate(findFirstPublicRoute(nextAuth, nextSeries), 'root');
+        }
       })
       .catch(handleError);
   };
@@ -749,10 +894,18 @@ function App() {
   const save = (patch: Partial<Settings>) => {
     void preferences
       .save(patch)
-      .then((s) => {
+      .then(async (s) => {
         setSettings((prev) => ({ ...(prev || {}), ...s }));
         if (patch.gridColumns !== undefined)
           setGrid(albumColumns(s.gridColumns, window.innerWidth));
+        if (
+          patch.pinEnabled !== undefined ||
+          patch.pinScopes !== undefined ||
+          patch.pin !== undefined
+        ) {
+          const nextAuth = await auth.status();
+          setAuthStatus(nextAuth);
+        }
         toast.success('Saved');
       })
       .catch(handleError);
@@ -1002,6 +1155,18 @@ function App() {
     [],
   );
 
+  const openMediaItem = useCallback(
+    (item: CinemaItem, list?: CinemaItem[]) => {
+      const queue = list && list.length ? list : [item];
+      if (item.domain === 'radio') {
+        startAudioPlayback(item, queue, item.posterUrl);
+      } else {
+        openVideoPlayer({ kind: 'cinema', item, playlist: queue });
+      }
+    },
+    [startAudioPlayback, openVideoPlayer],
+  );
+
   const openModel = useCallback(
     (m: Model, seriesScope?: string) => {
       navigate({
@@ -1046,7 +1211,7 @@ function App() {
     [openLightbox],
   );
 
-  if (locked === null) {
+  if (authStatus === null) {
     return (
       <LoadingScreen
         label="Loading Folio"
@@ -1063,8 +1228,8 @@ function App() {
     );
   }
 
-  if (locked) {
-    return <PinView client={client} onUnlock={() => setLocked(false)} />;
+  if (fullScreenLocked) {
+    return <PinView client={client} onUnlock={handleUnlock} />;
   }
 
   const enabledSeries = archiveData.series.filter((s) => s.enabled);
@@ -1081,6 +1246,7 @@ function App() {
   const radioSeries = enabledSeries.filter((s) => s.domain === 'radio');
   const cinemaSeries = enabledSeries.filter((s) => s.domain === 'cinema');
   const timelineSeries = enabledSeries.filter((s) => s.domain === 'timeline');
+  const sidebarModel = buildSidebarModel(enabledSeries, authStatus);
   const defaultSeriesId =
     visualSeries[0]?.id || enabledSeries[0]?.id || 'studio';
   const activeSeriesId =
@@ -1108,11 +1274,30 @@ function App() {
                   : '';
   const activeSeries = enabledSeries.find((s) => s.id === activeSeriesId);
 
+  const moduleBarContext: {
+    domain: SeriesDomain;
+    series: Series[];
+  } | null =
+    route.page === 'cinema'
+      ? { domain: 'cinema', series: cinemaSeries }
+      : route.page === 'timeline'
+        ? { domain: 'timeline', series: timelineSeries }
+        : route.page === 'series' || route.page === 'models'
+          ? { domain: 'visual', series: visualSeries }
+          : route.page === 'books'
+            ? { domain: 'books', series: booksSeries }
+            : route.page === 'courses'
+              ? { domain: 'courses', series: coursesSeries }
+              : route.page === 'radio'
+                ? { domain: 'radio', series: radioSeries }
+                : null;
+
   const trail: { href?: string; label: string }[] = [];
   if (route.page === 'models') {
-    trail.push({ label: 'Models' });
+    trail.push({ label: 'Galleries' });
+    trail.push({ label: 'All Models' });
   } else if (route.page === 'series') {
-    trail.push({ label: activeSeries?.name || 'Archive' });
+    trail.push({ label: activeSeries?.name || 'Galleries' });
   } else if (route.page === 'books') {
     trail.push({ label: activeSeries?.name || 'Books' });
   } else if (route.page === 'courses') {
@@ -1122,7 +1307,7 @@ function App() {
   } else if (route.page === 'cinema') {
     trail.push({ label: activeSeries?.name || 'Cinema' });
   } else if (route.page === 'timeline') {
-    trail.push({ label: activeSeries?.name || 'Timeline' });
+    trail.push({ label: activeSeries?.name || 'Moments' });
     if (route.year !== undefined) {
       trail.push({ label: String(route.year) });
     }
@@ -1139,7 +1324,7 @@ function App() {
       });
       trail.push({ label: loadedTimelineEvent.event.title });
     } else {
-      trail.push({ label: 'Timeline' });
+      trail.push({ label: 'Moments' });
     }
   } else if (route.page === 'title') {
     if (loadedTitle?.title.id === route.id) {
@@ -1182,7 +1367,7 @@ function App() {
         }),
       });
     } else {
-      trail.push({ label: 'Models', href: formatRoute({ page: 'models' }) });
+      trail.push({ label: 'Galleries', href: formatRoute({ page: 'models' }) });
     }
     if (loadedModel?.model.id === route.id) {
       trail.push({ label: loadedModel.model.name });
@@ -1204,9 +1389,9 @@ function App() {
       label: album.number === null ? album.title : issue(album.number),
     });
   } else if (route.page === 'likes') {
-    trail.push({ label: 'Likes' });
+    trail.push({ label: 'Favorites' });
   } else if (route.page === 'marks') {
-    trail.push({ label: 'Marks' });
+    trail.push({ label: 'Bookmarks' });
   } else if (route.page === 'search') {
     trail.push({ label: 'Search' });
   } else if (route.page === 'settings') {
@@ -1256,8 +1441,16 @@ function App() {
   const currentTrail = trail[trail.length - 1];
   const ancestorTrail = trail.slice(0, -1);
 
-  const displayName = user?.name || 'Studio Operator';
-  const displayEmail = user?.email || 'Cloudflare Access';
+  const displayName = user?.name || 'Archive Owner';
+  const displayEmail = user?.email || 'Personal Archive';
+  const isProtectedAndLocked = Boolean(
+    authStatus.hasProtection && !authStatus.unlocked,
+  );
+  const inlineLockState = activeRouteLock.locked
+    ? activeRouteLock
+    : runtimeLock
+      ? { locked: true, ...runtimeLock }
+      : null;
 
   const userAvatar = (
     <Avatar>
@@ -1273,7 +1466,7 @@ function App() {
   );
 
   const renderSidebar = (inDrawer: boolean) => (
-    <Sidebar resizable={!inDrawer} aria-label="Studio sidebar">
+    <Sidebar resizable={!inDrawer} aria-label="Folio sidebar">
       <SidebarHeader>
         <SidebarBrand
           logo={
@@ -1311,172 +1504,101 @@ function App() {
         </SidebarSearch>
       </div>
 
-      <SidebarNav aria-label="Studio navigation">
-        {booksSeries.length > 0 && (
-          <SidebarGroup label="Books" count={booksSeries.length}>
-            {booksSeries.map((item) => (
+      <SidebarNav aria-label="Primary navigation">
+        {sidebarModel.media.length > 0 && (
+          <SidebarGroup label="Media">
+            {sidebarModel.media.map((entry) => (
               <SidebarItem
-                key={item.id}
-                icon={
-                  <BookOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+                key={entry.domain}
+                icon={moduleIcon(entry.domain)}
+                label={entry.label}
+                count={entry.locked ? undefined : entry.count}
+                badge={
+                  entry.locked ? (
+                    <Lock
+                      size={12}
+                      strokeWidth={1.75}
+                      className="sidebar-lock-icon"
+                      aria-label={`${entry.label} is PIN protected`}
+                    />
+                  ) : entry.partialLock ? (
+                    <Lock
+                      size={11}
+                      strokeWidth={1.75}
+                      className="sidebar-lock-icon partial"
+                      aria-label={`${entry.label} has PIN protected libraries`}
+                    />
+                  ) : undefined
                 }
-                label={item.name}
-                count={item.books || 0}
-                active={activeSeriesId === item.id && route.page === 'books'}
-                onClick={() => navigate({ page: 'books', id: item.id }, 'root')}
+                active={isRouteInDomain(route, entry.domain, enabledSeries)}
+                onClick={() => navigate(entry.targetRoute, 'root')}
               />
             ))}
           </SidebarGroup>
         )}
 
-        {coursesSeries.length > 0 && (
-          <SidebarGroup label="Courses" count={coursesSeries.length}>
-            {coursesSeries.map((item) => (
+        {sidebarModel.knowledge.length > 0 && (
+          <SidebarGroup label="Knowledge">
+            {sidebarModel.knowledge.map((entry) => (
               <SidebarItem
-                key={item.id}
-                icon={
-                  <GraduationCap
-                    size={16}
-                    strokeWidth={1.5}
-                    aria-hidden="true"
-                  />
+                key={entry.domain}
+                icon={moduleIcon(entry.domain)}
+                label={entry.label}
+                count={entry.locked ? undefined : entry.count}
+                badge={
+                  entry.locked ? (
+                    <Lock
+                      size={12}
+                      strokeWidth={1.75}
+                      className="sidebar-lock-icon"
+                      aria-label={`${entry.label} is PIN protected`}
+                    />
+                  ) : entry.partialLock ? (
+                    <Lock
+                      size={11}
+                      strokeWidth={1.75}
+                      className="sidebar-lock-icon partial"
+                      aria-label={`${entry.label} has PIN protected libraries`}
+                    />
+                  ) : undefined
                 }
-                label={item.name}
-                count={item.titles || 0}
-                active={
-                  activeSeriesId === item.id &&
-                  (route.page === 'courses' || route.page === 'course_title')
-                }
-                onClick={() =>
-                  navigate({ page: 'courses', id: item.id }, 'root')
-                }
+                active={isRouteInDomain(route, entry.domain, enabledSeries)}
+                onClick={() => navigate(entry.targetRoute, 'root')}
               />
             ))}
           </SidebarGroup>
         )}
 
-        {radioSeries.length > 0 && (
-          <SidebarGroup label="Radio" count={radioSeries.length}>
-            {radioSeries.map((item) => (
-              <SidebarItem
-                key={item.id}
-                icon={<Radio size={16} strokeWidth={1.5} aria-hidden="true" />}
-                label={item.name}
-                count={item.titles || 0}
-                active={
-                  activeSeriesId === item.id &&
-                  (route.page === 'radio' || route.page === 'radio_title')
-                }
-                onClick={() => navigate({ page: 'radio', id: item.id }, 'root')}
-              />
-            ))}
-          </SidebarGroup>
-        )}
-
-        {cinemaSeries.length > 0 && (
-          <SidebarGroup label="Cinema" count={cinemaSeries.length}>
-            {cinemaSeries.map((item) => (
-              <SidebarItem
-                key={item.id}
-                icon={cinemaPresetIcon(item.uiPreset)}
-                label={item.name}
-                count={item.titles || 0}
-                active={
-                  activeSeriesId === item.id &&
-                  (route.page === 'cinema' || route.page === 'title')
-                }
-                onClick={() =>
-                  navigate({ page: 'cinema', id: item.id }, 'root')
-                }
-              />
-            ))}
-          </SidebarGroup>
-        )}
-
-        {timelineSeries.length > 0 && (
-          <SidebarGroup label="Timeline" count={timelineSeries.length}>
-            {timelineSeries.map((item) => (
-              <SidebarItem
-                key={item.id}
-                icon={
-                  <Calendar size={16} strokeWidth={1.5} aria-hidden="true" />
-                }
-                label={item.name}
-                count={item.timelineEvents || 0}
-                active={
-                  activeSeriesId === item.id &&
-                  (route.page === 'timeline' || route.page === 'timeline_event')
-                }
-                onClick={() =>
-                  navigate(
-                    { page: 'timeline', id: item.id, view: 'waterfall' },
-                    'root',
-                  )
-                }
-              />
-            ))}
-          </SidebarGroup>
-        )}
-
-        <SidebarGroup label="Photos" count={visualSeries.length + 1}>
-          <SidebarItem
-            icon={<Users size={16} strokeWidth={1.5} aria-hidden="true" />}
-            label="All Models"
-            count={archiveData.stats.models}
-            active={
-              route.page === 'models' ||
-              (route.page === 'model' && !route.series)
-            }
-            onClick={() => navigate({ page: 'models' }, 'root')}
-          />
-          {visualSeries.map((item) => (
-            <SidebarItem
-              key={item.id}
-              icon={<Camera size={16} strokeWidth={1.5} aria-hidden="true" />}
-              label={item.name}
-              count={item.models}
-              active={
-                activeSeriesId === item.id &&
-                (route.page === 'series' ||
-                  route.page === 'model' ||
-                  route.page === 'album')
-              }
-              onClick={() =>
-                navigate(
-                  { page: 'series', id: item.id, view: 'models' },
-                  'root',
-                )
-              }
-            />
-          ))}
-        </SidebarGroup>
-
-        <SidebarGroup label="Studio">
+        <SidebarGroup label="Personal">
           <SidebarItem
             icon={<Heart size={16} strokeWidth={1.5} aria-hidden="true" />}
-            label="Likes"
+            label="Favorites"
             count={curationSummary.likes.total}
             active={route.page === 'likes'}
             onClick={() => navigate({ page: 'likes' }, 'root')}
           />
           <SidebarItem
             icon={<Bookmark size={16} strokeWidth={1.5} aria-hidden="true" />}
-            label="Marks"
+            label="Bookmarks"
             count={curationSummary.marks.total}
             active={route.page === 'marks'}
             onClick={() => navigate({ page: 'marks' }, 'root')}
-          />
-          <SidebarItem
-            icon={<Search size={16} strokeWidth={1.5} aria-hidden="true" />}
-            label="Search"
-            active={route.page === 'search'}
-            onClick={() => navigate({ page: 'search', q: '' }, 'root')}
           />
           <SidebarItem
             icon={
               <SettingsIcon size={16} strokeWidth={1.5} aria-hidden="true" />
             }
             label="Settings"
+            badge={
+              isProtectedAndLocked ? (
+                <Lock
+                  size={12}
+                  strokeWidth={1.75}
+                  className="sidebar-lock-icon"
+                  aria-label="Settings is PIN protected"
+                />
+              ) : undefined
+            }
             active={route.page === 'settings'}
             onClick={() => navigate({ page: 'settings' }, 'root')}
           />
@@ -1489,8 +1611,23 @@ function App() {
           email={displayEmail}
           avatar={userAvatar}
           tooltip={displayName}
-          signOutLabel="Lock archive"
-          onSignOut={lock}
+          signOutLabel={
+            authStatus.hasProtection
+              ? authStatus.unlocked
+                ? 'Lock protected'
+                : 'Unlock PIN'
+              : undefined
+          }
+          onSignOut={
+            authStatus.hasProtection
+              ? authStatus.unlocked
+                ? lock
+                : () => {
+                    setDrawerOpen(false);
+                    setUnlockDialogOpen(true);
+                  }
+              : undefined
+          }
         />
       </SidebarFooter>
     </Sidebar>
@@ -1573,7 +1710,24 @@ function App() {
                 className="folio-island"
                 data-restored={nav.restored ? 'true' : undefined}
               >
-                {route.page === 'series' ? (
+                {moduleBarContext && (
+                  <ModuleBar
+                    domain={moduleBarContext.domain}
+                    series={moduleBarContext.series}
+                    route={route}
+                    authStatus={authStatus}
+                    totalModels={archiveData.stats.models}
+                    onSelectRoute={(next) => navigate(next, 'root')}
+                  />
+                )}
+                {inlineLockState ? (
+                  <PinView
+                    inline
+                    client={client}
+                    scopeLabel={inlineLockState.label}
+                    onUnlock={handleUnlock}
+                  />
+                ) : route.page === 'series' ? (
                   <ArchiveView
                     key={route.id || defaultSeriesId}
                     client={client}
@@ -1853,13 +2007,16 @@ function App() {
                     key={route.page}
                     action={route.page === 'likes' ? 'like' : 'mark'}
                     client={client}
+                    authStatus={authStatus}
                     scanRevision={scanRevision}
                     pageCache={pageCache}
                     onBack={handleBack}
                     backLabel={backLabel}
+                    onRequestUnlock={() => setUnlockDialogOpen(true)}
                     onOpenSeries={(s) => openSeries(s, 'push')}
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
+                    onPlayMediaItem={openMediaItem}
                     onOpenBook={openBookDetail}
                     onOpenTimelineEvent={openTimelineEvent}
                     onOpenTimelineAsset={openTimelineAssetAny}
@@ -1877,23 +2034,32 @@ function App() {
                   />
                 ) : route.page === 'search' ? (
                   <SearchView
-                    key={`${route.q}:${route.type || ''}`}
+                    key={`${route.q}:${route.domain || ''}:${route.type || ''}`}
                     client={client}
                     query={route.q}
+                    initialDomain={route.domain}
                     initialType={route.type}
+                    authStatus={authStatus}
                     scanRevision={scanRevision}
                     pageCache={pageCache}
                     onBack={handleBack}
                     backLabel={backLabel}
-                    onUpdateRoute={(q, type) =>
+                    onRequestUnlock={() => setUnlockDialogOpen(true)}
+                    onUpdateRoute={(q, domain, type) =>
                       navigate(
-                        { page: 'search', q, ...(type ? { type } : {}) },
+                        {
+                          page: 'search',
+                          q,
+                          ...(domain ? { domain } : {}),
+                          ...(type ? { type } : {}),
+                        },
                         'replace',
                       )
                     }
                     onOpenSeries={(s) => openSeries(s, 'push')}
                     onOpenModel={(m) => openModel(m)}
                     onOpenTitle={openTitle}
+                    onPlayMediaItem={openMediaItem}
                     onOpenBook={openBookDetail}
                     onOpenTimelineEvent={openTimelineEvent}
                     onOpenTimelineAsset={openTimelineAssetAny}
@@ -1943,6 +2109,7 @@ function App() {
         onSelectSeries={(s) => openSeries(s, 'push')}
         onSelectModel={(m) => openModel(m)}
         onSelectTitle={openTitle}
+        onSelectMediaItem={(item) => openMediaItem(item, [item])}
         onSelectBook={openBookDetail}
         onSelectTimelineEvent={(ev) => openTimelineEvent(ev.id)}
         onSelectTimelineAsset={openTimelineAssetAny}
@@ -1952,8 +2119,26 @@ function App() {
         }}
         onSelectImage={openImageList}
         onViewAll={(q) => navigate({ page: 'search', q })}
+        onRequestUnlock={() => setUnlockDialogOpen(true)}
         onError={handleError}
       />
+
+      <Dialog open={unlockDialogOpen} onOpenChange={setUnlockDialogOpen}>
+        <DialogContent className="pin-dialog">
+          <DialogHeader className="sr-only">
+            <DialogTitle>Unlock protected modules</DialogTitle>
+            <DialogDescription>
+              Enter your PIN to access protected modules in this session.
+            </DialogDescription>
+          </DialogHeader>
+          <PinView
+            inline
+            client={client}
+            scopeLabel="Protected Modules"
+            onUnlock={handleUnlock}
+          />
+        </DialogContent>
+      </Dialog>
 
       {playerSource && (
         <CinemaPlayer
@@ -2015,7 +2200,11 @@ function App() {
           photos={lightbox.photos}
           index={lightbox.index}
           playing={lightbox.playing}
-          interval={settings?.slideInterval || 3}
+          interval={
+            settings?.slideInterval ||
+            authStatus.preferences?.slideInterval ||
+            3
+          }
           onOpenAlbum={
             lightbox.allowOpenAlbum
               ? lightbox.openContainerKind === 'timeline_event'
