@@ -772,11 +772,13 @@ export function CurationView({
         {loading && !data.items.length ? (
           <Loading
             variant={
-              gridPreset === 'photo'
-                ? 'photo'
-                : gridPreset === 'cinema'
-                  ? 'cinema'
-                  : 'gallery'
+              subType === 'book'
+                ? 'book'
+                : gridPreset === 'photo'
+                  ? 'photo'
+                  : gridPreset === 'cinema'
+                    ? 'cinema'
+                    : 'gallery'
             }
             columns={grid.columns}
             gridStyle={grid.gridStyle}

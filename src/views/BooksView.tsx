@@ -598,7 +598,7 @@ export function BooksView({
 
         {indexing || (loading && result.items.length === 0) ? (
           <Loading
-            variant="cinema"
+            variant="book"
             columns={grid.columns}
             gridStyle={grid.gridStyle}
           />

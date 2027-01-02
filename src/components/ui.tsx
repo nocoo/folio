@@ -491,7 +491,8 @@ export function Hint({
   );
 }
 
-export type LoadingVariant = 'gallery' | 'cinema' | 'timeline_event' | 'photo';
+export type LoadingVariant =
+  'gallery' | 'cinema' | 'book' | 'timeline_event' | 'photo';
 
 export function Loading({
   columns = 4,
@@ -528,6 +529,37 @@ export function Loading({
             <LayerCard.Footer className="cinema-card-footer">
               <Skeleton height={12} width="46%" />
               <Skeleton height={11} width={44} />
+            </LayerCard.Footer>
+          </LayerCard>
+        ))}
+      </div>
+    );
+  }
+
+  if (variant === 'book') {
+    return (
+      <div
+        className="books-grid skeleton-grid"
+        style={gridStyle}
+        role="status"
+        aria-label="Loading books"
+      >
+        {Array.from({ length: count }, (_, i) => (
+          <LayerCard
+            key={i}
+            padding="none"
+            className="gallery-card"
+            aria-hidden="true"
+          >
+            <LayerCard.Body className="gallery-card-body">
+              <Skeleton variant="block" className="skeleton-cover" />
+              <div className="model-info skeleton-info">
+                <Skeleton height={14} width="70%" />
+                <Skeleton height={11} width="48%" />
+              </div>
+            </LayerCard.Body>
+            <LayerCard.Footer className="gallery-card-footer">
+              <Skeleton height={11} width="40%" />
             </LayerCard.Footer>
           </LayerCard>
         ))}
