@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input } from '@nocoo/basalt';
+import { Button, Input, Spinner } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
+import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import {
   Film,
   GraduationCap,
   HardDrive,
   Layers,
-  RefreshCw,
   Search,
   X,
 } from '@nocoo/basalt/icons';
@@ -24,6 +24,7 @@ import {
   emptyPage,
   formatBytes,
   parseSortValue,
+  plural,
   remapPageForSize,
 } from '../viewmodels';
 import {
@@ -31,9 +32,11 @@ import {
   Choice,
   CurationActions,
   FolioPageHeader,
+  HorizontalScrollStrip,
   Loading,
   PageBar,
   SortControl,
+  type StatStripItem,
   format,
 } from '../components/ui';
 import { CinemaCard } from '../components/cinema-ui';
@@ -254,37 +257,47 @@ export function CoursesView({
     onError,
   ]);
 
-  const statsStripItems = useMemo(
+  const indexing = archive.scanning && !archive.ready;
+  const courseCount = facets?.total ?? active?.titles ?? result.total;
+  const statsStripItems = useMemo<StatStripItem[]>(
     () => [
       {
         key: 'courses',
-        icon: <GraduationCap size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Courses',
-        value: format(facets?.total ?? active?.titles ?? result.total),
         core: true,
+        icon: <GraduationCap size={12} strokeWidth={1.6} />,
+        label: plural(courseCount, 'course'),
+        title: 'Courses',
+        value: format(courseCount),
       },
       {
         key: 'lessons',
-        icon: <Film size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Lessons',
-        value: format(active?.mediaItems ?? 0),
         core: true,
-      },
-      {
-        key: 'chapters',
-        icon: <Layers size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Chapters',
-        value: format(active?.seasons ?? 0),
+        icon: <Film size={12} strokeWidth={1.6} />,
+        label: plural(active?.mediaItems ?? 0, 'lesson'),
+        title: 'Lessons',
+        value: format(active?.mediaItems ?? 0),
       },
       {
         key: 'size',
-        icon: <HardDrive size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Size',
-        value: formatBytes(active?.sizeBytes ?? 0),
         core: true,
+        icon: <HardDrive size={12} strokeWidth={1.6} />,
+        label: formatBytes(active?.sizeBytes ?? 0),
+        title: 'Storage',
+        value: formatBytes(active?.sizeBytes ?? 0),
       },
+      ...(active?.seasons
+        ? [
+            {
+              key: 'chapters',
+              icon: <Layers size={12} strokeWidth={1.6} />,
+              label: plural(active.seasons, 'chapter'),
+              title: 'Chapters',
+              value: format(active.seasons),
+            },
+          ]
+        : []),
     ],
-    [facets, active, result.total],
+    [courseCount, active],
   );
 
   const hasFilters = Boolean(
@@ -298,157 +311,186 @@ export function CoursesView({
   };
 
   return (
-    <div className="page-stack view-enter">
+    <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title={active?.name || 'Courses'}
+        stats={statsStripItems}
+        statsLoading={indexing}
+        statsTitle={active?.name || 'Courses'}
         onBack={onBack}
         backLabel={backLabel}
-        stats={statsStripItems}
-        maxInlineStats={4}
-        statsTitle={active?.name || 'Courses'}
         actions={
-          <div className="header-actions-row">
-            {active && (
-              <CurationActions
-                kind="series"
-                id={active.id}
-                title={active.name}
-                liked={active.liked}
-                marked={active.marked}
-              />
-            )}
-            <Button
-              type="button"
+          active ? (
+            <CurationActions
+              kind="series"
+              id={active.id}
+              title={active.name}
+              liked={active.liked}
+              marked={active.marked}
               variant="outline"
-              size="sm"
-              loading={archive.scanning}
-              icon={
-                <RefreshCw size={14} strokeWidth={1.6} aria-hidden="true" />
-              }
-              onClick={onScan}
+            />
+          ) : null
+        }
+        filters={
+          <div className="archive-filters">
+            <HorizontalScrollStrip
+              className="filters-strip"
+              trackClassName="filters-row"
+              syncKey={`${hasFilters}`}
             >
-              Rescan
-            </Button>
+              <div className="search-field">
+                <Search
+                  size={14}
+                  strokeWidth={1.5}
+                  className="search-icon"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  size="sm"
+                  aria-label="Search courses"
+                  placeholder="Search courses or lessons…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                {search && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="search-clear"
+                    aria-label="Clear search"
+                    onClick={() => setSearch('')}
+                  >
+                    <X size={13} strokeWidth={1.5} aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+
+              <Choice
+                label="Curation"
+                className="filter-select"
+                size="sm"
+                value={curationFilter}
+                change={setCurationFilter}
+                options={[
+                  { value: 'all', label: 'All items' },
+                  { value: 'liked', label: 'Favorites' },
+                  { value: 'marked', label: 'Bookmarks' },
+                ]}
+              />
+
+              <SortControl
+                label="Sort courses"
+                size="sm"
+                fields={COURSE_SORT_FIELDS}
+                value={sort}
+                onChange={setSort}
+              />
+
+              {hasFilters && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={clearFilters}
+                >
+                  Reset
+                </Button>
+              )}
+            </HorizontalScrollStrip>
+
+            <AlphabetBar value={letter} onChange={setLetter} />
           </div>
         }
       />
 
-      <div className="toolbar">
-        <div className="search-field">
-          <Search
-            size={15}
-            strokeWidth={1.6}
-            className="search-field-icon"
-            aria-hidden="true"
-          />
-          <Input
-            aria-label="Search courses"
-            placeholder="Search courses or lessons…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="search-field-input"
-          />
-          {search && (
-            <button
-              type="button"
-              className="search-field-clear"
-              aria-label="Clear search"
-              onClick={() => setSearch('')}
-            >
-              <X size={14} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-
-        <Choice
-          label="Curation"
-          value={curationFilter}
-          change={setCurationFilter}
-          options={[
-            { value: 'all', label: 'All' },
-            { value: 'liked', label: 'Liked' },
-            { value: 'marked', label: 'Marked' },
-          ]}
+      <section className="gallery-section">
+        <SectionRule
+          title={
+            indexing || loading
+              ? active?.name || 'Courses'
+              : plural(result.total, 'course')
+          }
+          actions={
+            archive.scanning && archive.ready ? (
+              <div className="section-rule-actions">
+                <span className="scan-status" role="status">
+                  <Spinner size="sm" /> Updating
+                </span>
+                <PageBar
+                  placement="top"
+                  compact
+                  value={result}
+                  change={setPage}
+                />
+              </div>
+            ) : (
+              <PageBar
+                placement="top"
+                compact
+                value={result}
+                change={setPage}
+              />
+            )
+          }
         />
 
-        <SortControl
-          label="Sort courses"
-          fields={COURSE_SORT_FIELDS}
-          value={sort}
-          onChange={setSort}
-        />
-
-        {hasFilters && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={clearFilters}
+        {indexing || (loading && result.items.length === 0) ? (
+          <Loading
+            variant="cinema"
+            columns={grid.columns}
+            gridStyle={grid.gridStyle}
+          />
+        ) : result.items.length === 0 ? (
+          <Empty
+            className="empty"
+            icon={
+              <GraduationCap size={32} strokeWidth={1.5} aria-hidden="true" />
+            }
+            title={hasFilters ? 'No matching courses' : 'No courses indexed'}
+            description={
+              hasFilters
+                ? 'Try clearing filters or searching another course name.'
+                : 'Add course folders under courses/ and run a scan.'
+            }
+            action={
+              hasFilters ? (
+                <Button variant="outline" size="sm" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              ) : (
+                <Button variant="outline" size="sm" onClick={onScan}>
+                  Scan library
+                </Button>
+              )
+            }
+          />
+        ) : (
+          <div
+            className="model-grid cinema-grid"
+            style={grid.gridStyle}
+            data-refreshing={loading ? 'true' : undefined}
           >
-            Reset
-          </Button>
+            {result.items.map((item) => (
+              <CinemaCard
+                key={item.id}
+                item={item}
+                onOpen={() => onOpenTitle(item)}
+              />
+            ))}
+          </div>
         )}
-      </div>
+      </section>
 
-      <AlphabetBar value={letter} onChange={setLetter} />
-
-      {result.total > 0 && (
-        <PageBar
-          value={result}
-          placement="top"
-          change={(p) => {
-            setPage(p);
-            onScrollTop();
-          }}
-        />
-      )}
-
-      {loading && result.items.length === 0 ? (
-        <Loading variant="cinema" columns={grid.columns} />
-      ) : result.items.length === 0 ? (
-        <Empty
-          icon={
-            <GraduationCap size={28} strokeWidth={1.4} aria-hidden="true" />
-          }
-          title={hasFilters ? 'No matching courses' : 'No courses indexed'}
-          description={
-            hasFilters
-              ? 'Try clearing filters or searching another course name.'
-              : 'Add course folders under courses/ and run a scan.'
-          }
-          action={
-            hasFilters ? (
-              <Button variant="outline" size="sm" onClick={clearFilters}>
-                Clear filters
-              </Button>
-            ) : undefined
-          }
-        />
-      ) : (
-        <div
-          className="cinema-grid"
-          style={{ '--grid-cols': grid.columns } as React.CSSProperties}
-        >
-          {result.items.map((item) => (
-            <CinemaCard
-              key={item.id}
-              item={item}
-              onOpen={() => onOpenTitle(item)}
-            />
-          ))}
-        </div>
-      )}
-
-      {result.pages > 1 && (
-        <PageBar
-          value={result}
-          placement="bottom"
-          change={(p) => {
-            setPage(p);
-            onScrollTop();
-          }}
-        />
-      )}
+      <PageBar
+        value={result}
+        placement="bottom"
+        change={(p) => {
+          setPage(p);
+          onScrollTop();
+        }}
+      />
     </div>
   );
 }

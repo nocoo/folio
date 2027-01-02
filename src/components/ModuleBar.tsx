@@ -7,6 +7,7 @@ import {
   isSeriesLockedByAuth,
   moduleLabel,
 } from '../viewmodels';
+import { HorizontalScrollStrip } from './ui';
 
 function seriesItemCount(s: Series): number {
   const domain = s.domain || 'visual';
@@ -53,7 +54,12 @@ export function ModuleBar({
       className="module-subnav"
       aria-label={`${moduleLabel(domain)} libraries`}
     >
-      <div className="module-subnav-track" role="tablist">
+      <HorizontalScrollStrip
+        className="module-subnav-strip"
+        trackClassName="module-subnav-track"
+        role="tablist"
+        syncKey={`${domain}:${series.length}:${activeSeriesId}:${route.page}`}
+      >
         {showAllModels && (
           <button
             type="button"
@@ -113,7 +119,7 @@ export function ModuleBar({
             </button>
           );
         })}
-      </div>
+      </HorizontalScrollStrip>
     </nav>
   );
 }

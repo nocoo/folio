@@ -82,14 +82,6 @@ export function BookCover({
             {book.author && (
               <span className="book-spine-author">{book.author}</span>
             )}
-            <div className="book-spine-footer">
-              <span className="book-spine-fmt">
-                {formatBookFormatLabel(book.primaryFormat)}
-              </span>
-              <span className="book-spine-vols">
-                {formatBookVolumeSummary(book)}
-              </span>
-            </div>
           </div>
         </div>
       )}
@@ -116,26 +108,29 @@ export function BookCard({
   onClick: () => void;
 }) {
   return (
-    <LayerCard className="folio-card book-card">
-      <button
-        type="button"
-        className="card-hit"
-        onClick={onClick}
-        aria-label={`Open book ${book.title}`}
-      >
-        <div className="card-media book-card-media">
+    <LayerCard padding="none" className="gallery-card book-card">
+      <LayerCard.Body className="gallery-card-body">
+        <button
+          type="button"
+          className="card-media book-card-media"
+          onClick={onClick}
+          aria-label={`Open book ${book.title}`}
+        >
           <BookCover book={book} size="card" />
-        </div>
-        <div className="card-body">
-          <div className="card-title-row">
-            <span className="card-title" title={book.title}>
-              {book.title}
-            </span>
-          </div>
-          <div className="card-sub">
-            <span>{book.category}</span>
-            {book.author ? <span>· {book.author}</span> : null}
-          </div>
+        </button>
+        <div className="model-info">
+          <button
+            type="button"
+            className="card-title"
+            onClick={onClick}
+            title={book.title}
+          >
+            <h2>{book.title}</h2>
+          </button>
+          <p className="card-subtitle" title={book.author || book.category}>
+            {book.category}
+            {book.author ? ` · ${book.author}` : ''}
+          </p>
           {(book.note ?? book.markNote) && (
             <p
               className="card-bookmark-note"
@@ -145,8 +140,8 @@ export function BookCard({
             </p>
           )}
         </div>
-      </button>
-      <div className="card-foot">
+      </LayerCard.Body>
+      <LayerCard.Footer className="gallery-card-footer">
         <span className="card-meta">
           {formatBookVolumeSummary(book)} · {formatBytes(book.sizeBytes)}
         </span>
@@ -157,8 +152,9 @@ export function BookCard({
           liked={book.liked}
           marked={book.marked}
           note={book.note ?? book.markNote ?? null}
+          stopPropagation
         />
-      </div>
+      </LayerCard.Footer>
     </LayerCard>
   );
 }
@@ -179,7 +175,10 @@ export function BookDetailModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="book-detail-dialog">
+      <DialogContent
+        className="book-detail-dialog"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
         {loading && !book ? (
           <div className="book-detail-loading">Loading book details…</div>
         ) : book ? (

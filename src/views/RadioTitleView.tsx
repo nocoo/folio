@@ -15,6 +15,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FolderOpen,
   HardDrive,
   Headphones,
   Image as ImageIcon,
@@ -41,7 +42,12 @@ import {
   plural,
   resolveResumeCandidate,
 } from '../viewmodels';
-import { CurationActions, ModelSkeleton, format } from '../components/ui';
+import {
+  CinemaTitleSkeleton,
+  CurationActions,
+  HorizontalScrollStrip,
+  format,
+} from '../components/ui';
 import { CinemaPoster } from '../components/cinema-ui';
 import { useCurationController } from '../components/curation-context';
 
@@ -148,7 +154,7 @@ export function RadioTitleView({
     });
   }, [detail, seasonTab]);
 
-  if (loading && !detail) return <ModelSkeleton />;
+  if (loading && !detail) return <CinemaTitleSkeleton />;
   if (!detail) return null;
 
   const { title, seasons, items } = detail;
@@ -168,6 +174,37 @@ export function RadioTitleView({
     '--poster-glow-b': heroTheme.glowB,
     '--poster-accent': heroTheme.accent,
   } as CSSProperties;
+
+  const heroStats = [
+    ...(seasons.length > 0
+      ? [
+          {
+            label: 'Seasons',
+            value: format(seasons.length),
+            icon: <Layers size={14} strokeWidth={1.6} aria-hidden="true" />,
+          },
+        ]
+      : []),
+    {
+      label: 'Episodes',
+      value: format(items.length),
+      icon: <Headphones size={14} strokeWidth={1.6} aria-hidden="true" />,
+    },
+    ...((detail.attachments?.length || 0) > 0
+      ? [
+          {
+            label: 'Notes',
+            value: format(detail.attachments!.length),
+            icon: <Paperclip size={14} strokeWidth={1.6} aria-hidden="true" />,
+          },
+        ]
+      : []),
+    {
+      label: 'Size',
+      value: formatBytes(title.sizeBytes),
+      icon: <HardDrive size={14} strokeWidth={1.6} aria-hidden="true" />,
+    },
+  ];
 
   const renderEpisodeList = (list: CinemaItem[]) =>
     list.length ? (
@@ -192,6 +229,7 @@ export function RadioTitleView({
           return (
             <LayerCard
               key={item.id}
+              padding="none"
               className={`radio-episode-row${isCurrent ? ' is-playing' : ''}`}
             >
               <div className="radio-episode-main">
@@ -199,6 +237,7 @@ export function RadioTitleView({
                   type="button"
                   variant={isCurrent ? 'default' : 'outline'}
                   size="icon-sm"
+                  className="radio-episode-play-btn"
                   aria-label={`Play ${item.title}`}
                   onClick={() =>
                     onPlayAudio(item, items, title.posterUrl || null)
@@ -221,7 +260,7 @@ export function RadioTitleView({
                     <span className="radio-episode-idx">
                       {ep.code || `#${item.partIndex}`}
                     </span>
-                    <strong className="radio-episode-title">
+                    <strong className="radio-episode-title" title={item.title}>
                       {item.title}
                     </strong>
                     {isCurrent && (
@@ -347,56 +386,78 @@ export function RadioTitleView({
       </div>
     ) : (
       <Empty
-        icon={<Radio size={24} strokeWidth={1.4} aria-hidden="true" />}
+        className="empty"
+        icon={<Radio size={32} strokeWidth={1.5} aria-hidden="true" />}
         title="No matching episodes"
         description="Try another filter keyword."
       />
     );
 
+  const filterSearchField = (
+    <div className="search-field cinema-item-search">
+      <Search
+        size={14}
+        strokeWidth={1.5}
+        className="search-icon"
+        aria-hidden="true"
+      />
+      <Input
+        type="search"
+        size="sm"
+        aria-label="Filter episodes"
+        placeholder="Filter episodes…"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+      />
+      {filter && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="search-clear"
+          aria-label="Clear filter"
+          onClick={() => setFilter('')}
+        >
+          <X size={13} strokeWidth={1.5} aria-hidden="true" />
+        </Button>
+      )}
+    </div>
+  );
+
   return (
-    <div className="page-stack view-enter">
-      <div className="cinema-hero" style={heroVars}>
-        {onBack && (
+    <div className="page-stack view-enter cinema-detail-page">
+      {onBack && (
+        <div className="cinema-detail-topbar">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="cinema-hero-back"
-            icon={<ArrowLeft size={14} strokeWidth={1.6} aria-hidden="true" />}
+            className="cinema-back-btn"
+            icon={<ArrowLeft size={15} strokeWidth={1.7} aria-hidden="true" />}
             onClick={onBack}
           >
             {backLabel || 'Back'}
           </Button>
-        )}
+          <span className="cinema-detail-crumb">{title.seriesName}</span>
+        </div>
+      )}
 
-        <div className="cinema-hero-main">
-          <div className="cinema-hero-poster">
+      <LayerCard padding="none" className="cinema-hero" style={heroVars}>
+        <div className="cinema-hero-ambient" aria-hidden="true" />
+
+        <div className="cinema-hero-inner">
+          <div className="cinema-hero-poster-col">
             <CinemaPoster item={title} size="hero" showBilling={false} />
           </div>
 
-          <div className="cinema-hero-info">
-            <div className="cinema-hero-badges">
-              <Badge variant="outline">{title.seriesName}</Badge>
-              {seasons.length > 0 && (
-                <Badge variant="outline">
-                  <Layers size={12} strokeWidth={1.6} aria-hidden="true" />{' '}
-                  {plural(seasons.length, 'season')}
-                </Badge>
-              )}
-              <Badge variant="outline">
-                <Headphones size={12} strokeWidth={1.6} aria-hidden="true" />{' '}
-                {plural(items.length, 'episode')}
-              </Badge>
-              {(detail.attachments?.length || 0) > 0 && (
-                <Badge variant="outline">
-                  <Paperclip size={12} strokeWidth={1.6} aria-hidden="true" />{' '}
-                  {plural(detail.attachments!.length, 'attachment')}
-                </Badge>
-              )}
-              <Badge variant="outline">
-                <HardDrive size={12} strokeWidth={1.6} aria-hidden="true" />{' '}
-                {formatBytes(title.sizeBytes)}
-              </Badge>
+          <div className="cinema-hero-meta-col">
+            <div className="cinema-hero-eyebrow">
+              <span>AUDIO PROGRAM</span>
+              {title.containers.map((c) => (
+                <span key={c} className="cinema-hero-spec">
+                  {c.toUpperCase()}
+                </span>
+              ))}
             </div>
 
             <h1 className="cinema-hero-title">{title.title}</h1>
@@ -405,8 +466,16 @@ export function RadioTitleView({
               {primaryItem && (
                 <Button
                   type="button"
+                  variant="default"
                   size="md"
-                  icon={<Play size={15} strokeWidth={1.8} aria-hidden="true" />}
+                  icon={
+                    <Play
+                      size={15}
+                      strokeWidth={2}
+                      fill="currentColor"
+                      aria-hidden="true"
+                    />
+                  }
                   onClick={() =>
                     onPlayAudio(primaryItem, items, title.posterUrl || null)
                   }
@@ -422,11 +491,31 @@ export function RadioTitleView({
                 title={title.title}
                 liked={title.liked}
                 marked={title.marked}
+                variant="outline"
               />
+            </div>
+
+            <dl className="cinema-hero-stats">
+              {heroStats.map((stat) => (
+                <div key={stat.label} className="cinema-hero-stat">
+                  <span className="cinema-hero-stat-icon" aria-hidden="true">
+                    {stat.icon}
+                  </span>
+                  <div className="cinema-hero-stat-body">
+                    <dt>{stat.label}</dt>
+                    <dd>{stat.value}</dd>
+                  </div>
+                </div>
+              ))}
+            </dl>
+
+            <div className="cinema-folder-path">
+              <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
+              <code>{title.relDir}</code>
             </div>
           </div>
         </div>
-      </div>
+      </LayerCard>
 
       {showLevelAttachments.length > 0 && (
         <LayerCard className="course-attachments-card">
@@ -445,7 +534,9 @@ export function RadioTitleView({
                   ) : (
                     <FileText size={15} strokeWidth={1.6} aria-hidden="true" />
                   )}
-                  <span className="course-attachment-name">{att.filename}</span>
+                  <span className="course-attachment-name" title={att.filename}>
+                    {att.filename}
+                  </span>
                   <span className="course-attachment-size">
                     {formatBytes(att.sizeBytes)}
                   </span>
@@ -501,51 +592,42 @@ export function RadioTitleView({
         </LayerCard>
       )}
 
-      <div className="toolbar">
-        <div className="search-field">
-          <Search
-            size={15}
-            strokeWidth={1.6}
-            className="search-field-icon"
-            aria-hidden="true"
-          />
-          <Input
-            aria-label="Filter episodes"
-            placeholder="Filter episodes…"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="search-field-input"
-          />
-          {filter && (
-            <button
-              type="button"
-              className="search-field-clear"
-              aria-label="Clear filter"
-              onClick={() => setFilter('')}
-            >
-              <X size={14} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      </div>
-
       {seasons.length > 0 ? (
         <Tabs value={seasonTab} onValueChange={setSeasonTab}>
-          <TabsList>
-            {seasons.map((s) => (
-              <TabsTrigger key={s.id} value={s.id}>
-                {s.title} ({s.itemCount})
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          <div className="tabs-toolbar cinema-seasons-bar">
+            <HorizontalScrollStrip
+              className="tabs-scroll-strip"
+              trackClassName="tabs-scroll-track"
+              syncKey={seasons.length}
+            >
+              <TabsList className="scroll-tabs-list">
+                {seasons.map((s) => (
+                  <TabsTrigger key={s.id} value={s.id}>
+                    {s.title} <Badge>{s.itemCount}</Badge>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </HorizontalScrollStrip>
+
+            {filterSearchField}
+          </div>
+
           {seasons.map((s) => (
             <TabsContent key={s.id} value={s.id}>
-              {renderEpisodeList(itemsForView)}
+              {seasonTab === s.id && renderEpisodeList(itemsForView)}
             </TabsContent>
           ))}
         </Tabs>
       ) : (
-        renderEpisodeList(itemsForView)
+        <section className="gallery-section">
+          <div className="tabs-toolbar cinema-seasons-bar">
+            <span className="cinema-list-heading">
+              {plural(itemsForView.length, 'episode')}
+            </span>
+            {items.length > 1 && filterSearchField}
+          </div>
+          {renderEpisodeList(itemsForView)}
+        </section>
       )}
     </div>
   );

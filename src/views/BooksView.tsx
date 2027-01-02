@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input } from '@nocoo/basalt';
+import { Button, Input, Spinner } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
+import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import {
   BookOpen,
   FileText,
   HardDrive,
   Image as ImageIcon,
   Layers,
-  RefreshCw,
   Search,
   X,
 } from '@nocoo/basalt/icons';
@@ -38,9 +38,11 @@ import {
   Choice,
   CurationActions,
   FolioPageHeader,
+  HorizontalScrollStrip,
   Loading,
   PageBar,
   SortControl,
+  type StatStripItem,
   format,
 } from '../components/ui';
 
@@ -295,6 +297,7 @@ export function BooksView({
       .finally(() => setModalLoading(false));
   };
 
+  const indexing = archive.scanning && !archive.ready;
   const hasFilters = Boolean(
     search.trim() ||
     category !== 'all' ||
@@ -316,45 +319,51 @@ export function BooksView({
     setPage(1);
   };
 
-  const statsStripItems = useMemo(
+  const statsStripItems = useMemo<StatStripItem[]>(
     () => [
       {
         key: 'works',
-        icon: <BookOpen size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Works',
-        value: format(stats.totalWorks),
         core: true,
+        icon: <BookOpen size={12} strokeWidth={1.6} />,
+        label: plural(stats.totalWorks, 'work'),
+        title: 'Works',
+        value: format(stats.totalWorks),
       },
       {
         key: 'files',
-        icon: <FileText size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Volumes',
-        value: format(stats.totalFiles),
         core: true,
+        icon: <FileText size={12} strokeWidth={1.6} />,
+        label: plural(stats.totalFiles, 'vol'),
+        title: 'Volumes',
+        value: format(stats.totalFiles),
       },
       {
         key: 'size',
-        icon: <HardDrive size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Size',
-        value: formatBytes(stats.totalSizeBytes),
         core: true,
+        icon: <HardDrive size={12} strokeWidth={1.6} />,
+        label: formatBytes(stats.totalSizeBytes),
+        title: 'Storage',
+        value: formatBytes(stats.totalSizeBytes),
       },
       {
         key: 'formats',
-        icon: <Layers size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Formats',
+        icon: <Layers size={12} strokeWidth={1.6} />,
+        label: `EPUB ${stats.formats.epub.works} · PDF ${stats.formats.pdf.works}`,
+        title: 'Formats',
         value: `EPUB ${stats.formats.epub.works} · PDF ${stats.formats.pdf.works}`,
       },
       {
         key: 'covers',
-        icon: <ImageIcon size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Covers',
+        icon: <ImageIcon size={12} strokeWidth={1.6} />,
+        label: `${stats.coverCoverage.withCover}/${stats.totalWorks} (${stats.coverCoverage.pct}%)`,
+        title: 'Covers',
         value: `${stats.coverCoverage.withCover}/${stats.totalWorks} (${stats.coverCoverage.pct}%)`,
       },
       {
         key: 'volumes',
-        icon: <BookOpen size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Series',
+        icon: <BookOpen size={12} strokeWidth={1.6} />,
+        label: `${stats.volumes.single} single · ${stats.volumes.multi} multi`,
+        title: 'Series',
         value: `${stats.volumes.single} single · ${stats.volumes.multi} multi`,
       },
     ],
@@ -373,222 +382,272 @@ export function BooksView({
   );
 
   return (
-    <div className="page-stack view-enter">
+    <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title={active?.name || 'Books'}
+        stats={statsStripItems}
+        statsLoading={indexing}
+        statsTitle={active?.name || 'Books Statistics'}
         onBack={onBack}
         backLabel={backLabel}
-        stats={statsStripItems}
-        maxInlineStats={4}
-        statsTitle={active?.name || 'Books Statistics'}
         actions={
-          <div className="header-actions-row">
-            {active && (
-              <CurationActions
-                kind="series"
-                id={active.id}
-                title={active.name}
-                liked={active.liked}
-                marked={active.marked}
-              />
-            )}
-            <Button
-              type="button"
+          active ? (
+            <CurationActions
+              kind="series"
+              id={active.id}
+              title={active.name}
+              liked={active.liked}
+              marked={active.marked}
               variant="outline"
-              size="sm"
-              loading={archive.scanning}
-              icon={
-                <RefreshCw size={14} strokeWidth={1.6} aria-hidden="true" />
-              }
-              onClick={onScan}
+            />
+          ) : null
+        }
+        filters={
+          <div className="archive-filters">
+            <HorizontalScrollStrip
+              className="filters-strip"
+              trackClassName="filters-row"
+              syncKey={`${stats.totalWorks}:${stats.authors.length}:${hasFilters}`}
             >
-              Rescan
-            </Button>
+              <div className="search-field">
+                <Search
+                  size={14}
+                  strokeWidth={1.5}
+                  className="search-icon"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  size="sm"
+                  aria-label="Search books"
+                  placeholder="Search titles, authors, categories…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                {search && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="search-clear"
+                    aria-label="Clear search"
+                    onClick={() => setSearch('')}
+                  >
+                    <X size={13} strokeWidth={1.5} aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+
+              <Choice
+                label="Format"
+                className="filter-select"
+                size="sm"
+                value={formatFilter}
+                change={setFormatFilter}
+                options={[
+                  { value: 'all', label: `All formats (${stats.totalWorks})` },
+                  {
+                    value: 'epub',
+                    label: `EPUB (${stats.formats.epub.works})`,
+                  },
+                  { value: 'pdf', label: `PDF (${stats.formats.pdf.works})` },
+                ]}
+              />
+
+              <Choice
+                label="Volumes"
+                className="filter-select"
+                size="sm"
+                value={volumeFilter}
+                change={setVolumeFilter}
+                options={[
+                  { value: 'all', label: 'All works' },
+                  {
+                    value: 'single',
+                    label: `Single (${stats.volumes.single})`,
+                  },
+                  {
+                    value: 'multi',
+                    label: `Multi-vol (${stats.volumes.multi})`,
+                  },
+                ]}
+              />
+
+              {stats.authors.length > 0 && (
+                <Choice
+                  label="Author"
+                  className="filter-select"
+                  size="sm"
+                  value={authorFilter}
+                  change={setAuthorFilter}
+                  options={authorOptions}
+                />
+              )}
+
+              <Choice
+                label="Curation"
+                className="filter-select"
+                size="sm"
+                value={curationFilter}
+                change={setCurationFilter}
+                options={[
+                  { value: 'all', label: 'All items' },
+                  { value: 'liked', label: 'Favorites' },
+                  { value: 'marked', label: 'Bookmarks' },
+                ]}
+              />
+
+              <SortControl
+                label="Sort books"
+                size="sm"
+                fields={BOOK_SORT_FIELDS}
+                value={sort}
+                onChange={setSort}
+              />
+
+              {hasFilters && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={clearFilters}
+                >
+                  Reset
+                </Button>
+              )}
+            </HorizontalScrollStrip>
+
+            {stats.categories.length > 0 && (
+              <HorizontalScrollStrip
+                className="timeline-year-rail-wrap"
+                trackClassName="timeline-year-rail"
+                role="tablist"
+                ariaLabel="Categories"
+                syncKey={stats.categories.length}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={category === 'all'}
+                  className={`timeline-year-chip${category === 'all' ? ' active' : ''}`}
+                  onClick={() => setCategory('all')}
+                >
+                  <span>All</span>
+                  <span className="timeline-year-count">
+                    {format(stats.totalWorks)}
+                  </span>
+                </button>
+                {stats.categories.map((cat) => (
+                  <button
+                    key={cat.name}
+                    type="button"
+                    role="tab"
+                    aria-selected={category === cat.name}
+                    className={`timeline-year-chip${category === cat.name ? ' active' : ''}`}
+                    onClick={() =>
+                      setCategory((prev) =>
+                        prev === cat.name ? 'all' : cat.name,
+                      )
+                    }
+                  >
+                    <span>{cat.name}</span>
+                    <span className="timeline-year-count">
+                      {format(cat.works)}
+                    </span>
+                  </button>
+                ))}
+              </HorizontalScrollStrip>
+            )}
+
+            <AlphabetBar value={letter} onChange={setLetter} />
           </div>
         }
       />
 
-      {stats.categories.length > 0 && (
-        <div
-          className="books-category-bar"
-          role="region"
-          aria-label="Categories"
-        >
-          <Button
-            type="button"
-            size="sm"
-            variant={category === 'all' ? 'secondary' : 'outline'}
-            aria-pressed={category === 'all'}
-            onClick={() => setCategory('all')}
-          >
-            All Categories · {format(stats.totalWorks)}
-          </Button>
-          {stats.categories.map((cat) => (
-            <Button
-              key={cat.name}
-              type="button"
-              size="sm"
-              variant={category === cat.name ? 'secondary' : 'outline'}
-              aria-pressed={category === cat.name}
-              onClick={() =>
-                setCategory((prev) => (prev === cat.name ? 'all' : cat.name))
-              }
-            >
-              {cat.name} · {format(cat.works)} ({cat.pct}%)
-            </Button>
-          ))}
-        </div>
-      )}
-
-      <div className="toolbar">
-        <div className="search-field">
-          <Search
-            size={15}
-            strokeWidth={1.6}
-            className="search-field-icon"
-            aria-hidden="true"
-          />
-          <Input
-            aria-label="Search books"
-            placeholder="Search titles, authors, categories…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="search-field-input"
-          />
-          {search && (
-            <button
-              type="button"
-              className="search-field-clear"
-              aria-label="Clear search"
-              onClick={() => setSearch('')}
-            >
-              <X size={14} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-
-        <Choice
-          label="Format"
-          value={formatFilter}
-          change={setFormatFilter}
-          options={[
-            { value: 'all', label: `All formats (${stats.totalWorks})` },
-            { value: 'epub', label: `EPUB (${stats.formats.epub.works})` },
-            { value: 'pdf', label: `PDF (${stats.formats.pdf.works})` },
-          ]}
-        />
-
-        <Choice
-          label="Volumes"
-          value={volumeFilter}
-          change={setVolumeFilter}
-          options={[
-            { value: 'all', label: 'All works' },
-            { value: 'single', label: `Single (${stats.volumes.single})` },
-            { value: 'multi', label: `Multi-vol (${stats.volumes.multi})` },
-          ]}
-        />
-
-        {stats.authors.length > 0 && (
-          <Choice
-            label="Author"
-            value={authorFilter}
-            change={setAuthorFilter}
-            options={authorOptions}
-          />
-        )}
-
-        <Choice
-          label="Curation"
-          value={curationFilter}
-          change={setCurationFilter}
-          options={[
-            { value: 'all', label: 'All' },
-            { value: 'liked', label: 'Liked' },
-            { value: 'marked', label: 'Marked' },
-          ]}
-        />
-
-        <SortControl
-          label="Sort books"
-          fields={BOOK_SORT_FIELDS}
-          value={sort}
-          onChange={setSort}
-        />
-
-        {hasFilters && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={clearFilters}
-          >
-            Reset
-          </Button>
-        )}
-      </div>
-
-      <AlphabetBar value={letter} onChange={setLetter} />
-
-      {result.total > 0 && (
-        <PageBar
-          value={result}
-          placement="top"
-          change={(p) => {
-            setPage(p);
-            onScrollTop();
-          }}
-        />
-      )}
-
-      {loading && result.items.length === 0 ? (
-        <Loading variant="cinema" columns={grid.columns} />
-      ) : result.items.length === 0 ? (
-        <Empty
-          icon={<BookOpen size={28} strokeWidth={1.4} aria-hidden="true" />}
-          title={hasFilters ? 'No matching books' : 'No books indexed'}
-          description={
-            hasFilters
-              ? 'Try clearing filters or searching another title or author.'
-              : 'Add EPUB or PDF folders under Category/Work and run a scan.'
+      <section className="gallery-section">
+        <SectionRule
+          title={
+            indexing || loading
+              ? active?.name || 'Books'
+              : plural(result.total, 'work')
           }
-          action={
-            hasFilters ? (
-              <Button variant="outline" size="sm" onClick={clearFilters}>
-                Clear filters
-              </Button>
-            ) : undefined
+          actions={
+            archive.scanning && archive.ready ? (
+              <div className="section-rule-actions">
+                <span className="scan-status" role="status">
+                  <Spinner size="sm" /> Updating
+                </span>
+                <PageBar
+                  placement="top"
+                  compact
+                  value={result}
+                  change={setPage}
+                />
+              </div>
+            ) : (
+              <PageBar
+                placement="top"
+                compact
+                value={result}
+                change={setPage}
+              />
+            )
           }
         />
-      ) : (
-        <div
-          className="cinema-grid books-grid"
-          style={{ '--grid-cols': grid.columns } as React.CSSProperties}
-        >
-          {result.items.map((book) => (
-            <BookCard
-              key={book.id}
-              book={book}
-              onClick={() => openBookModal(book)}
-            />
-          ))}
-        </div>
-      )}
 
-      {result.pages > 1 && (
-        <PageBar
-          value={result}
-          placement="bottom"
-          change={(p) => {
-            setPage(p);
-            onScrollTop();
-          }}
-        />
-      )}
+        {indexing || (loading && result.items.length === 0) ? (
+          <Loading
+            variant="cinema"
+            columns={grid.columns}
+            gridStyle={grid.gridStyle}
+          />
+        ) : result.items.length === 0 ? (
+          <Empty
+            className="empty"
+            icon={<BookOpen size={32} strokeWidth={1.5} aria-hidden="true" />}
+            title={hasFilters ? 'No matching books' : 'No books indexed'}
+            description={
+              hasFilters
+                ? 'Try clearing filters or searching another title or author.'
+                : 'Add EPUB or PDF folders under Category/Work and run a scan.'
+            }
+            action={
+              hasFilters ? (
+                <Button variant="outline" size="sm" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              ) : (
+                <Button variant="outline" size="sm" onClick={onScan}>
+                  Scan library
+                </Button>
+              )
+            }
+          />
+        ) : (
+          <div
+            className="books-grid"
+            style={grid.gridStyle}
+            data-refreshing={loading ? 'true' : undefined}
+          >
+            {result.items.map((book) => (
+              <BookCard
+                key={book.id}
+                book={book}
+                onClick={() => openBookModal(book)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
 
-      <div className="books-summary-foot" aria-hidden="true">
-        {plural(result.total, 'work')}
-      </div>
+      <PageBar
+        value={result}
+        placement="bottom"
+        change={(p) => {
+          setPage(p);
+          onScrollTop();
+        }}
+      />
 
       <BookDetailModal
         open={modalOpen}

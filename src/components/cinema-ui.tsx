@@ -12,7 +12,9 @@ import {
   ChevronDown,
   Clapperboard,
   Film,
+  GraduationCap,
   HardDrive,
+  Headphones,
   Layers,
   Star,
   Subtitles,
@@ -184,6 +186,7 @@ export function CinemaPoster({
     | 'seasonCount'
     | 'itemCount'
     | 'seriesName'
+    | 'domain'
     | 'posterUrl'
     | 'rating'
     | 'matchStatus'
@@ -224,11 +227,26 @@ export function CinemaPoster({
   ].filter(Boolean);
 
   const billingLabel =
-    item.kind === 'show'
-      ? `${item.seasonCount > 0 ? `${item.seasonCount} ${item.seasonCount === 1 ? 'SEASON' : 'SEASONS'} · ` : ''}${item.itemCount} ${item.itemCount === 1 ? 'EPISODE' : 'EPISODES'}`
-      : item.kind === 'collection'
-        ? `COLLECTION · ${item.itemCount} TITLES`
-        : 'FEATURE PRESENTATION';
+    item.domain === 'courses'
+      ? `${item.seasonCount > 0 ? `${item.seasonCount} ${item.seasonCount === 1 ? 'CHAPTER' : 'CHAPTERS'} · ` : ''}${item.itemCount} ${item.itemCount === 1 ? 'LESSON' : 'LESSONS'}`
+      : item.domain === 'radio'
+        ? `${item.seasonCount > 0 ? `${item.seasonCount} ${item.seasonCount === 1 ? 'SEASON' : 'SEASONS'} · ` : ''}${item.itemCount} ${item.itemCount === 1 ? 'EPISODE' : 'EPISODES'}`
+        : item.kind === 'show'
+          ? `${item.seasonCount > 0 ? `${item.seasonCount} ${item.seasonCount === 1 ? 'SEASON' : 'SEASONS'} · ` : ''}${item.itemCount} ${item.itemCount === 1 ? 'EPISODE' : 'EPISODES'}`
+          : item.kind === 'collection'
+            ? `COLLECTION · ${item.itemCount} TITLES`
+            : 'FEATURE PRESENTATION';
+
+  const eyebrowLabel =
+    item.domain === 'courses'
+      ? 'VIDEO COURSE'
+      : item.domain === 'radio'
+        ? 'AUDIO PROGRAM'
+        : item.kind === 'show'
+          ? 'TELEVISION SERIES'
+          : item.kind === 'collection'
+            ? 'CURATED EDITION'
+            : 'THEATRICAL EDITION';
 
   return (
     <div
@@ -312,13 +330,7 @@ export function CinemaPoster({
       ) : (
         <>
           <div className="cinema-poster-center">
-            <span className="cinema-poster-eyebrow">
-              {item.kind === 'show'
-                ? 'TELEVISION SERIES'
-                : item.kind === 'collection'
-                  ? 'CURATED EDITION'
-                  : 'THEATRICAL EDITION'}
-            </span>
+            <span className="cinema-poster-eyebrow">{eyebrowLabel}</span>
             {size === 'card' ? (
               <h2 className="cinema-poster-title" title={item.title}>
                 {item.title}
@@ -358,7 +370,11 @@ export function CinemaCard({
 }) {
   const subLabel = formatSubtitleSummary(item);
   const kindIcon =
-    item.kind === 'show' ? (
+    item.domain === 'courses' ? (
+      <GraduationCap size={12} strokeWidth={1.7} aria-hidden="true" />
+    ) : item.domain === 'radio' ? (
+      <Headphones size={12} strokeWidth={1.7} aria-hidden="true" />
+    ) : item.kind === 'show' ? (
       <Tv size={12} strokeWidth={1.7} aria-hidden="true" />
     ) : item.kind === 'collection' ? (
       <Layers size={12} strokeWidth={1.7} aria-hidden="true" />
@@ -367,15 +383,23 @@ export function CinemaCard({
     );
 
   const countLabel =
-    item.kind === 'show'
+    item.domain === 'courses'
       ? item.seasonCount > 0
-        ? `${item.seasonCount} 季 · ${item.itemCount} 集`
-        : `共 ${item.itemCount} 集`
-      : item.kind === 'collection'
-        ? plural(item.itemCount, 'video')
-        : showSeries
-          ? item.seriesName
-          : formatTitleKindLabel(item.kind);
+        ? `${item.seasonCount} ch · ${plural(item.itemCount, 'lesson')}`
+        : plural(item.itemCount, 'lesson')
+      : item.domain === 'radio'
+        ? item.seasonCount > 0
+          ? `${item.seasonCount} seasons · ${plural(item.itemCount, 'episode')}`
+          : plural(item.itemCount, 'episode')
+        : item.kind === 'show'
+          ? item.seasonCount > 0
+            ? `${item.seasonCount} 季 · ${item.itemCount} 集`
+            : `共 ${item.itemCount} 集`
+          : item.kind === 'collection'
+            ? plural(item.itemCount, 'video')
+            : showSeries
+              ? item.seriesName
+              : formatTitleKindLabel(item.kind);
 
   return (
     <LayerCard
@@ -411,7 +435,9 @@ export function CinemaCard({
       <LayerCard.Footer className="cinema-card-footer">
         <div className="cinema-card-meta">
           <span className="cinema-meta-item cinema-meta-primary">
-            {item.year ? (
+            {item.domain === 'courses' ||
+            item.domain === 'radio' ||
+            item.year ? (
               kindIcon
             ) : (
               <Clapperboard size={12} strokeWidth={1.7} aria-hidden="true" />

@@ -726,10 +726,12 @@ export function CurationView({
         </div>
 
         {activeSubTypes.length > 0 && (
-          <div
-            className="curation-subfilters"
+          <HorizontalScrollStrip
+            className="curation-subfilters-strip"
+            trackClassName="curation-subfilters"
             role="group"
-            aria-label="Filter by item type"
+            ariaLabel="Filter by item type"
+            syncKey={`${domain}:${activeSubTypes.length}`}
           >
             <button
               type="button"
@@ -762,7 +764,7 @@ export function CurationView({
                 </span>
               </button>
             ))}
-          </div>
+          </HorizontalScrollStrip>
         )}
 
         <PageBar placement="top" value={data} change={setPage} />

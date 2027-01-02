@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, LayerCard } from '@nocoo/basalt';
+import { Button, Input, LayerCard, Spinner } from '@nocoo/basalt';
 import { Empty } from '@nocoo/basalt/components/empty';
 import { SectionRule } from '@nocoo/basalt/components/section-rule';
 import {
@@ -9,7 +9,6 @@ import {
   Layers,
   Play,
   Radio,
-  RefreshCw,
   Search,
   X,
 } from '@nocoo/basalt/icons';
@@ -30,6 +29,7 @@ import {
   formatBytes,
   formatClock,
   parseSortValue,
+  plural,
   remapPageForSize,
 } from '../viewmodels';
 import {
@@ -37,9 +37,11 @@ import {
   Choice,
   CurationActions,
   FolioPageHeader,
+  HorizontalScrollStrip,
   Loading,
   PageBar,
   SortControl,
+  type StatStripItem,
   format,
 } from '../components/ui';
 import { CinemaCard } from '../components/cinema-ui';
@@ -275,37 +277,47 @@ export function RadioView({
     onError,
   ]);
 
-  const statsStripItems = useMemo(
+  const indexing = archive.scanning && !archive.ready;
+  const showCount = facets?.total ?? active?.titles ?? result.total;
+  const statsStripItems = useMemo<StatStripItem[]>(
     () => [
       {
         key: 'shows',
-        icon: <Radio size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Shows',
-        value: format(facets?.total ?? active?.titles ?? result.total),
         core: true,
+        icon: <Radio size={12} strokeWidth={1.6} />,
+        label: plural(showCount, 'show'),
+        title: 'Shows',
+        value: format(showCount),
       },
       {
         key: 'episodes',
-        icon: <Headphones size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Episodes',
-        value: format(active?.mediaItems ?? 0),
         core: true,
-      },
-      {
-        key: 'seasons',
-        icon: <Layers size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Years / Seasons',
-        value: format(active?.seasons ?? 0),
+        icon: <Headphones size={12} strokeWidth={1.6} />,
+        label: plural(active?.mediaItems ?? 0, 'episode'),
+        title: 'Episodes',
+        value: format(active?.mediaItems ?? 0),
       },
       {
         key: 'size',
-        icon: <HardDrive size={14} strokeWidth={1.6} aria-hidden="true" />,
-        label: 'Size',
-        value: formatBytes(active?.sizeBytes ?? 0),
         core: true,
+        icon: <HardDrive size={12} strokeWidth={1.6} />,
+        label: formatBytes(active?.sizeBytes ?? 0),
+        title: 'Storage',
+        value: formatBytes(active?.sizeBytes ?? 0),
       },
+      ...(active?.seasons
+        ? [
+            {
+              key: 'seasons',
+              icon: <Layers size={12} strokeWidth={1.6} />,
+              label: plural(active.seasons, 'season'),
+              title: 'Years / Seasons',
+              value: format(active.seasons),
+            },
+          ]
+        : []),
     ],
-    [facets, active, result.total],
+    [showCount, active],
   );
 
   const hasFilters = Boolean(
@@ -319,37 +331,96 @@ export function RadioView({
   };
 
   return (
-    <div className="page-stack view-enter">
+    <div ref={grid.ref} className="page-stack view-enter">
       <FolioPageHeader
         title={active?.name || 'Radio'}
+        stats={statsStripItems}
+        statsLoading={indexing}
+        statsTitle={active?.name || 'Radio'}
         onBack={onBack}
         backLabel={backLabel}
-        stats={statsStripItems}
-        maxInlineStats={4}
-        statsTitle={active?.name || 'Radio'}
         actions={
-          <div className="header-actions-row">
-            {active && (
-              <CurationActions
-                kind="series"
-                id={active.id}
-                title={active.name}
-                liked={active.liked}
-                marked={active.marked}
-              />
-            )}
-            <Button
-              type="button"
+          active ? (
+            <CurationActions
+              kind="series"
+              id={active.id}
+              title={active.name}
+              liked={active.liked}
+              marked={active.marked}
               variant="outline"
-              size="sm"
-              loading={archive.scanning}
-              icon={
-                <RefreshCw size={14} strokeWidth={1.6} aria-hidden="true" />
-              }
-              onClick={onScan}
+            />
+          ) : null
+        }
+        filters={
+          <div className="archive-filters">
+            <HorizontalScrollStrip
+              className="filters-strip"
+              trackClassName="filters-row"
+              syncKey={`${hasFilters}`}
             >
-              Rescan
-            </Button>
+              <div className="search-field">
+                <Search
+                  size={14}
+                  strokeWidth={1.5}
+                  className="search-icon"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  size="sm"
+                  aria-label="Search radio programs"
+                  placeholder="Search shows or episodes…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                {search && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="search-clear"
+                    aria-label="Clear search"
+                    onClick={() => setSearch('')}
+                  >
+                    <X size={13} strokeWidth={1.5} aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+
+              <Choice
+                label="Curation"
+                className="filter-select"
+                size="sm"
+                value={curationFilter}
+                change={setCurationFilter}
+                options={[
+                  { value: 'all', label: 'All items' },
+                  { value: 'liked', label: 'Favorites' },
+                  { value: 'marked', label: 'Bookmarks' },
+                ]}
+              />
+
+              <SortControl
+                label="Sort shows"
+                size="sm"
+                fields={RADIO_SORT_FIELDS}
+                value={sort}
+                onChange={setSort}
+              />
+
+              {hasFilters && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={clearFilters}
+                >
+                  Reset
+                </Button>
+              )}
+            </HorizontalScrollStrip>
+
+            <AlphabetBar value={letter} onChange={setLetter} />
           </div>
         }
       />
@@ -371,7 +442,11 @@ export function RadioView({
                   )
                 : 0;
               return (
-                <LayerCard key={ep.id} className="radio-continue-card">
+                <LayerCard
+                  key={ep.id}
+                  padding="none"
+                  className="radio-continue-card"
+                >
                   <button
                     type="button"
                     className="radio-continue-hit"
@@ -419,120 +494,90 @@ export function RadioView({
         </section>
       )}
 
-      <div className="toolbar">
-        <div className="search-field">
-          <Search
-            size={15}
-            strokeWidth={1.6}
-            className="search-field-icon"
-            aria-hidden="true"
-          />
-          <Input
-            aria-label="Search radio programs"
-            placeholder="Search shows or episodes…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="search-field-input"
-          />
-          {search && (
-            <button
-              type="button"
-              className="search-field-clear"
-              aria-label="Clear search"
-              onClick={() => setSearch('')}
-            >
-              <X size={14} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-
-        <Choice
-          label="Curation"
-          value={curationFilter}
-          change={setCurationFilter}
-          options={[
-            { value: 'all', label: 'All' },
-            { value: 'liked', label: 'Liked' },
-            { value: 'marked', label: 'Marked' },
-          ]}
+      <section className="gallery-section">
+        <SectionRule
+          title={
+            indexing || loading
+              ? active?.name || 'Radio'
+              : plural(result.total, 'show')
+          }
+          actions={
+            archive.scanning && archive.ready ? (
+              <div className="section-rule-actions">
+                <span className="scan-status" role="status">
+                  <Spinner size="sm" /> Updating
+                </span>
+                <PageBar
+                  placement="top"
+                  compact
+                  value={result}
+                  change={setPage}
+                />
+              </div>
+            ) : (
+              <PageBar
+                placement="top"
+                compact
+                value={result}
+                change={setPage}
+              />
+            )
+          }
         />
 
-        <SortControl
-          label="Sort shows"
-          fields={RADIO_SORT_FIELDS}
-          value={sort}
-          onChange={setSort}
-        />
-
-        {hasFilters && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={clearFilters}
+        {indexing || (loading && result.items.length === 0) ? (
+          <Loading
+            variant="cinema"
+            columns={grid.columns}
+            gridStyle={grid.gridStyle}
+          />
+        ) : result.items.length === 0 ? (
+          <Empty
+            className="empty"
+            icon={<Radio size={32} strokeWidth={1.5} aria-hidden="true" />}
+            title={hasFilters ? 'No matching shows' : 'No radio shows indexed'}
+            description={
+              hasFilters
+                ? 'Try clearing filters or searching another show name.'
+                : 'Add audio folders under audio/ and run a scan.'
+            }
+            action={
+              hasFilters ? (
+                <Button variant="outline" size="sm" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              ) : (
+                <Button variant="outline" size="sm" onClick={onScan}>
+                  Scan library
+                </Button>
+              )
+            }
+          />
+        ) : (
+          <div
+            className="model-grid cinema-grid"
+            style={grid.gridStyle}
+            data-refreshing={loading ? 'true' : undefined}
           >
-            Reset
-          </Button>
+            {result.items.map((item) => (
+              <CinemaCard
+                key={item.id}
+                item={item}
+                onOpen={() => onOpenTitle(item)}
+              />
+            ))}
+          </div>
         )}
-      </div>
+      </section>
 
-      <AlphabetBar value={letter} onChange={setLetter} />
-
-      {result.total > 0 && (
-        <PageBar
-          value={result}
-          placement="top"
-          change={(p) => {
-            setPage(p);
-            onScrollTop();
-          }}
-        />
-      )}
-
-      {loading && result.items.length === 0 ? (
-        <Loading variant="cinema" columns={grid.columns} />
-      ) : result.items.length === 0 ? (
-        <Empty
-          icon={<Radio size={28} strokeWidth={1.4} aria-hidden="true" />}
-          title={hasFilters ? 'No matching shows' : 'No radio shows indexed'}
-          description={
-            hasFilters
-              ? 'Try clearing filters or searching another show name.'
-              : 'Add audio folders under audio/ and run a scan.'
-          }
-          action={
-            hasFilters ? (
-              <Button variant="outline" size="sm" onClick={clearFilters}>
-                Clear filters
-              </Button>
-            ) : undefined
-          }
-        />
-      ) : (
-        <div
-          className="cinema-grid"
-          style={{ '--grid-cols': grid.columns } as React.CSSProperties}
-        >
-          {result.items.map((item) => (
-            <CinemaCard
-              key={item.id}
-              item={item}
-              onOpen={() => onOpenTitle(item)}
-            />
-          ))}
-        </div>
-      )}
-
-      {result.pages > 1 && (
-        <PageBar
-          value={result}
-          placement="bottom"
-          change={(p) => {
-            setPage(p);
-            onScrollTop();
-          }}
-        />
-      )}
+      <PageBar
+        value={result}
+        placement="bottom"
+        change={(p) => {
+          setPage(p);
+          onScrollTop();
+        }}
+      />
     </div>
   );
 }

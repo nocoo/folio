@@ -17,6 +17,7 @@ import {
   FileArchive,
   FileText,
   Film,
+  FolderOpen,
   HardDrive,
   Image as ImageIcon,
   Layers,
@@ -41,7 +42,12 @@ import {
   plural,
   resolveResumeCandidate,
 } from '../viewmodels';
-import { CurationActions, ModelSkeleton, format } from '../components/ui';
+import {
+  CinemaTitleSkeleton,
+  CurationActions,
+  HorizontalScrollStrip,
+  format,
+} from '../components/ui';
 import { CinemaPoster } from '../components/cinema-ui';
 import { useCurationController } from '../components/curation-context';
 
@@ -148,7 +154,7 @@ export function CourseTitleView({
     return detail.attachments;
   }, [detail, seasonTab]);
 
-  if (loading && !detail) return <ModelSkeleton />;
+  if (loading && !detail) return <CinemaTitleSkeleton />;
   if (!detail) return null;
 
   const { title, seasons, items } = detail;
@@ -169,7 +175,38 @@ export function CourseTitleView({
     '--poster-accent': heroTheme.accent,
   } as CSSProperties;
 
-  const renderAttachmentActions = (att: MediaAttachment) => (
+  const heroStats = [
+    ...(seasons.length > 0
+      ? [
+          {
+            label: 'Chapters',
+            value: format(seasons.length),
+            icon: <Layers size={14} strokeWidth={1.6} aria-hidden="true" />,
+          },
+        ]
+      : []),
+    {
+      label: 'Lessons',
+      value: format(items.length),
+      icon: <Film size={14} strokeWidth={1.6} aria-hidden="true" />,
+    },
+    ...((detail.attachments?.length || 0) > 0
+      ? [
+          {
+            label: 'Materials',
+            value: format(detail.attachments!.length),
+            icon: <Paperclip size={14} strokeWidth={1.6} aria-hidden="true" />,
+          },
+        ]
+      : []),
+    {
+      label: 'Size',
+      value: formatBytes(title.sizeBytes),
+      icon: <HardDrive size={14} strokeWidth={1.6} aria-hidden="true" />,
+    },
+  ];
+
+  const renderAttachmentRow = (att: MediaAttachment) => (
     <div key={att.id} className="course-attachment-row">
       <div className="course-attachment-meta">
         {attachmentIcon(att.kind)}
@@ -247,123 +284,180 @@ export function CourseTitleView({
                 ) * 100,
               )
             : 0;
+          const isResumable =
+            progressPct > 0 &&
+            !item.progress?.completed &&
+            (item.progress?.positionSec || 0) >= 10;
+          const lessonCode =
+            ep.badge || `L${String(item.partIndex).padStart(2, '0')}`;
           const itemAtts = item.attachments || [];
 
           return (
-            <LayerCard key={item.id} className="cinema-episode-card">
+            <LayerCard
+              key={item.id}
+              padding="none"
+              className="cinema-ep-card"
+              data-cinema-episode="true"
+            >
               <button
                 type="button"
-                className="cinema-episode-hit"
+                className="cinema-ep-thumb"
+                style={thumbVars}
+                aria-label={`Play ${item.title}`}
                 onClick={() => onPlayItem(item, items)}
               >
-                <div className="cinema-episode-thumb" style={thumbVars}>
-                  <span className="cinema-episode-code">
-                    {ep.code || `#${item.partIndex}`}
-                  </span>
-                  <span className="cinema-episode-play-pill">
-                    <Play size={14} strokeWidth={1.8} aria-hidden="true" />
-                    {item.progress &&
-                    !item.progress.completed &&
-                    item.progress.positionSec >= 10
-                      ? `Resume ${formatClock(item.progress.positionSec)}`
-                      : 'Play'}
-                  </span>
-                  {progressPct > 0 && (
-                    <span
-                      className="cinema-episode-progress"
-                      aria-hidden="true"
-                    >
-                      <span style={{ width: `${progressPct}%` }} />
+                <div className="cinema-ep-thumb-halo" aria-hidden="true" />
+                <span className="cinema-ep-thumb-watermark" aria-hidden="true">
+                  {ep.shortNumber}
+                </span>
+
+                <div className="cinema-ep-thumb-top">
+                  <span className="cinema-ep-pill-code">{lessonCode}</span>
+                  {item.resolution && (
+                    <span className="cinema-ep-pill-spec">
+                      {item.resolution}
                     </span>
                   )}
                 </div>
-                <div className="cinema-episode-body">
-                  <div className="cinema-episode-title" title={item.title}>
-                    {item.title}
+
+                <span className="cinema-ep-play-orb" aria-hidden="true">
+                  <Play size={16} strokeWidth={2} fill="currentColor" />
+                </span>
+
+                <div className="cinema-ep-thumb-bottom">
+                  <span className="cinema-ep-thumb-zh">
+                    {item.durationSec
+                      ? formatClock(item.durationSec)
+                      : item.container.toUpperCase()}
+                  </span>
+                  {item.progress?.completed ? (
+                    <span className="cinema-ep-status-tag">Done</span>
+                  ) : isResumable ? (
+                    <span className="cinema-ep-status-tag">
+                      {formatClock(item.progress?.positionSec || 0)}
+                    </span>
+                  ) : null}
+                </div>
+
+                {progressPct > 0 && !item.progress?.completed && (
+                  <div
+                    className="cinema-ep-progress"
+                    aria-label={`Watched ${progressPct}%`}
+                  >
+                    <span style={{ width: `${progressPct}%` }} />
                   </div>
-                  <div className="cinema-episode-meta">
-                    <span>{item.container.toUpperCase()}</span>
+                )}
+              </button>
+
+              <div className="cinema-ep-body">
+                <div className="cinema-ep-head">
+                  <div className="cinema-ep-kicker">
+                    <span className="cinema-ep-label">
+                      Lesson {ep.shortNumber}
+                    </span>
                     {item.durationSec ? (
-                      <span>· {formatClock(item.durationSec)}</span>
+                      <span className="cinema-ep-date">
+                        {formatClock(item.durationSec)}
+                      </span>
                     ) : null}
-                    <span>· {formatBytes(item.sizeBytes)}</span>
+                    <span className="cinema-ep-size">
+                      {formatBytes(item.sizeBytes)}
+                    </span>
+                  </div>
+                  <strong className="cinema-ep-title" title={item.title}>
+                    {item.title}
+                  </strong>
+                  <div className="cinema-ep-file" title={item.filename}>
+                    {item.filename}
                   </div>
                 </div>
-              </button>
-              <div className="cinema-episode-foot">
-                <div className="cinema-episode-badges">
+
+                <div className="cinema-ep-specs">
+                  <Badge variant="outline">
+                    {item.container.toUpperCase()}
+                  </Badge>
                   {item.subtitles.length > 0 && (
-                    <Badge variant="outline">
+                    <Badge variant="outline" className="cinema-sub-badge">
                       <Subtitles
                         size={11}
                         strokeWidth={1.6}
                         aria-hidden="true"
-                      />{' '}
+                      />
                       {item.subtitles.length}
                     </Badge>
                   )}
                   {itemAtts.map((att) =>
                     att.kind === 'image' && onOpenAttachmentImage ? (
-                      <Button
+                      <button
                         key={att.id}
                         type="button"
-                        variant="ghost"
-                        size="sm"
+                        className="course-att-chip"
                         onClick={() => onOpenAttachmentImage(att)}
+                        title={att.filename}
                       >
                         <Paperclip
-                          size={12}
+                          size={11}
                           strokeWidth={1.6}
                           aria-hidden="true"
                         />
-                        {att.filename}
-                      </Button>
+                        <span>{att.filename}</span>
+                      </button>
                     ) : (
-                      <Button key={att.id} asChild variant="ghost" size="sm">
-                        <a
-                          href={att.kind === 'pdf' ? att.url : att.downloadUrl}
-                          target={att.kind === 'pdf' ? '_blank' : undefined}
-                          rel={att.kind === 'pdf' ? 'noreferrer' : undefined}
-                          download={
-                            att.kind !== 'pdf' ? att.filename : undefined
-                          }
-                        >
-                          <Paperclip
-                            size={12}
-                            strokeWidth={1.6}
-                            aria-hidden="true"
-                          />
-                          {att.filename}
-                        </a>
-                      </Button>
+                      <a
+                        key={att.id}
+                        className="course-att-chip"
+                        href={att.kind === 'pdf' ? att.url : att.downloadUrl}
+                        target={att.kind === 'pdf' ? '_blank' : undefined}
+                        rel={att.kind === 'pdf' ? 'noreferrer' : undefined}
+                        download={att.kind !== 'pdf' ? att.filename : undefined}
+                        title={att.filename}
+                      >
+                        <Paperclip
+                          size={11}
+                          strokeWidth={1.6}
+                          aria-hidden="true"
+                        />
+                        <span>{att.filename}</span>
+                      </a>
                     ),
                   )}
                 </div>
-                <div className="cinema-episode-actions">
-                  <CurationActions
-                    kind="media_item"
-                    id={item.id}
-                    title={item.title}
-                    liked={item.liked}
-                    marked={item.marked}
-                  />
+
+                <div className="cinema-ep-actions">
                   <Button
-                    asChild
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={`Download ${item.filename}`}
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    icon={
+                      <Play size={13} strokeWidth={1.8} aria-hidden="true" />
+                    }
+                    onClick={() => onPlayItem(item, items)}
                   >
+                    {isResumable ? 'Resume' : 'Play'}
+                  </Button>
+                  <Button asChild size="sm" variant="outline">
                     <a
                       href={cinemaStreamUrl(item.id, true)}
                       download={item.filename}
+                      aria-label={`Download ${item.filename}`}
                     >
                       <Download
-                        size={14}
-                        strokeWidth={1.5}
+                        size={13}
+                        strokeWidth={1.7}
                         aria-hidden="true"
                       />
+                      Download
                     </a>
                   </Button>
+                  <div className="cinema-ep-curation">
+                    <CurationActions
+                      kind="media_item"
+                      id={item.id}
+                      title={item.title}
+                      liked={item.liked}
+                      marked={item.marked}
+                    />
+                  </div>
                 </div>
               </div>
             </LayerCard>
@@ -372,56 +466,81 @@ export function CourseTitleView({
       </div>
     ) : (
       <Empty
-        icon={<Film size={24} strokeWidth={1.4} aria-hidden="true" />}
+        className="empty"
+        icon={<Film size={32} strokeWidth={1.5} aria-hidden="true" />}
         title="No matching lessons"
         description="Try another filter keyword."
       />
     );
 
+  const filterSearchField = (
+    <div className="search-field cinema-item-search">
+      <Search
+        size={14}
+        strokeWidth={1.5}
+        className="search-icon"
+        aria-hidden="true"
+      />
+      <Input
+        type="search"
+        size="sm"
+        aria-label="Filter lessons"
+        placeholder="Filter lessons…"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+      />
+      {filter && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="search-clear"
+          aria-label="Clear filter"
+          onClick={() => setFilter('')}
+        >
+          <X size={13} strokeWidth={1.5} aria-hidden="true" />
+        </Button>
+      )}
+    </div>
+  );
+
   return (
-    <div className="page-stack view-enter">
-      <div className="cinema-hero" style={heroVars}>
-        {onBack && (
+    <div className="page-stack view-enter cinema-detail-page">
+      {onBack && (
+        <div className="cinema-detail-topbar">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="cinema-hero-back"
-            icon={<ArrowLeft size={14} strokeWidth={1.6} aria-hidden="true" />}
+            className="cinema-back-btn"
+            icon={<ArrowLeft size={15} strokeWidth={1.7} aria-hidden="true" />}
             onClick={onBack}
           >
             {backLabel || 'Back'}
           </Button>
-        )}
+          <span className="cinema-detail-crumb">{title.seriesName}</span>
+        </div>
+      )}
 
-        <div className="cinema-hero-main">
-          <div className="cinema-hero-poster">
+      <LayerCard padding="none" className="cinema-hero" style={heroVars}>
+        <div className="cinema-hero-ambient" aria-hidden="true" />
+
+        <div className="cinema-hero-inner">
+          <div className="cinema-hero-poster-col">
             <CinemaPoster item={title} size="hero" showBilling={false} />
           </div>
 
-          <div className="cinema-hero-info">
-            <div className="cinema-hero-badges">
-              <Badge variant="outline">{title.seriesName}</Badge>
-              {seasons.length > 0 && (
-                <Badge variant="outline">
-                  <Layers size={12} strokeWidth={1.6} aria-hidden="true" />{' '}
-                  {plural(seasons.length, 'chapter')}
-                </Badge>
+          <div className="cinema-hero-meta-col">
+            <div className="cinema-hero-eyebrow">
+              <span>VIDEO COURSE</span>
+              {title.resolution && (
+                <span className="cinema-hero-spec">{title.resolution}</span>
               )}
-              <Badge variant="outline">
-                <Film size={12} strokeWidth={1.6} aria-hidden="true" />{' '}
-                {plural(items.length, 'lesson')}
-              </Badge>
-              {(detail.attachments?.length || 0) > 0 && (
-                <Badge variant="outline">
-                  <Paperclip size={12} strokeWidth={1.6} aria-hidden="true" />{' '}
-                  {plural(detail.attachments!.length, 'attachment')}
-                </Badge>
-              )}
-              <Badge variant="outline">
-                <HardDrive size={12} strokeWidth={1.6} aria-hidden="true" />{' '}
-                {formatBytes(title.sizeBytes)}
-              </Badge>
+              {title.containers.map((c) => (
+                <span key={c} className="cinema-hero-spec">
+                  {c.toUpperCase()}
+                </span>
+              ))}
             </div>
 
             <h1 className="cinema-hero-title">{title.title}</h1>
@@ -430,8 +549,16 @@ export function CourseTitleView({
               {primaryItem && (
                 <Button
                   type="button"
+                  variant="default"
                   size="md"
-                  icon={<Play size={15} strokeWidth={1.8} aria-hidden="true" />}
+                  icon={
+                    <Play
+                      size={15}
+                      strokeWidth={2}
+                      fill="currentColor"
+                      aria-hidden="true"
+                    />
+                  }
                   onClick={() => onPlayItem(primaryItem, items)}
                 >
                   {resumeProgress
@@ -445,11 +572,31 @@ export function CourseTitleView({
                 title={title.title}
                 liked={title.liked}
                 marked={title.marked}
+                variant="outline"
               />
+            </div>
+
+            <dl className="cinema-hero-stats">
+              {heroStats.map((stat) => (
+                <div key={stat.label} className="cinema-hero-stat">
+                  <span className="cinema-hero-stat-icon" aria-hidden="true">
+                    {stat.icon}
+                  </span>
+                  <div className="cinema-hero-stat-body">
+                    <dt>{stat.label}</dt>
+                    <dd>{stat.value}</dd>
+                  </div>
+                </div>
+              ))}
+            </dl>
+
+            <div className="cinema-folder-path">
+              <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
+              <code>{title.relDir}</code>
             </div>
           </div>
         </div>
-      </div>
+      </LayerCard>
 
       {visibleAttachments.length > 0 && (
         <LayerCard className="course-attachments-card">
@@ -459,56 +606,47 @@ export function CourseTitleView({
             </LayerCard.Title>
           </LayerCard.Header>
           <LayerCard.Body className="course-attachments-list">
-            {visibleAttachments.map(renderAttachmentActions)}
+            {visibleAttachments.map(renderAttachmentRow)}
           </LayerCard.Body>
         </LayerCard>
       )}
 
-      <div className="toolbar">
-        <div className="search-field">
-          <Search
-            size={15}
-            strokeWidth={1.6}
-            className="search-field-icon"
-            aria-hidden="true"
-          />
-          <Input
-            aria-label="Filter lessons"
-            placeholder="Filter lessons…"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="search-field-input"
-          />
-          {filter && (
-            <button
-              type="button"
-              className="search-field-clear"
-              aria-label="Clear filter"
-              onClick={() => setFilter('')}
-            >
-              <X size={14} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      </div>
-
       {seasons.length > 0 ? (
         <Tabs value={seasonTab} onValueChange={setSeasonTab}>
-          <TabsList>
-            {seasons.map((s) => (
-              <TabsTrigger key={s.id} value={s.id}>
-                {s.title} ({s.itemCount})
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          <div className="tabs-toolbar cinema-seasons-bar">
+            <HorizontalScrollStrip
+              className="tabs-scroll-strip"
+              trackClassName="tabs-scroll-track"
+              syncKey={seasons.length}
+            >
+              <TabsList className="scroll-tabs-list">
+                {seasons.map((s) => (
+                  <TabsTrigger key={s.id} value={s.id}>
+                    {s.title} <Badge>{s.itemCount}</Badge>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </HorizontalScrollStrip>
+
+            {filterSearchField}
+          </div>
+
           {seasons.map((s) => (
             <TabsContent key={s.id} value={s.id}>
-              {renderLessonGrid(itemsForView)}
+              {seasonTab === s.id && renderLessonGrid(itemsForView)}
             </TabsContent>
           ))}
         </Tabs>
       ) : (
-        renderLessonGrid(itemsForView)
+        <section className="gallery-section">
+          <div className="tabs-toolbar cinema-seasons-bar">
+            <span className="cinema-list-heading">
+              {plural(itemsForView.length, 'lesson')}
+            </span>
+            {items.length > 1 && filterSearchField}
+          </div>
+          {renderLessonGrid(itemsForView)}
+        </section>
       )}
     </div>
   );
