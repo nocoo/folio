@@ -7,7 +7,12 @@ import {
   useState,
 } from 'react';
 import { Check, X } from '@nocoo/basalt/icons';
-import { clampStageValue } from '../viewmodels';
+import {
+  type WakeLockController,
+  type WakeLockLike,
+  clampStageValue,
+  createWakeLockController,
+} from '../viewmodels';
 
 export type StageNoticeItem = {
   key: number;
@@ -40,6 +45,28 @@ export function useReducedMotion(): boolean {
     return () => mq.removeEventListener('change', onChange);
   }, []);
   return reduced;
+}
+
+export function useWakeLock(active: boolean) {
+  const ctrlRef = useRef<WakeLockController | null>(null);
+  useEffect(() => {
+    const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+    const doc = typeof document !== 'undefined' ? document : undefined;
+    const wakeLock =
+      nav && 'wakeLock' in nav
+        ? (nav as unknown as { wakeLock?: WakeLockLike }).wakeLock
+        : null;
+    const ctrl = createWakeLockController({ wakeLock, doc });
+    ctrlRef.current = ctrl;
+    return () => {
+      ctrl.dispose();
+      if (ctrlRef.current === ctrl) ctrlRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    ctrlRef.current?.setActive(active);
+  }, [active]);
 }
 
 export function useStageDockHeight(

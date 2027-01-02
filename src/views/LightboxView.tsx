@@ -69,6 +69,7 @@ import {
   useStageDockHeight,
   useStageGlassLight,
   useStageTooltips,
+  useWakeLock,
 } from '../components/stage-ui';
 
 const LIGHTBOX_SHORTCUTS: readonly [string, string][] = [
@@ -615,6 +616,9 @@ export function LightboxView({
       window.removeEventListener('keydown', wake);
     };
   }, [settingsAnchor, helpOpen, infoOpen]);
+
+  // Keep screen awake during active photo slideshow playback; release on pause/stop.
+  useWakeLock(slideshow && playing);
 
   // Slideshow RAF timer
   useEffect(() => {

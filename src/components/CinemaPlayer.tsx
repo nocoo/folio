@@ -87,6 +87,7 @@ import {
   useStageDockHeight,
   useStageGlassLight,
   useStageTooltips,
+  useWakeLock,
 } from './stage-ui';
 
 export type PlaybackSource =
@@ -904,6 +905,9 @@ export function CinemaPlayer({
     v.muted = muted;
     v.playbackRate = speed;
   }, [volume, muted, speed, session]);
+
+  // Keep screen awake while video playback is active; release on pause/ended/close.
+  useWakeLock(playing);
 
   // Periodic progress persistence every 10s while playing
   useEffect(() => {
