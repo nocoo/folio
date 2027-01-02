@@ -879,7 +879,7 @@ try {
         const cards = [...document.querySelectorAll(sel)];
         const rows = [];
         for (const card of cards) {
-          const top = Math.round(card.getBoundingClientRect().top);
+          const top = Math.round(card.offsetTop);
           const row = rows.find((r) => Math.abs(r.top - top) <= 4);
           if (row) row.count += 1;
           else rows.push({ top, count: 1 });
