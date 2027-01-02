@@ -690,114 +690,97 @@ export function LightboxView({
     });
   }, [filmOpen, current, reduced]);
 
-  // Keyboard shortcuts
-  useEffect(() => {
+  // Keyboard shortcuts — keep a single stable window listener via ref so a
+  // discrete-event passive effect flush (e.g. from wake()) cannot remove and
+  // re-add the listener mid-dispatch and drop the in-flight keypress.
+  const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  onKeyRef.current = (e: KeyboardEvent) => {
     if (!photo) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (helpOpen) {
-          setHelpOpen(false);
-          return;
-        }
-        if (settingsAnchor) {
-          setSettingsAnchor(null);
-          return;
-        }
-        if (infoOpen) {
-          setInfoOpen(false);
-          return;
-        }
-        if (filmOpen) {
-          setFilmOpen(false);
-          return;
-        }
-        if (zoom > 1.01) {
-          fit();
-          return;
-        }
-        if (slideshow) {
-          exitSlideshow();
-          return;
-        }
-        onClose();
-        return;
-      }
-
-      const activeTag = (document.activeElement?.tagName || '').toUpperCase();
-      if (e.key === ' ' && (activeTag === 'BUTTON' || activeTag === 'A'))
-        return;
-
-      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      if ((k === 'l' || k === 'm') && e.repeat) return;
-
-      if (slideshow && ['+', '=', '-', '0', 'r', 'g'].includes(k)) return;
-
-      const actions: Record<string, () => void> = {
-        ArrowRight: () => step(1),
-        ArrowLeft: () => step(-1),
-        Home: () => go(0, -1),
-        End: () => go(count - 1, 1),
-        ' ': togglePlay,
-        '+': () => zoomTo(zoom + 0.5),
-        '=': () => zoomTo(zoom + 0.5),
-        '-': () => zoomTo(zoom - 0.5),
-        '0': fit,
-        r: rotateView,
-        v: () => {
-          if (!photo.liveVideoUrl) return;
-          setLivePlaying((prev) => {
-            const next = !prev;
-            showFeedback(
-              <Disc size={18} strokeWidth={1.8} aria-hidden="true" />,
-              next ? 'Live Photo' : 'Still frame',
-            );
-            return next;
-          });
-        },
-        l: handleToggleLike,
-        m: handleToggleMark,
-        i: () => setInfoOpen((o) => !o),
-        g: () => setFilmOpen((o) => !o),
-        f: () => void toggleFullscreen(),
-        '?': () => setHelpOpen((o) => !o),
-      };
-      const fn = actions[k];
-      if (!fn) return;
-      if (
-        (e.target as HTMLElement | null)?.closest?.('.fs-rail') &&
-        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-      ) {
-        return;
-      }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Escape') {
       e.preventDefault();
-      fn();
+      if (helpOpen) {
+        setHelpOpen(false);
+        return;
+      }
+      if (settingsAnchor) {
+        setSettingsAnchor(null);
+        return;
+      }
+      if (infoOpen) {
+        setInfoOpen(false);
+        return;
+      }
+      if (filmOpen) {
+        setFilmOpen(false);
+        return;
+      }
+      if (zoom > 1.01) {
+        fit();
+        return;
+      }
+      if (slideshow) {
+        exitSlideshow();
+        return;
+      }
+      onClose();
+      return;
+    }
+
+    const activeTag = (document.activeElement?.tagName || '').toUpperCase();
+    if (e.key === ' ' && (activeTag === 'BUTTON' || activeTag === 'A')) return;
+
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if ((k === 'l' || k === 'm') && e.repeat) return;
+
+    if (slideshow && ['+', '=', '-', '0', 'r', 'g'].includes(k)) return;
+
+    const actions: Record<string, () => void> = {
+      ArrowRight: () => step(1),
+      ArrowLeft: () => step(-1),
+      Home: () => go(0, -1),
+      End: () => go(count - 1, 1),
+      ' ': togglePlay,
+      '+': () => zoomTo(zoom + 0.5),
+      '=': () => zoomTo(zoom + 0.5),
+      '-': () => zoomTo(zoom - 0.5),
+      '0': fit,
+      r: rotateView,
+      v: () => {
+        if (!photo.liveVideoUrl) return;
+        setLivePlaying((prev) => {
+          const next = !prev;
+          showFeedback(
+            <Disc size={18} strokeWidth={1.8} aria-hidden="true" />,
+            next ? 'Live Photo' : 'Still frame',
+          );
+          return next;
+        });
+      },
+      l: handleToggleLike,
+      m: handleToggleMark,
+      i: () => setInfoOpen((o) => !o),
+      g: () => setFilmOpen((o) => !o),
+      f: () => void toggleFullscreen(),
+      '?': () => setHelpOpen((o) => !o),
     };
+    const fn = actions[k];
+    if (!fn) return;
+    if (
+      (e.target as HTMLElement | null)?.closest?.('.fs-rail') &&
+      (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+    ) {
+      return;
+    }
+    e.preventDefault();
+    fn();
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => onKeyRef.current(e);
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [
-    photo,
-    helpOpen,
-    settingsAnchor,
-    infoOpen,
-    filmOpen,
-    zoom,
-    slideshow,
-    count,
-    step,
-    go,
-    togglePlay,
-    zoomTo,
-    fit,
-    rotateView,
-    handleToggleLike,
-    handleToggleMark,
-    showFeedback,
-    toggleFullscreen,
-    exitSlideshow,
-    onClose,
-  ]);
+  }, []);
 
   // Rail pointer scrubbing
   const railDragRef = useRef(false);

@@ -495,7 +495,7 @@ export function ArchiveView({
                 onValueChange={(v) => onChangeViewMode(v as SeriesViewMode)}
                 className="mode-switch"
               >
-                <TabsList>
+                <TabsList showIndicator={false}>
                   <TabsTrigger value="models">
                     <Users size={13} strokeWidth={1.6} aria-hidden="true" />
                     By Model
