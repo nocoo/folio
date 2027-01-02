@@ -3,6 +3,7 @@ import { LayerCard } from '@nocoo/basalt';
 import type { Book } from '../api/types';
 import {
   buildPosterTheme,
+  extractPosterMonogram,
   formatBookFormatLabel,
   formatBookVolumeSummary,
   formatBytes,
@@ -31,6 +32,7 @@ export function BookCover({
   const [imgFailed, setImgFailed] = useState(false);
   const coverUrl = !imgFailed ? book.coverUrl : null;
   const theme = buildPosterTheme(`book:${book.id || book.title}`);
+  const monogram = extractPosterMonogram(book.title);
   const style = {
     '--poster-base': theme.base,
     '--poster-deep': theme.deep,
@@ -38,6 +40,11 @@ export function BookCover({
     '--poster-glow-b': theme.glowB,
     '--poster-accent': theme.accent,
     '--poster-ink': theme.ink,
+    '--poster-ax': `${theme.glowAX}%`,
+    '--poster-ay': `${theme.glowAY}%`,
+    '--poster-bx': `${theme.glowBX}%`,
+    '--poster-by': `${theme.glowBY}%`,
+    '--poster-beam-angle': `${theme.beamAngle}deg`,
   } as CSSProperties;
 
   return (
@@ -57,10 +64,13 @@ export function BookCover({
         />
       ) : (
         <div className="book-spine-card">
+          <span className="book-spine-watermark" aria-hidden="true">
+            {monogram}
+          </span>
           <div className="book-spine-body">
             <span className="book-spine-category">
               <i className="crown-dot" aria-hidden="true" />
-              {book.category}
+              <span>{book.category}</span>
             </span>
             <strong className="book-spine-title">{book.title}</strong>
             {book.author && (

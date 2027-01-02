@@ -325,11 +325,13 @@ export function CourseTitleView({
                 </span>
 
                 <div className="cinema-ep-thumb-bottom">
-                  <span className="cinema-ep-thumb-zh">
-                    {item.durationSec
-                      ? formatClock(item.durationSec)
-                      : item.container.toUpperCase()}
-                  </span>
+                  {item.durationSec ? (
+                    <span className="cinema-ep-thumb-zh">
+                      {formatClock(item.durationSec)}
+                    </span>
+                  ) : (
+                    <span />
+                  )}
                   {item.progress?.completed ? (
                     <span className="cinema-ep-status-tag">Done</span>
                   ) : isResumable ? (
@@ -527,7 +529,7 @@ export function CourseTitleView({
 
         <div className="cinema-hero-inner">
           <div className="cinema-hero-poster-col">
-            <CinemaPoster item={title} size="hero" showBilling={false} />
+            <CinemaPoster item={title} size="hero" />
           </div>
 
           <div className="cinema-hero-meta-col">

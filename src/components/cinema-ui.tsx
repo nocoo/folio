@@ -170,7 +170,6 @@ export function YearRangeFilter({
 export function CinemaPoster({
   item,
   size = 'card',
-  showBilling = true,
   className = '',
 }: {
   item: Pick<
@@ -192,7 +191,6 @@ export function CinemaPoster({
     | 'matchStatus'
   >;
   size?: 'card' | 'hero';
-  showBilling?: boolean;
   className?: string;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -226,27 +224,26 @@ export function CinemaPoster({
     item.primaryContainer ? item.primaryContainer.toUpperCase() : null,
   ].filter(Boolean);
 
-  const billingLabel =
-    item.domain === 'courses'
-      ? `${item.seasonCount > 0 ? `${item.seasonCount} ${item.seasonCount === 1 ? 'CHAPTER' : 'CHAPTERS'} · ` : ''}${item.itemCount} ${item.itemCount === 1 ? 'LESSON' : 'LESSONS'}`
-      : item.domain === 'radio'
-        ? `${item.seasonCount > 0 ? `${item.seasonCount} ${item.seasonCount === 1 ? 'SEASON' : 'SEASONS'} · ` : ''}${item.itemCount} ${item.itemCount === 1 ? 'EPISODE' : 'EPISODES'}`
-        : item.kind === 'show'
-          ? `${item.seasonCount > 0 ? `${item.seasonCount} ${item.seasonCount === 1 ? 'SEASON' : 'SEASONS'} · ` : ''}${item.itemCount} ${item.itemCount === 1 ? 'EPISODE' : 'EPISODES'}`
-          : item.kind === 'collection'
-            ? `COLLECTION · ${item.itemCount} TITLES`
-            : 'FEATURE PRESENTATION';
-
   const eyebrowLabel =
     item.domain === 'courses'
-      ? 'VIDEO COURSE'
+      ? 'Course'
       : item.domain === 'radio'
-        ? 'AUDIO PROGRAM'
+        ? 'Radio'
         : item.kind === 'show'
-          ? 'TELEVISION SERIES'
+          ? 'Series'
           : item.kind === 'collection'
-            ? 'CURATED EDITION'
-            : 'THEATRICAL EDITION';
+            ? 'Collection'
+            : 'Film';
+  const eyebrowText = item.year
+    ? `${eyebrowLabel} · ${item.year}`
+    : eyebrowLabel;
+  const specs = kickerParts.slice(0, size === 'card' ? 2 : 3);
+  const rating = ratingText ? (
+    <span className="cinema-poster-rating" aria-label={`Rated ${ratingText}`}>
+      <Star size={9} strokeWidth={2} fill="currentColor" aria-hidden="true" />
+      {ratingText}
+    </span>
+  ) : null;
 
   return (
     <div
@@ -255,13 +252,14 @@ export function CinemaPoster({
       data-poster-palette={theme.id}
       data-has-poster={posterUrl ? 'true' : undefined}
     >
-      <div className="cinema-poster-halo" aria-hidden="true" />
-      <div className="cinema-poster-beam" aria-hidden="true" />
-      <div className="cinema-poster-grain" aria-hidden="true" />
       {!posterUrl && (
-        <span className="cinema-poster-watermark" aria-hidden="true">
-          {monogram}
-        </span>
+        <>
+          <div className="cinema-poster-halo" aria-hidden="true" />
+          <div className="cinema-poster-beam" aria-hidden="true" />
+          <span className="cinema-poster-watermark" aria-hidden="true">
+            {monogram}
+          </span>
+        </>
       )}
 
       {posterUrl && (
@@ -277,42 +275,24 @@ export function CinemaPoster({
       )}
 
       <div className="cinema-poster-top">
-        <div className="cinema-poster-specs">
-          {kickerParts.length > 0 ? (
-            kickerParts.slice(0, posterUrl ? 2 : 3).map((part) => (
-              <span key={part} className="cinema-poster-spec-chip">
-                {part}
-              </span>
-            ))
-          ) : (
-            <span className="cinema-poster-spec-chip">
-              {formatTitleKindLabel(item.kind).toUpperCase()}
+        {specs.length > 0 ? (
+          specs.map((part) => (
+            <span key={part} className="cinema-poster-spec-chip">
+              {part}
             </span>
-          )}
-          {needsReview && size === 'card' && (
-            <span
-              className="cinema-poster-review-chip"
-              title="Metadata match needs review"
-            >
-              <AlertTriangle size={10} strokeWidth={2} aria-hidden="true" />
-            </span>
-          )}
-        </div>
-        {ratingText ? (
-          <span
-            className="cinema-poster-rating"
-            aria-label={`Rated ${ratingText}`}
-          >
-            <Star
-              size={10}
-              strokeWidth={2}
-              fill="currentColor"
-              aria-hidden="true"
-            />
-            {ratingText}
-          </span>
+          ))
         ) : (
-          item.year && <span className="cinema-poster-year">{item.year}</span>
+          <span className="cinema-poster-spec-chip">
+            {formatTitleKindLabel(item.kind).toUpperCase()}
+          </span>
+        )}
+        {needsReview && size === 'card' && (
+          <span
+            className="cinema-poster-review-chip"
+            title="Metadata match needs review"
+          >
+            <AlertTriangle size={10} strokeWidth={2} aria-hidden="true" />
+          </span>
         )}
       </div>
 
@@ -322,41 +302,34 @@ export function CinemaPoster({
             <h2 className="cinema-poster-caption-title" title={item.title}>
               {item.title}
             </h2>
-            {item.year && (
-              <span className="cinema-poster-caption-year">{item.year}</span>
-            )}
+            <span className="cinema-poster-caption-meta">
+              {item.year && <span>{item.year}</span>}
+              {rating}
+            </span>
           </div>
         )
       ) : (
-        <>
-          <div className="cinema-poster-center">
-            <span className="cinema-poster-eyebrow">
-              <i className="crown-dot" aria-hidden="true" />
-              {eyebrowLabel}
-            </span>
-            {size === 'card' ? (
-              <h2 className="cinema-poster-title" title={item.title}>
-                {item.title}
-              </h2>
-            ) : (
-              <div className="cinema-poster-title" title={item.title}>
-                {item.title}
-              </div>
-            )}
-            {item.originalTitle && (
-              <p className="cinema-poster-subtitle" title={item.originalTitle}>
-                {item.originalTitle}
-              </p>
-            )}
-          </div>
-
-          {showBilling && (
-            <div className="cinema-poster-billing">
-              <span className="cinema-poster-rule" aria-hidden="true" />
-              <span className="cinema-poster-credits">{billingLabel}</span>
+        <div className="cinema-poster-center">
+          <span className="cinema-poster-eyebrow">
+            <i className="crown-dot" aria-hidden="true" />
+            <span>{eyebrowText}</span>
+            {rating}
+          </span>
+          {size === 'card' ? (
+            <h2 className="cinema-poster-title" title={item.title}>
+              {item.title}
+            </h2>
+          ) : (
+            <div className="cinema-poster-title" title={item.title}>
+              {item.title}
             </div>
           )}
-        </>
+          {item.originalTitle && item.originalTitle !== item.title && (
+            <p className="cinema-poster-subtitle" title={item.originalTitle}>
+              {item.originalTitle}
+            </p>
+          )}
+        </div>
       )}
     </div>
   );
@@ -392,7 +365,7 @@ export function CinemaCard({
         : plural(item.itemCount, 'lesson')
       : item.domain === 'radio'
         ? item.seasonCount > 0
-          ? `${item.seasonCount} seasons · ${plural(item.itemCount, 'episode')}`
+          ? `${item.seasonCount}S · ${plural(item.itemCount, 'episode')}`
           : plural(item.itemCount, 'episode')
         : item.kind === 'show'
           ? item.seasonCount > 0
@@ -445,18 +418,18 @@ export function CinemaCard({
             ) : (
               <Clapperboard size={12} strokeWidth={1.7} aria-hidden="true" />
             )}
-            {countLabel}
+            <span className="cinema-meta-text">{countLabel}</span>
           </span>
           {subLabel && (
             <span className="cinema-meta-item cinema-sub-pill">
               <Subtitles size={11} strokeWidth={1.7} aria-hidden="true" />
-              {subLabel}
+              <span className="cinema-meta-text">{subLabel}</span>
             </span>
           )}
         </div>
         <span className="cinema-size-tag">
           <HardDrive size={11} strokeWidth={1.6} aria-hidden="true" />
-          {formatBytes(item.sizeBytes)}
+          <span>{formatBytes(item.sizeBytes)}</span>
         </span>
       </LayerCard.Footer>
     </LayerCard>

@@ -447,7 +447,7 @@ export function RadioTitleView({
 
         <div className="cinema-hero-inner">
           <div className="cinema-hero-poster-col">
-            <CinemaPoster item={title} size="hero" showBilling={false} />
+            <CinemaPoster item={title} size="hero" />
           </div>
 
           <div className="cinema-hero-meta-col">
