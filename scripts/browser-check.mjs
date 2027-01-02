@@ -66,6 +66,7 @@ const moviesRoot = path.join(fixture, 'movies');
 const { ffmpegBin } = resolveMediaBinaries();
 const sampleMp4 = path.join(fixture, 'sample-cinema.mp4');
 const sampleMkv = path.join(fixture, 'sample-cinema.mkv');
+const sampleMp3 = path.join(fixture, 'sample-radio.mp3');
 try {
   execFileSync(
     ffmpegBin,
@@ -98,6 +99,22 @@ try {
     ['-y', '-i', sampleMp4, '-c', 'copy', '-f', 'matroska', sampleMkv],
     { stdio: 'ignore' },
   );
+  execFileSync(
+    ffmpegBin,
+    [
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=6',
+      '-c:a',
+      'libmp3lame',
+      '-b:a',
+      '64k',
+      sampleMp3,
+    ],
+    { stdio: 'ignore' },
+  );
   await fs.copyFile(sampleMp4, path.join(videos, 'HD1300 Clara Lin.mp4'));
   execFileSync(
     ffmpegBin,
@@ -118,6 +135,7 @@ try {
 } catch {
   await fs.writeFile(sampleMp4, 'mock-mp4');
   await fs.writeFile(sampleMkv, 'mock-mkv');
+  await fs.writeFile(sampleMp3, 'mock-mp3');
   for (const name of ['HD1300 Clara Lin.mp4', 'HD1301 Clara Lin.wmv'])
     await fs.writeFile(path.join(videos, name), 'local fixture');
 }
@@ -276,6 +294,76 @@ await fs.writeFile(
   sampleTimelineCr3,
 );
 
+// Synthetic Books (Contract D), Courses (Contract E1), and Radio (Contract E2) fixtures
+const booksRoot = path.join(fixture, 'books');
+for (const [cat, work, files] of [
+  ['History', 'Ancient Rome', ['Ancient Rome.epub', 'cover.png']],
+  [
+    'History',
+    'World Chronicles',
+    ['Vol.01 Early Era.pdf', 'Vol.02 Modern Era.pdf'],
+  ],
+  ['Science', 'Quantum Primer', ['Quantum Primer.pdf']],
+  ['Design', 'Grid Systems', ['Grid Systems.pdf', 'cover.png']],
+  ['Comics', 'Star Runner', ['Vol.01.pdf', 'Vol.02.pdf', 'cover.png']],
+]) {
+  const dir = path.join(booksRoot, cat, work);
+  await fs.mkdir(dir, { recursive: true });
+  for (const f of files) {
+    await fs.writeFile(
+      path.join(dir, f),
+      f.endsWith('.png') ? fixturePng(96) : `mock ${f}`,
+    );
+  }
+}
+
+const learningRoot = path.join(fixture, 'learning');
+const courseWorkshop = path.join(
+  learningRoot,
+  'courses',
+  'Video Editing Workshop',
+);
+await fs.mkdir(path.join(courseWorkshop, '01_Basics'), { recursive: true });
+await fs.mkdir(path.join(courseWorkshop, '02_Color_Grading'), {
+  recursive: true,
+});
+await fs.copyFile(
+  sampleMp4,
+  path.join(courseWorkshop, '01_Basics', '01_Interface.mp4'),
+);
+await fs.writeFile(
+  path.join(courseWorkshop, '01_Basics', 'Assets.zip'),
+  'PK\x03\x04mock',
+);
+await fs.copyFile(
+  sampleMp4,
+  path.join(courseWorkshop, '02_Color_Grading', '01_Color_Wheels.mp4'),
+);
+await fs.writeFile(
+  path.join(courseWorkshop, '02_Color_Grading', 'Slides.pdf'),
+  '%PDF-1.4 mock',
+);
+
+const radioClub = path.join(learningRoot, 'audio', 'Classic Reading Club');
+await fs.mkdir(path.join(radioClub, '2024'), { recursive: true });
+await fs.mkdir(path.join(radioClub, '2025'), { recursive: true });
+await fs.copyFile(
+  sampleMp3,
+  path.join(radioClub, '2024', '0712_Urban_History.mp3'),
+);
+await fs.writeFile(
+  path.join(radioClub, '2024', '0712_Urban_History.png'),
+  fixturePng(96),
+);
+await fs.copyFile(
+  sampleMp3,
+  path.join(radioClub, '2025', '0101_New_Beginnings.mp3'),
+);
+await fs.writeFile(
+  path.join(radioClub, '2025', '0101_New_Beginnings.pdf'),
+  '%PDF-1.4 mock',
+);
+
 const server = await createApp({
   mediaRoot: media,
   dataDir: data,
@@ -346,6 +434,46 @@ server.folio.repo.upsertSeries({
   adapter: 'timeline',
   enabled: true,
   sources: [{ dir: '.', kind: 'timeline_year', group: 'Timeline' }],
+});
+server.folio.repo.upsertRoot({
+  id: 'books',
+  name: 'Books Volume',
+  path: booksRoot,
+});
+server.folio.repo.upsertSeries({
+  id: 'books',
+  name: 'Books',
+  domain: 'books',
+  uiPreset: 'books',
+  rootId: 'books',
+  adapter: 'books',
+  enabled: true,
+  sources: [{ dir: '.', kind: 'books', group: 'Books' }],
+});
+server.folio.repo.upsertRoot({
+  id: 'learning',
+  name: 'Learning Volume',
+  path: learningRoot,
+});
+server.folio.repo.upsertSeries({
+  id: 'courses',
+  name: 'Courses',
+  domain: 'courses',
+  uiPreset: 'courses',
+  rootId: 'learning',
+  adapter: 'courses',
+  enabled: true,
+  sources: [{ dir: 'courses', kind: 'courses', group: 'Courses' }],
+});
+server.folio.repo.upsertSeries({
+  id: 'radio',
+  name: 'Radio',
+  domain: 'radio',
+  uiPreset: 'radio',
+  rootId: 'learning',
+  adapter: 'radio',
+  enabled: true,
+  sources: [{ dir: 'audio', kind: 'radio', group: 'Radio' }],
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 await server.folio.refresh();
@@ -454,11 +582,23 @@ await fs.mkdir(screenshots, { recursive: true });
 const results = [];
 
 async function checkLayout(page, label, width) {
-  const metrics = await page.evaluate(() => ({
-    innerWidth,
-    scrollWidth: document.documentElement.scrollWidth,
-    h1Count: document.querySelectorAll('h1').length,
-  }));
+  const metrics = await page.evaluate(() => {
+    const island = document.querySelector('.folio-island');
+    const actions = document.querySelector('.folio-header-actions');
+    const islandRect = island?.getBoundingClientRect();
+    const actionsRect = actions?.getBoundingClientRect();
+    return {
+      innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      h1Count: document.querySelectorAll('h1').length,
+      actionsOverflow: Boolean(
+        islandRect &&
+        actionsRect &&
+        actionsRect.width > 0 &&
+        actionsRect.right > islandRect.right + 2,
+      ),
+    };
+  });
   assert.ok(
     metrics.scrollWidth <= metrics.innerWidth + 1,
     `${width} ${label} horizontal overflow: ${JSON.stringify(metrics)}`,
@@ -466,6 +606,11 @@ async function checkLayout(page, label, width) {
   assert.ok(
     metrics.h1Count <= 1,
     `${width} ${label} has multiple h1 elements: ${metrics.h1Count}`,
+  );
+  assert.equal(
+    metrics.actionsOverflow,
+    false,
+    `${width} ${label} right header actions overflow island bounds: ${JSON.stringify(metrics)}`,
   );
   results.push({ viewport: width, page: label, ...metrics });
   await page.screenshot({
@@ -1603,6 +1748,127 @@ try {
     );
     await page.waitForTimeout(300);
     await checkLayout(page, 'timeline-event', width);
+
+    // Verify Knowledge modules (Books, Courses, Radio) headers, grids, detail heroes, and mobile ergonomics
+    const navModule = async (pattern) => {
+      if (width >= 768) {
+        await page.getByRole('button', { name: pattern }).first().click();
+      } else {
+        await page.getByRole('button', { name: 'Open navigation' }).click();
+        await page
+          .getByRole('dialog')
+          .getByRole('button', { name: pattern })
+          .click();
+      }
+    };
+
+    const verifyCompactHeader = async (label, expectCategoryRail = false) => {
+      const m = await page.evaluate(() => {
+        const filters = document.querySelector('.filters-row');
+        const alpha = document.querySelector('.alphabet');
+        const rail = document.querySelector('.timeline-year-rail');
+        return {
+          filtersHeight: filters?.getBoundingClientRect().height ?? 0,
+          alphaHeight: alpha?.getBoundingClientRect().height ?? 0,
+          railHeight: rail?.getBoundingClientRect().height ?? 0,
+          skeletons: document.querySelectorAll('.skeleton-grid').length,
+        };
+      });
+      assert.equal(
+        m.skeletons,
+        0,
+        `${width} ${label} must finish loading without stuck skeleton`,
+      );
+      assert.ok(
+        m.filtersHeight > 0 && m.filtersHeight <= 44,
+        `${width} ${label} filters must stay single-line (got ${m.filtersHeight}px)`,
+      );
+      assert.ok(
+        m.alphaHeight > 0 && m.alphaHeight <= 42,
+        `${width} ${label} A-Z bar must stay single-line (got ${m.alphaHeight}px)`,
+      );
+      if (expectCategoryRail) {
+        assert.ok(
+          m.railHeight > 0 && m.railHeight <= 42,
+          `${width} ${label} category rail must stay single-line (got ${m.railHeight}px)`,
+        );
+      }
+    };
+
+    // 1. Books module: cover gallery + category rail + detail modal
+    await navModule(/^Books\b/);
+    await page.getByRole('heading', { name: 'Books', level: 1 }).waitFor();
+    await page.locator('.book-card').first().waitFor({ timeout: 6000 });
+    await verifyCompactHeader('books', true);
+    await checkLayout(page, 'books', width);
+    await page.locator('.book-card .book-card-media').first().click();
+    await page.locator('.book-detail-dialog').waitFor();
+    await checkLayout(page, 'book-modal', width);
+    await page.keyboard.press('Escape');
+    await page.locator('.book-detail-dialog').waitFor({ state: 'hidden' });
+
+    // 2. Courses module: grid + 2-chapter CourseTitleView hero & lesson cards
+    await navModule(/^Courses\b/);
+    await page.getByRole('heading', { name: 'Courses', level: 1 }).waitFor();
+    await page.locator('[data-cinema-card="true"]').first().waitFor({
+      timeout: 6000,
+    });
+    await verifyCompactHeader('courses');
+    await checkLayout(page, 'courses', width);
+    await page
+      .locator('[data-cinema-card="true"]')
+      .filter({ hasText: 'Video Editing Workshop' })
+      .locator('.cinema-card-trigger')
+      .click();
+    await page
+      .getByRole('heading', { name: 'Video Editing Workshop', level: 1 })
+      .waitFor();
+    await page.locator('.cinema-ep-card').first().waitFor();
+    const courseHeroPosterW = await page.evaluate(
+      () =>
+        document
+          .querySelector('.cinema-hero-poster-col')
+          ?.getBoundingClientRect().width ?? 0,
+    );
+    assert.ok(
+      courseHeroPosterW > 120 && courseHeroPosterW <= 240,
+      `${width} Course hero poster must stay bounded (got ${courseHeroPosterW}px)`,
+    );
+    await checkLayout(page, 'course-detail', width);
+
+    // 3. Radio module: grid + RadioTitleView episodes + persistent MiniAudioPlayer
+    await navModule(/^Radio\b/);
+    await page.getByRole('heading', { name: 'Radio', level: 1 }).waitFor();
+    await page.locator('[data-cinema-card="true"]').first().waitFor({
+      timeout: 6000,
+    });
+    await verifyCompactHeader('radio');
+    await checkLayout(page, 'radio', width);
+    await page
+      .locator('[data-cinema-card="true"]')
+      .filter({ hasText: 'Classic Reading Club' })
+      .locator('.cinema-card-trigger')
+      .click();
+    await page
+      .getByRole('heading', { name: 'Classic Reading Club', level: 1 })
+      .waitFor();
+    await page.locator('.radio-episode-row').first().waitFor();
+    await page.locator('.radio-episode-play-btn').first().click();
+    await page.locator('[data-testid="mini-audio-player"]').waitFor();
+    const radioEpTitleW = await page.evaluate(
+      () =>
+        document.querySelector('.radio-episode-title')?.getBoundingClientRect()
+          .width ?? 0,
+    );
+    assert.ok(
+      radioEpTitleW >= 40,
+      `${width} Radio episode title must remain visible alongside badges (got ${radioEpTitleW}px)`,
+    );
+    await checkLayout(page, 'radio-detail', width);
+    await page.getByRole('button', { name: 'Close audio player' }).click();
+    await page
+      .locator('[data-testid="mini-audio-player"]')
+      .waitFor({ state: 'hidden' });
 
     if (width >= 768) {
       await page.getByRole('button', { name: 'Settings' }).first().click();
