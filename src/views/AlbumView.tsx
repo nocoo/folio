@@ -27,6 +27,7 @@ import {
   CurationActions,
   FolioPageHeader,
   type StatStripItem,
+  findIslandScrollRoot,
   format,
   issue,
 } from '../components/ui';
@@ -68,7 +69,7 @@ function MasonryPhotoTile({
       setInView(true);
       return;
     }
-    const scrollRoot = node.closest('[data-basalt-island]');
+    const scrollRoot = findIslandScrollRoot(node);
     const observer = new IntersectionObserver(
       (entries) => {
         const intersecting = entries.some((entry) => entry.isIntersecting);

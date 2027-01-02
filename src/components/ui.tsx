@@ -394,6 +394,13 @@ export function HorizontalScrollStrip({
   );
 }
 
+export function findIslandScrollRoot(node: HTMLElement): HTMLElement | null {
+  const island = node.closest<HTMLElement>('[data-basalt-island]');
+  if (!island || typeof window === 'undefined') return null;
+  const overflowY = window.getComputedStyle(island).overflowY;
+  return overflowY === 'auto' || overflowY === 'scroll' ? island : null;
+}
+
 export function Cover({
   album,
   index = 0,
@@ -424,7 +431,7 @@ export function Cover({
       setVisible(true);
       return;
     }
-    const scrollRoot = node.closest('.folio-island');
+    const scrollRoot = findIslandScrollRoot(node);
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -1211,7 +1218,15 @@ export function Choice({
 }) {
   return (
     <Select value={value} onValueChange={change}>
-      <SelectTrigger aria-label={label} className={className} size={size}>
+      <SelectTrigger
+        aria-label={label}
+        className={
+          className
+            ? `folio-select-trigger ${className}`
+            : 'folio-select-trigger'
+        }
+        size={size}
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent className="choice-content" collisionPadding={12}>
@@ -1656,6 +1671,7 @@ export function PageBar({
           : `Showing ${value.start}–${value.end} of ${format(value.total)}`}
       </span>
       <Pagination
+        className="pagination-nav"
         aria-label={navLabel}
         page={value.page}
         pageCount={value.pages}
