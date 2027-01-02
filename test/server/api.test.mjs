@@ -161,7 +161,18 @@ test('disabling and enabling PIN preserves the current session and establishes o
       await (
         await fetch(`${f.url}/api/auth/status`, { headers: { Cookie: cookie } })
       ).json(),
-    ).toEqual({ enabled: false, unlocked: true, user: null });
+    ).toMatchObject({
+      enabled: false,
+      unlocked: true,
+      hasProtection: false,
+      allProtected: false,
+      protectedDomains: [],
+      protectedSeriesIds: [],
+      lockedDomains: [],
+      lockedSeriesIds: [],
+      preferences: { slideInterval: 3, gridColumns: 4 },
+      user: null,
+    });
     expect((await patch({ pinEnabled: true }, cookie)).status).toBe(200);
     expect(
       (await fetch(`${f.url}/api/series`, { headers: { Cookie: cookie } }))

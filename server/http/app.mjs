@@ -321,13 +321,63 @@ export async function createApp(options = {}) {
     return run;
   }
 
-  const auth = (req) => {
-    const settings = repo.getSettings();
-    return (
-      !settings.pinEnabled ||
-      repo.hasSession(cookie(req)) ||
-      repo.hasSession(bearer(req))
-    );
+  const hlsSessionSeries = new Map();
+
+  const isSessionUnlocked = (req) =>
+    repo.hasSession(cookie(req)) || repo.hasSession(bearer(req));
+
+  const pinStateFor = (req) =>
+    repo.getPinState({ unlocked: isSessionUnlocked(req) });
+
+  const requireUnlocked = (req, res, scope = 'settings') => {
+    const state = pinStateFor(req);
+    if (state.hasProtection && !state.unlocked) {
+      json(res, 401, {
+        error: 'Unlock Folio to continue',
+        locked: true,
+        scope,
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const requireDomainAccess = (req, res, domain) => {
+    const state = pinStateFor(req);
+    if (!state.hasProtection || state.unlocked) return true;
+    if (domain && repo.isDomainLocked(domain, false)) {
+      json(res, 401, {
+        error: 'Unlock Folio to access this protected module',
+        locked: true,
+        domain,
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const requireSeriesAccess = (
+    req,
+    res,
+    seriesId,
+    { allowPlaybackToken = false } = {},
+  ) => {
+    if (allowPlaybackToken) return true;
+    const state = pinStateFor(req);
+    if (!state.hasProtection || state.unlocked) return true;
+    if (seriesId && repo.isSeriesLocked(seriesId, false)) {
+      const row = repo.db
+        .prepare('SELECT domain FROM series WHERE id = ?')
+        .get(seriesId);
+      json(res, 401, {
+        error: 'Unlock Folio to access this protected module',
+        locked: true,
+        seriesId,
+        domain: row?.domain || null,
+      });
+      return false;
+    }
+    return true;
   };
 
   async function resolveMediaFile(relPath) {
@@ -480,9 +530,21 @@ export async function createApp(options = {}) {
                 avatar: process.env.DEV_USER_AVATAR || undefined,
               }
             : null);
+        const settings = repo.getSettings();
+        const state = pinStateFor(req);
         return json(res, 200, {
-          enabled: repo.getSettings().pinEnabled,
-          unlocked: auth(req),
+          enabled: state.enabled,
+          unlocked: state.unlocked,
+          hasProtection: state.hasProtection,
+          allProtected: state.allProtected,
+          protectedDomains: state.protectedDomains,
+          protectedSeriesIds: state.protectedSeriesIds,
+          lockedDomains: state.lockedDomains,
+          lockedSeriesIds: state.lockedSeriesIds,
+          preferences: {
+            slideInterval: settings.slideInterval,
+            gridColumns: settings.gridColumns,
+          },
           user: await resolveAccessUser(req, devUser, lookupAuthorProfile),
         });
       }
@@ -525,10 +587,23 @@ export async function createApp(options = {}) {
         Boolean(query.pt) &&
         verifyPlaybackToken(query.pt, tokenItemId, repo.getPlaybackSecret());
 
-      if (route.startsWith('/api/') && !auth(req) && !hasValidPlaybackToken)
-        return json(res, 401, { error: 'Unlock Folio to continue' });
+      const pinState = pinStateFor(req);
+      const lockedSet = new Set(pinState.lockedSeriesIds);
+      if (
+        route.startsWith('/api/') &&
+        pinState.allProtected &&
+        !pinState.unlocked &&
+        !hasValidPlaybackToken
+      ) {
+        return json(res, 401, {
+          error: 'Unlock Folio to continue',
+          locked: true,
+          scope: 'all',
+        });
+      }
 
       if (route === '/api/scan' && method === 'POST') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const input = await body(req);
         if (
           input.seriesId !== undefined &&
@@ -551,6 +626,7 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/settings' && method === 'GET') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         return json(res, 200, {
           ...formatPublicSettings(repo.getSettings()),
           capabilities: await capabilities(),
@@ -561,6 +637,7 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/settings' && method === 'PATCH') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const input = await body(req);
         const { settings, securityChanged, keptSessionCount } =
           repo.applySettingsPatch(input, {
@@ -579,10 +656,12 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/roots' && method === 'GET') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         return json(res, 200, { roots: repo.listRoots() });
       }
 
       if (route === '/api/roots' && method === 'POST') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const input = await body(req);
         const root = repo.upsertRoot(input);
         return json(res, 200, { root, roots: repo.listRoots() });
@@ -590,16 +669,25 @@ export async function createApp(options = {}) {
 
       const rootRoute = /^\/api\/roots\/([^/]+)$/.exec(route);
       if (rootRoute && method === 'DELETE') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const id = decodeURIComponent(rootRoute[1]);
         const removed = repo.deleteRoot(id);
         return json(res, 200, { ...removed, roots: repo.listRoots() });
       }
 
       if (route === '/api/series' && method === 'GET') {
+        const rawSeries = repo.listSeries({
+          includeDisabled: flag(query.all) && pinState.unlocked,
+        });
+        const seriesList = rawSeries.map((s) =>
+          lockedSet.has(s.id)
+            ? repo.sanitizeLockedSeries(s)
+            : { ...s, locked: false },
+        );
         return json(res, 200, {
-          series: repo.listSeries({ includeDisabled: flag(query.all) }),
-          roots: repo.listRoots(),
-          stats: repo.stats(),
+          series: seriesList,
+          roots: pinState.unlocked ? repo.listRoots() : [],
+          stats: repo.stats({ excludeSeriesIds: pinState.lockedSeriesIds }),
           scanning: !!activeScan,
           ready: repo.isReady(),
           capabilities: await capabilities(),
@@ -607,6 +695,7 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/series' && method === 'POST') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const input = await body(req);
         const isNew = typeof input.id === 'string' && !repo.getSeries(input.id);
         let normalizedInput = input;
@@ -636,6 +725,7 @@ export async function createApp(options = {}) {
 
       const seriesSingleRoute = /^\/api\/series\/([^/]+)$/.exec(route);
       if (seriesSingleRoute && method === 'PATCH') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const id = decodeURIComponent(seriesSingleRoute[1]);
         const input = await body(req);
         const existing = repo.getSeries(id);
@@ -659,6 +749,7 @@ export async function createApp(options = {}) {
       }
 
       if (seriesSingleRoute && method === 'DELETE') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const id = decodeURIComponent(seriesSingleRoute[1]);
         const removed = repo.deleteSeries(id);
         return json(res, 200, {
@@ -671,6 +762,7 @@ export async function createApp(options = {}) {
       const seriesTitlesRoute = /^\/api\/series\/([^/]+)\/titles$/.exec(route);
       if (seriesTitlesRoute && method === 'GET') {
         const seriesId = decodeURIComponent(seriesTitlesRoute[1]);
+        if (!requireSeriesAccess(req, res, seriesId)) return;
         const series = repo.getSeries(seriesId);
         if (!series) return json(res, 404, { error: 'Series not found' });
         const result = repo.listCinemaTitles({
@@ -705,8 +797,14 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/titles' && method === 'GET') {
+        if (query.series && !requireSeriesAccess(req, res, query.series))
+          return;
+        if (query.domain && !requireDomainAccess(req, res, query.domain))
+          return;
         const result = repo.listCinemaTitles({
           seriesId: query.series || null,
+          domain: query.domain || null,
+          excludeSeriesIds: pinState.lockedSeriesIds,
           q: query.q || '',
           kinds: queryList(url.searchParams, 'kind', { splitComma: true }),
           groups: queryList(url.searchParams, 'group'),
@@ -738,6 +836,12 @@ export async function createApp(options = {}) {
 
       const titleDetailRoute = /^\/api\/titles\/([a-f0-9]+)$/.exec(route);
       if (titleDetailRoute && method === 'GET') {
+        const titleSeriesId = repo.getEntitySeriesId(
+          'title',
+          titleDetailRoute[1],
+        );
+        if (titleSeriesId && !requireSeriesAccess(req, res, titleSeriesId))
+          return;
         const detail = repo.getCinemaTitle(titleDetailRoute[1]);
         if (!detail) return json(res, 404, { error: 'Title not found' });
         return json(res, 200, detail);
@@ -751,6 +855,8 @@ export async function createApp(options = {}) {
       if (cinemaArtworkRoute && (method === 'GET' || method === 'HEAD')) {
         const art = repo.getMediaArtwork(cinemaArtworkRoute[1]);
         if (!art) return json(res, 404, { error: 'Artwork not found' });
+        if (art.seriesId && !requireSeriesAccess(req, res, art.seriesId))
+          return;
         if (art.source === 'tmdb') {
           const cachedFile = await metadata.resolveRemoteArtworkFile(art);
           if (!cachedFile)
@@ -773,11 +879,13 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/cinema/metadata/status' && method === 'GET') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const status = await metadata.getStatus(query.series || null);
         return json(res, 200, status);
       }
 
       if (route === '/api/cinema/metadata/test' && method === 'POST') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const input = await body(req);
         const result = await metadata.testConnection({
           ...(typeof input.tmdbToken === 'string' && input.tmdbToken.trim()
@@ -797,6 +905,7 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/cinema/metadata/scrape' && method === 'POST') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const input = await body(req);
         const mode = ['missing', 'review', 'stale', 'all'].includes(input.mode)
           ? input.mode
@@ -815,14 +924,17 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/cinema/metadata/stop' && method === 'POST') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         return json(res, 200, metadata.stopBatch());
       }
 
       if (route === '/api/cinema/metadata/clear-cache' && method === 'POST') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         return json(res, 200, await metadata.clearArtworkCache());
       }
 
       if (route === '/api/cinema/metadata/search' && method === 'GET') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const q = String(query.q || '').trim();
         const type = ['movie', 'tv', 'multi'].includes(query.type)
           ? query.type
@@ -835,6 +947,7 @@ export async function createApp(options = {}) {
       const cinemaTitleMatchRoute =
         /^\/api\/cinema\/titles\/([a-f0-9]+)\/match$/.exec(route);
       if (cinemaTitleMatchRoute && method === 'POST') {
+        if (!requireUnlocked(req, res, 'settings')) return;
         const titleId = cinemaTitleMatchRoute[1];
         const input = await body(req);
         if (input.action === 'unmatch') {
@@ -860,6 +973,7 @@ export async function createApp(options = {}) {
 
       async function buildPlaybackSessionResponse({
         item,
+        seriesId = null,
         file,
         input,
         caps,
@@ -877,6 +991,7 @@ export async function createApp(options = {}) {
           typeof input.previousSessionId === 'string' &&
           input.previousSessionId
         ) {
+          hlsSessionSeries.delete(input.previousSessionId);
           await hls.destroy(input.previousSessionId);
         }
 
@@ -907,6 +1022,7 @@ export async function createApp(options = {}) {
             startSec,
           });
           sessionId = session.id;
+          if (seriesId) hlsSessionSeries.set(session.id, seriesId);
           streamUrl = `/api/playback/sessions/${session.id}/index.m3u8`;
           effectiveStartOffset = session.startSec;
         }
@@ -960,6 +1076,12 @@ export async function createApp(options = {}) {
       if (cinemaStreamRoute && (method === 'GET' || method === 'HEAD')) {
         const item = repo.getCinemaItem(cinemaStreamRoute[1]);
         if (!item) return json(res, 404, { error: 'Media item not found' });
+        if (
+          !requireSeriesAccess(req, res, item.series, {
+            allowPlaybackToken: hasValidPlaybackToken,
+          })
+        )
+          return;
         const rootPath = repo.resolveSeriesRootPath(
           item.series,
           repo.getActiveMediaRoot(),
@@ -974,6 +1096,7 @@ export async function createApp(options = {}) {
       if (cinemaPlayRoute && method === 'POST') {
         const item = repo.getCinemaItem(cinemaPlayRoute[1]);
         if (!item) return json(res, 404, { error: 'Media item not found' });
+        if (!requireSeriesAccess(req, res, item.series)) return;
         const input = await body(req);
         const rootPath = repo.resolveSeriesRootPath(
           item.series,
@@ -1047,6 +1170,7 @@ export async function createApp(options = {}) {
 
         const payload = await buildPlaybackSessionResponse({
           item,
+          seriesId: item.series,
           file,
           input,
           caps,
@@ -1079,6 +1203,12 @@ export async function createApp(options = {}) {
       if (videoStreamRoute && (method === 'GET' || method === 'HEAD')) {
         const item = repo.getVideo(videoStreamRoute[1]);
         if (!item) return json(res, 404, { error: 'Video not found' });
+        if (
+          !requireSeriesAccess(req, res, item.series, {
+            allowPlaybackToken: hasValidPlaybackToken,
+          })
+        )
+          return;
         const rootPath = repo.resolveSeriesRootPath(
           item.series,
           repo.getActiveMediaRoot(),
@@ -1091,6 +1221,7 @@ export async function createApp(options = {}) {
       if (videoPlayRoute && method === 'POST') {
         const item = repo.getVideo(videoPlayRoute[1]);
         if (!item) return json(res, 404, { error: 'Video not found' });
+        if (!requireSeriesAccess(req, res, item.series)) return;
         const input = await body(req);
         const rootPath = repo.resolveSeriesRootPath(
           item.series,
@@ -1118,6 +1249,7 @@ export async function createApp(options = {}) {
             filename: item.name,
             container: ext,
           },
+          seriesId: item.series,
           file,
           input,
           caps,
@@ -1148,6 +1280,8 @@ export async function createApp(options = {}) {
         /^\/api\/playback\/sessions\/([a-f0-9]+)\/([^/]+)$/.exec(route);
       if (hlsAssetRoute && (method === 'GET' || method === 'HEAD')) {
         const [, sid, asset] = hlsAssetRoute;
+        const sidSeries = hlsSessionSeries.get(sid);
+        if (sidSeries && !requireSeriesAccess(req, res, sidSeries)) return;
         const file = await hls.waitForFile(sid, asset);
         if (!file) return json(res, 404, { error: 'HLS asset not available' });
         if (asset === 'index.m3u8') {
@@ -1167,6 +1301,7 @@ export async function createApp(options = {}) {
         hlsSessionRoute &&
         (method === 'DELETE' || (method === 'POST' && route.endsWith('/close')))
       ) {
+        hlsSessionSeries.delete(hlsSessionRoute[1]);
         await hls.destroy(hlsSessionRoute[1]);
         return json(res, 200, { closed: hlsSessionRoute[1] });
       }
@@ -1176,6 +1311,7 @@ export async function createApp(options = {}) {
       if (sidecarSubRoute && (method === 'GET' || method === 'HEAD')) {
         const sub = repo.getCinemaSubtitle(sidecarSubRoute[1]);
         if (!sub) return json(res, 404, { error: 'Subtitle not found' });
+        if (!requireSeriesAccess(req, res, sub.series)) return;
         const rootPath = repo.resolveSeriesRootPath(
           sub.series,
           repo.getActiveMediaRoot(),
@@ -1200,6 +1336,7 @@ export async function createApp(options = {}) {
       if (embeddedSubRoute && (method === 'GET' || method === 'HEAD')) {
         const item = repo.getCinemaItem(embeddedSubRoute[1]);
         if (!item) return json(res, 404, { error: 'Media item not found' });
+        if (!requireSeriesAccess(req, res, item.series)) return;
         const streamIndex = Number(embeddedSubRoute[2]);
         const rootPath = repo.resolveSeriesRootPath(
           item.series,
@@ -1224,6 +1361,12 @@ export async function createApp(options = {}) {
       const progressRoute =
         /^\/api\/cinema\/items\/([a-f0-9]+)\/progress$/.exec(route);
       if (progressRoute && (method === 'PATCH' || method === 'POST')) {
+        const itemSeriesId = repo.getEntitySeriesId(
+          'media_item',
+          progressRoute[1],
+        );
+        if (itemSeriesId && !requireSeriesAccess(req, res, itemSeriesId))
+          return;
         const input = await body(req);
         const saved = repo.setWatchProgress(progressRoute[1], {
           positionSec: input.positionSec,
@@ -1239,6 +1382,7 @@ export async function createApp(options = {}) {
       if (attachmentRoute && (method === 'GET' || method === 'HEAD')) {
         const att = repo.getMediaAttachment(attachmentRoute[1]);
         if (!att) return json(res, 404, { error: 'Attachment not found' });
+        if (!requireSeriesAccess(req, res, att.seriesId)) return;
         const rootPath = repo.resolveSeriesRootPath(
           att.seriesId,
           repo.getActiveMediaRoot(),
@@ -1250,9 +1394,15 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/radio/continue' && method === 'GET') {
+        if (query.series) {
+          if (!requireSeriesAccess(req, res, query.series)) return;
+        } else if (!requireDomainAccess(req, res, 'radio')) {
+          return;
+        }
         return json(res, 200, {
           items: repo.listContinueListening({
             seriesId: query.series || null,
+            excludeSeriesIds: pinState.lockedSeriesIds,
             limit: Number(query.limit || 12),
           }),
         });
@@ -1261,10 +1411,18 @@ export async function createApp(options = {}) {
       // ── Books (Contract D) Endpoints ────────────────────────────────────
 
       if (route === '/api/books/stats' && method === 'GET') {
+        if (query.series) {
+          if (!requireSeriesAccess(req, res, query.series)) return;
+        } else if (!requireDomainAccess(req, res, 'books')) {
+          return;
+        }
         return json(
           res,
           200,
-          repo.getBooksStats({ seriesId: query.series || null }),
+          repo.getBooksStats({
+            seriesId: query.series || null,
+            excludeSeriesIds: pinState.lockedSeriesIds,
+          }),
         );
       }
 
@@ -1272,6 +1430,7 @@ export async function createApp(options = {}) {
         /^\/api\/series\/([^/]+)\/books\/stats$/.exec(route);
       if (seriesBooksStatsRoute && method === 'GET') {
         const seriesId = decodeURIComponent(seriesBooksStatsRoute[1]);
+        if (!requireSeriesAccess(req, res, seriesId)) return;
         const series = repo.getSeries(seriesId);
         if (!series) return json(res, 404, { error: 'Series not found' });
         return json(res, 200, {
@@ -1283,6 +1442,7 @@ export async function createApp(options = {}) {
       const seriesBooksRoute = /^\/api\/series\/([^/]+)\/books$/.exec(route);
       if (seriesBooksRoute && method === 'GET') {
         const seriesId = decodeURIComponent(seriesBooksRoute[1]);
+        if (!requireSeriesAccess(req, res, seriesId)) return;
         const series = repo.getSeries(seriesId);
         if (!series) return json(res, 404, { error: 'Series not found' });
         const result = repo.listBooks({
@@ -1304,8 +1464,14 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/books' && method === 'GET') {
+        if (query.series) {
+          if (!requireSeriesAccess(req, res, query.series)) return;
+        } else if (!requireDomainAccess(req, res, 'books')) {
+          return;
+        }
         const result = repo.listBooks({
           seriesId: query.series || null,
+          excludeSeriesIds: pinState.lockedSeriesIds,
           category: query.category || null,
           format: query.format || null,
           multiVolume: query.multiVolume ?? null,
@@ -1324,6 +1490,9 @@ export async function createApp(options = {}) {
 
       const bookCoverRoute = /^\/api\/books\/([a-f0-9]+)\/cover$/.exec(route);
       if (bookCoverRoute && (method === 'GET' || method === 'HEAD')) {
+        const bookSeriesId = repo.getEntitySeriesId('book', bookCoverRoute[1]);
+        if (bookSeriesId && !requireSeriesAccess(req, res, bookSeriesId))
+          return;
         const detail = repo.getBook(bookCoverRoute[1]);
         if (!detail || !detail.book.hasCover) {
           return json(res, 404, { error: 'Book cover not found' });
@@ -1357,6 +1526,7 @@ export async function createApp(options = {}) {
         const [, bookId, fileId] = bookFileDownloadRoute;
         const bf = repo.getBookFile(bookId, fileId);
         if (!bf) return json(res, 404, { error: 'Book file not found' });
+        if (!requireSeriesAccess(req, res, bf.seriesId)) return;
         const rootPath = repo.resolveSeriesRootPath(
           bf.seriesId,
           repo.getActiveMediaRoot(),
@@ -1367,6 +1537,9 @@ export async function createApp(options = {}) {
 
       const bookDetailRoute = /^\/api\/books\/([a-f0-9]+)$/.exec(route);
       if (bookDetailRoute && method === 'GET') {
+        const bookSeriesId = repo.getEntitySeriesId('book', bookDetailRoute[1]);
+        if (bookSeriesId && !requireSeriesAccess(req, res, bookSeriesId))
+          return;
         const detail = repo.getBook(bookDetailRoute[1]);
         if (!detail) return json(res, 404, { error: 'Book not found' });
         return json(res, 200, detail);
@@ -1410,6 +1583,7 @@ export async function createApp(options = {}) {
       );
       if (timelineYearsRoute && method === 'GET') {
         const seriesId = decodeURIComponent(timelineYearsRoute[1]);
+        if (!requireSeriesAccess(req, res, seriesId)) return;
         const data = repo.getTimelineYears(seriesId);
         if (!data)
           return json(res, 404, { error: 'Timeline series not found' });
@@ -1421,6 +1595,7 @@ export async function createApp(options = {}) {
       );
       if (timelineEventsRoute && method === 'GET') {
         const seriesId = decodeURIComponent(timelineEventsRoute[1]);
+        if (!requireSeriesAccess(req, res, seriesId)) return;
         const series = repo.getSeries(seriesId);
         if (!series || !series.enabled)
           return json(res, 404, { error: 'Timeline series not found' });
@@ -1447,6 +1622,7 @@ export async function createApp(options = {}) {
       );
       if (timelineAssetsRoute && method === 'GET') {
         const seriesId = decodeURIComponent(timelineAssetsRoute[1]);
+        if (!requireSeriesAccess(req, res, seriesId)) return;
         const series = repo.getSeries(seriesId);
         if (!series || !series.enabled)
           return json(res, 404, { error: 'Timeline series not found' });
@@ -1488,6 +1664,12 @@ export async function createApp(options = {}) {
       const timelineEventDetailRoute =
         /^\/api\/timeline\/events\/([a-f0-9]+)$/.exec(route);
       if (timelineEventDetailRoute && method === 'GET') {
+        const eventSeriesId = repo.getEntitySeriesId(
+          'timeline_event',
+          timelineEventDetailRoute[1],
+        );
+        if (eventSeriesId && !requireSeriesAccess(req, res, eventSeriesId))
+          return;
         const detail = repo.getTimelineEvent(timelineEventDetailRoute[1]);
         if (!detail)
           return json(res, 404, { error: 'Timeline event not found' });
@@ -1497,6 +1679,12 @@ export async function createApp(options = {}) {
       const timelineEventPreviewsRoute =
         /^\/api\/timeline\/events\/([a-f0-9]+)\/previews$/.exec(route);
       if (timelineEventPreviewsRoute && method === 'GET') {
+        const eventSeriesId = repo.getEntitySeriesId(
+          'timeline_event',
+          timelineEventPreviewsRoute[1],
+        );
+        if (eventSeriesId && !requireSeriesAccess(req, res, eventSeriesId))
+          return;
         const detail = repo.getTimelineEvent(timelineEventPreviewsRoute[1]);
         if (!detail)
           return json(res, 404, { error: 'Timeline event not found' });
@@ -1541,6 +1729,7 @@ export async function createApp(options = {}) {
         const asset = repo.getTimelineAsset(timelineAssetThumbRoute[1]);
         if (!asset)
           return json(res, 404, { error: 'Timeline asset not found' });
+        if (!requireSeriesAccess(req, res, asset.series)) return;
         const file = await resolveSeriesMediaFile(asset.series, asset.relPath);
         return serveThumbnail(req, res, file, query);
       }
@@ -1551,6 +1740,7 @@ export async function createApp(options = {}) {
         const asset = repo.getTimelineAsset(timelineAssetViewRoute[1]);
         if (!asset)
           return json(res, 404, { error: 'Timeline asset not found' });
+        if (!requireSeriesAccess(req, res, asset.series)) return;
         const file = await resolveSeriesMediaFile(asset.series, asset.relPath);
         const immutable = Boolean(query.v);
         if (query.download === '1') {
@@ -1581,6 +1771,7 @@ export async function createApp(options = {}) {
         const asset = repo.getTimelineAsset(timelineAssetLiveRoute[1]);
         if (!asset || !asset.liveVideoRelPath)
           return json(res, 404, { error: 'Live Photo motion clip not found' });
+        if (!requireSeriesAccess(req, res, asset.series)) return;
         const file = await resolveSeriesMediaFile(
           asset.series,
           asset.liveVideoRelPath,
@@ -1599,6 +1790,7 @@ export async function createApp(options = {}) {
         const asset = repo.getTimelineAsset(timelineAssetRawRoute[1]);
         if (!asset || !asset.rawRelPath)
           return json(res, 404, { error: 'RAW original not found' });
+        if (!requireSeriesAccess(req, res, asset.series)) return;
         const file = await resolveSeriesMediaFile(
           asset.series,
           asset.rawRelPath,
@@ -1612,6 +1804,12 @@ export async function createApp(options = {}) {
         const asset = repo.getTimelineAsset(timelineAssetStreamRoute[1]);
         if (!asset)
           return json(res, 404, { error: 'Timeline asset not found' });
+        if (
+          !requireSeriesAccess(req, res, asset.series, {
+            allowPlaybackToken: hasValidPlaybackToken,
+          })
+        )
+          return;
         const file = await resolveSeriesMediaFile(asset.series, asset.relPath);
         return sendFile(req, res, file, query.download === '1');
       }
@@ -1622,6 +1820,7 @@ export async function createApp(options = {}) {
         const asset = repo.getTimelineAsset(timelineAssetPlayRoute[1]);
         if (!asset)
           return json(res, 404, { error: 'Timeline asset not found' });
+        if (!requireSeriesAccess(req, res, asset.series)) return;
         const input = await body(req);
         const file = await resolveSeriesMediaFile(asset.series, asset.relPath);
         const stat = await fs.stat(file);
@@ -1648,6 +1847,7 @@ export async function createApp(options = {}) {
             filename: asset.filename,
             container: asset.ext || '',
           },
+          seriesId: asset.series,
           file,
           input,
           caps,
@@ -1677,6 +1877,7 @@ export async function createApp(options = {}) {
       const seriesModelsRoute = /^\/api\/series\/([^/]+)\/models$/.exec(route);
       if (seriesModelsRoute && method === 'GET') {
         const seriesId = decodeURIComponent(seriesModelsRoute[1]);
+        if (!requireSeriesAccess(req, res, seriesId)) return;
         const series = repo.getSeries(seriesId);
         if (!series) return json(res, 404, { error: 'Series not found' });
         const result = repo.listModels({
@@ -1701,6 +1902,7 @@ export async function createApp(options = {}) {
       const seriesAlbumsRoute = /^\/api\/series\/([^/]+)\/albums$/.exec(route);
       if (seriesAlbumsRoute && method === 'GET') {
         const seriesId = decodeURIComponent(seriesAlbumsRoute[1]);
+        if (!requireSeriesAccess(req, res, seriesId)) return;
         const series = repo.getSeries(seriesId);
         if (!series) return json(res, 404, { error: 'Series not found' });
         const result = repo.listAlbums({
@@ -1721,10 +1923,19 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/models' && method === 'GET') {
+        const reqSeriesIds = queryList(url.searchParams, 'series', {
+          splitComma: true,
+        });
+        if (reqSeriesIds.length) {
+          for (const sid of reqSeriesIds) {
+            if (!requireSeriesAccess(req, res, sid)) return;
+          }
+        } else if (!requireDomainAccess(req, res, 'visual')) {
+          return;
+        }
         const result = repo.listModels({
-          seriesIds: queryList(url.searchParams, 'series', {
-            splitComma: true,
-          }),
+          seriesIds: reqSeriesIds,
+          excludeSeriesIds: pinState.lockedSeriesIds,
           crossSeries: flag(query.crossSeries),
           q: query.q || '',
           groups: queryList(url.searchParams, 'group'),
@@ -1747,12 +1958,33 @@ export async function createApp(options = {}) {
       if (modelRoute && method === 'GET') {
         const idOrKey = decodeURIComponent(modelRoute[1]);
         const seriesId = query.series || null;
+        if (seriesId) {
+          if (!requireSeriesAccess(req, res, seriesId)) return;
+        } else if (!requireDomainAccess(req, res, 'visual')) {
+          return;
+        } else if (!pinState.unlocked && pinState.lockedSeriesIds.length) {
+          const modelSeries = repo.getModelSeriesIds(idOrKey);
+          if (
+            modelSeries.length > 0 &&
+            modelSeries.every((sid) => lockedSet.has(sid))
+          ) {
+            return json(res, 401, {
+              error: 'Unlock Folio to access this protected module',
+              locked: true,
+              domain: 'visual',
+            });
+          }
+        }
         const groups = queryList(url.searchParams, 'group');
-        const model = repo.getModel(idOrKey, { seriesId });
+        const model = repo.getModel(idOrKey, {
+          seriesId,
+          excludeSeriesIds: pinState.lockedSeriesIds,
+        });
         if (!model) return json(res, 404, { error: 'Model not found' });
         const albums = repo.listAlbums({
           modelId: model.id,
           seriesId,
+          excludeSeriesIds: pinState.lockedSeriesIds,
           groups,
           liked: flag(query.liked),
           marked: flag(query.marked),
@@ -1765,6 +1997,7 @@ export async function createApp(options = {}) {
         const videos = repo.listVideos({
           modelId: model.id,
           seriesId,
+          excludeSeriesIds: pinState.lockedSeriesIds,
           groups,
           liked: flag(query.liked),
           marked: flag(query.marked),
@@ -1777,10 +2010,19 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/albums' && method === 'GET') {
+        const reqSeriesIds = queryList(url.searchParams, 'series', {
+          splitComma: true,
+        });
+        if (reqSeriesIds.length) {
+          for (const sid of reqSeriesIds) {
+            if (!requireSeriesAccess(req, res, sid)) return;
+          }
+        } else if (!requireDomainAccess(req, res, 'visual')) {
+          return;
+        }
         const result = repo.listAlbums({
-          seriesIds: queryList(url.searchParams, 'series', {
-            splitComma: true,
-          }),
+          seriesIds: reqSeriesIds,
+          excludeSeriesIds: pinState.lockedSeriesIds,
           modelId: query.model || null,
           groups: queryList(url.searchParams, 'group'),
           kind: query.kind || 'all',
@@ -1799,6 +2041,9 @@ export async function createApp(options = {}) {
 
       const albumRoute = /^\/api\/albums\/([a-f0-9]+)$/.exec(route);
       if (albumRoute && method === 'GET') {
+        const albumSeriesId = repo.getEntitySeriesId('album', albumRoute[1]);
+        if (albumSeriesId && !requireSeriesAccess(req, res, albumSeriesId))
+          return;
         const album = repo.getAlbum(albumRoute[1]);
         if (!album) return json(res, 404, { error: 'Album not found' });
         const missing = album.images.filter((img) => !img.width || !img.height);
@@ -1883,6 +2128,12 @@ export async function createApp(options = {}) {
         route,
       );
       if (albumPreviewsRoute && method === 'GET') {
+        const albumSeriesId = repo.getEntitySeriesId(
+          'album',
+          albumPreviewsRoute[1],
+        );
+        if (albumSeriesId && !requireSeriesAccess(req, res, albumSeriesId))
+          return;
         const album = repo.getAlbum(albumPreviewsRoute[1]);
         if (!album) return json(res, 404, { error: 'Album not found' });
         const offset = Math.max(0, Math.trunc(Number(query.offset) || 0));
@@ -1920,14 +2171,46 @@ export async function createApp(options = {}) {
       }
 
       if (route === '/api/curations' && method === 'GET') {
-        return json(res, 200, repo.getCurationSummary());
+        return json(
+          res,
+          200,
+          repo.getCurationSummary({
+            excludeSeriesIds: pinState.lockedSeriesIds,
+          }),
+        );
+      }
+
+      const curationDomainRoute = /^\/api\/curations\/(like|mark)$/.exec(route);
+      if (curationDomainRoute && method === 'GET') {
+        const [, action] = curationDomainRoute;
+        const domain = query.domain || 'all';
+        if (domain !== 'all' && !requireDomainAccess(req, res, domain)) return;
+        const result = repo.listCurationsByDomain(action, {
+          domain,
+          subType: query.subType || 'all',
+          sort: query.sort || 'recent',
+          order: query.order || null,
+          page: Number(query.page || 1),
+          pageSize: Number(query.pageSize || DEFAULT_PAGE_SIZE),
+          excludeSeriesIds: pinState.lockedSeriesIds,
+        });
+        return json(res, 200, result);
       }
 
       const curationListRoute =
         /^\/api\/curations\/(like|mark)\/([a-z_]+)$/.exec(route);
       if (curationListRoute && method === 'GET') {
         const [, action, entityType] = curationListRoute;
+        if (
+          query.domain &&
+          query.domain !== 'all' &&
+          !requireDomainAccess(req, res, query.domain)
+        ) {
+          return;
+        }
         const result = repo.listCurations(action, entityType, {
+          domain: query.domain || null,
+          excludeSeriesIds: pinState.lockedSeriesIds,
           sort: query.sort || 'recent',
           order: query.order || null,
           page: Number(query.page || 1),
@@ -1941,24 +2224,63 @@ export async function createApp(options = {}) {
       if (curationItemRoute) {
         const [, action, entityType, rawId] = curationItemRoute;
         const entityId = decodeURIComponent(rawId);
+        if (entityType === 'model') {
+          if (!requireDomainAccess(req, res, 'visual')) return;
+          if (!pinState.unlocked && pinState.lockedSeriesIds.length) {
+            const modelSeries = repo.getModelSeriesIds(entityId);
+            if (
+              modelSeries.length > 0 &&
+              modelSeries.every((sid) => lockedSet.has(sid))
+            ) {
+              return json(res, 401, {
+                error: 'Unlock Folio to access this protected module',
+                locked: true,
+                domain: 'visual',
+              });
+            }
+          }
+        } else {
+          const ownerSeriesId = repo.getEntitySeriesId(entityType, entityId);
+          if (ownerSeriesId && !requireSeriesAccess(req, res, ownerSeriesId))
+            return;
+        }
         if (method === 'PUT') {
           const input = await body(req);
-          return json(
-            res,
-            200,
-            repo.setCuration(action, entityType, entityId, input.note ?? null),
+          const noteArg = Object.prototype.hasOwnProperty.call(input, 'note')
+            ? (input.note ?? null)
+            : undefined;
+          const result = repo.setCuration(
+            action,
+            entityType,
+            entityId,
+            noteArg,
           );
+          return json(res, 200, {
+            ...result,
+            summary: repo.getCurationSummary({
+              excludeSeriesIds: pinState.lockedSeriesIds,
+            }),
+          });
         }
         if (method === 'DELETE') {
-          return json(
-            res,
-            200,
-            repo.removeCuration(action, entityType, entityId),
-          );
+          const result = repo.removeCuration(action, entityType, entityId);
+          return json(res, 200, {
+            ...result,
+            summary: repo.getCurationSummary({
+              excludeSeriesIds: pinState.lockedSeriesIds,
+            }),
+          });
         }
       }
 
       if (route === '/api/search' && method === 'GET') {
+        if (
+          query.domain &&
+          query.domain !== 'all' &&
+          !requireDomainAccess(req, res, query.domain)
+        ) {
+          return;
+        }
         const types = query.type
           ? [query.type]
           : query.types
@@ -1967,6 +2289,8 @@ export async function createApp(options = {}) {
         const mode = query.mode === 'page' ? 'page' : 'palette';
         const result = repo.search(query.q || '', {
           types,
+          domain: query.domain || null,
+          excludeSeriesIds: pinState.lockedSeriesIds,
           mode,
           limit: Number(query.limit || 6),
           page: Number(query.page || 1),
@@ -1979,6 +2303,7 @@ export async function createApp(options = {}) {
       if (mediaThumb) {
         const item = repo.getImage(mediaThumb[1]);
         if (!item) return json(res, 404, { error: 'Image not found' });
+        if (!requireSeriesAccess(req, res, item.seriesId)) return;
         const file = await resolveMediaFile(item.relPath);
         return serveThumbnail(req, res, file, query);
       }
@@ -1987,6 +2312,7 @@ export async function createApp(options = {}) {
       if (mediaImage) {
         const item = repo.getImage(mediaImage[1]);
         if (!item) return json(res, 404, { error: 'Image not found' });
+        if (!requireSeriesAccess(req, res, item.seriesId)) return;
         const file = await resolveMediaFile(item.relPath);
         return sendFile(req, res, file, query.download === '1', {
           immutable: Boolean(query.v),
@@ -1997,6 +2323,7 @@ export async function createApp(options = {}) {
       if (thumb) {
         const row = repo.getAlbumImageByIndex(thumb[1], Number(thumb[2]));
         if (!row) return json(res, 404, { error: 'Image not found' });
+        if (!requireSeriesAccess(req, res, row.series_id)) return;
         const file = await resolveMediaFile(
           path.join(row.rel_path, row.filename),
         );
@@ -2007,6 +2334,7 @@ export async function createApp(options = {}) {
       if (image) {
         const row = repo.getAlbumImageByIndex(image[1], Number(image[2]));
         if (!row) return json(res, 404, { error: 'Image not found' });
+        if (!requireSeriesAccess(req, res, row.series_id)) return;
         const file = await resolveMediaFile(
           path.join(row.rel_path, row.filename),
         );
@@ -2019,6 +2347,7 @@ export async function createApp(options = {}) {
       if (video) {
         const item = repo.getVideo(video[1]);
         if (!item) return json(res, 404, { error: 'Video not found' });
+        if (!requireSeriesAccess(req, res, item.series)) return;
         return transcode(
           req,
           res,

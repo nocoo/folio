@@ -363,6 +363,14 @@ test('all 5 entity curations, global search across all layers and doctor diagnos
       timeline_asset: 0,
       book: 0,
       total: 5,
+      byDomain: {
+        visual: 5,
+        cinema: 0,
+        timeline: 0,
+        books: 0,
+        courses: 0,
+        radio: 0,
+      },
     });
     expect(summary.marks.image).toBe(1);
     expect(summary.marks.total).toBe(1);

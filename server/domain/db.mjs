@@ -7,6 +7,7 @@ import {
   ENTITY_TYPES,
   MediaRootConfig,
   SeriesConfig,
+  VALID_DOMAINS,
   VALID_SOURCE_KINDS,
   schemaVersion,
 } from './schema.mjs';
@@ -25,9 +26,14 @@ import {
 } from './metadata.mjs';
 
 export const DEFAULT_PAGE_SIZE = 100;
+export const DEFAULT_PIN_SCOPES = Object.freeze({
+  domains: Object.freeze([...VALID_DOMAINS]),
+  seriesIds: Object.freeze([]),
+});
 export const DEFAULT_SETTINGS = Object.freeze({
   pinEnabled: true,
   pin: '0000',
+  pinScopes: DEFAULT_PIN_SCOPES,
   mediaRoot: '/volume1/archive',
   slideInterval: 3,
   gridColumns: 4,
@@ -37,6 +43,43 @@ export const DEFAULT_SETTINGS = Object.freeze({
   tmdbImageBase: DEFAULT_TMDB_IMAGE_BASE,
   tmdbAutoScrape: true,
 });
+
+export function normalizePinScopes(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { domains: [...VALID_DOMAINS], seriesIds: [] };
+  }
+  const domainSet = new Set();
+  const rawDomains = Array.isArray(raw.domains) ? raw.domains : [];
+  for (const d of rawDomains) {
+    if (typeof d === 'string' && VALID_DOMAINS.includes(d)) {
+      domainSet.add(d);
+    }
+  }
+  const seriesSet = new Set();
+  const rawSeries = Array.isArray(raw.seriesIds) ? raw.seriesIds : [];
+  for (const s of rawSeries) {
+    const trimmed = typeof s === 'string' ? s.trim() : '';
+    if (trimmed) seriesSet.add(trimmed);
+  }
+  return {
+    domains: VALID_DOMAINS.filter((d) => domainSet.has(d)),
+    seriesIds: [...seriesSet],
+  };
+}
+
+function normalizeExcludeIds(excludeSeriesIds) {
+  if (!Array.isArray(excludeSeriesIds) || !excludeSeriesIds.length) return [];
+  const seen = new Set();
+  const out = [];
+  for (const id of excludeSeriesIds) {
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
 
 export const hashId = (value) =>
   createHash('sha256').update(value).digest('hex').slice(0, 20);
@@ -576,19 +619,6 @@ const ORPHAN_CURATION_PREDICATE = `
   OR (entity_type = 'book' AND NOT EXISTS (SELECT 1 FROM books b WHERE b.id = curations.entity_id AND b.present = 1))
 `;
 
-const VISIBLE_CURATION_PREDICATE = `
-  (c.entity_type = 'series' AND EXISTS (SELECT 1 FROM series s WHERE s.id = c.entity_id AND s.enabled = 1))
-  OR (c.entity_type = 'model' AND EXISTS (SELECT 1 FROM models m WHERE m.id = c.entity_id))
-  OR (c.entity_type = 'album' AND EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.id = c.entity_id AND a.present = 1 AND s.enabled = 1))
-  OR (c.entity_type = 'video' AND EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.id = c.entity_id AND v.present = 1 AND s.enabled = 1))
-  OR (c.entity_type = 'image' AND EXISTS (SELECT 1 FROM images i JOIN albums a ON a.id = i.album_id JOIN series s ON s.id = a.series_id WHERE i.id = c.entity_id AND a.present = 1 AND s.enabled = 1))
-  OR (c.entity_type = 'title' AND EXISTS (SELECT 1 FROM media_titles t JOIN series s ON s.id = t.series_id WHERE t.id = c.entity_id AND t.present = 1 AND s.enabled = 1))
-  OR (c.entity_type = 'media_item' AND EXISTS (SELECT 1 FROM media_items mi JOIN series s ON s.id = mi.series_id WHERE mi.id = c.entity_id AND mi.present = 1 AND s.enabled = 1))
-  OR (c.entity_type = 'timeline_event' AND EXISTS (SELECT 1 FROM timeline_events te JOIN series s ON s.id = te.series_id WHERE te.id = c.entity_id AND te.present = 1 AND s.enabled = 1))
-  OR (c.entity_type = 'timeline_asset' AND EXISTS (SELECT 1 FROM timeline_assets ta JOIN series s ON s.id = ta.series_id WHERE ta.id = c.entity_id AND ta.present = 1 AND s.enabled = 1))
-  OR (c.entity_type = 'book' AND EXISTS (SELECT 1 FROM books b JOIN series s ON s.id = b.series_id WHERE b.id = c.entity_id AND b.present = 1 AND s.enabled = 1))
-`;
-
 function escapeLike(value) {
   return String(value).replace(/[\\%_]/g, '\\$&');
 }
@@ -667,6 +697,10 @@ function curationExistsSql(entityType, idExpr, action) {
   return `EXISTS (SELECT 1 FROM curations c WHERE c.entity_type = '${entityType}' AND c.entity_id = ${idExpr} AND c.action = '${action}')`;
 }
 
+function curationNoteSql(entityType, idExpr, action = 'mark') {
+  return `(SELECT c.note FROM curations c WHERE c.entity_type = '${entityType}' AND c.entity_id = ${idExpr} AND c.action = '${action}' LIMIT 1)`;
+}
+
 function validateCurationArgs(action, entityType) {
   if (!CURATION_ACTIONS.includes(action))
     throw Object.assign(new Error(`Invalid curation action: ${action}`), {
@@ -679,10 +713,13 @@ function validateCurationArgs(action, entityType) {
 }
 
 function validateNote(note) {
-  if (note !== null && note !== undefined && typeof note !== 'string') {
+  if (note === undefined) return undefined;
+  if (note !== null && typeof note !== 'string') {
     throw Object.assign(new Error('Note must be a string'), { status: 400 });
   }
-  return note ?? null;
+  if (note === null) return null;
+  const trimmed = note.trim();
+  return trimmed.length ? trimmed : null;
 }
 
 export function validateSettingsPatch(input) {
@@ -694,6 +731,7 @@ export function validateSettingsPatch(input) {
   const allowed = new Set([
     'pin',
     'pinEnabled',
+    'pinScopes',
     'mediaRoot',
     'slideInterval',
     'gridColumns',
@@ -717,6 +755,47 @@ export function validateSettingsPatch(input) {
       if (typeof value !== 'boolean')
         throw Object.assign(new Error('Invalid PIN setting'), { status: 400 });
       patch.pinEnabled = value;
+    } else if (key === 'pinScopes') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw Object.assign(new Error('pinScopes must be an object'), {
+          status: 400,
+        });
+      }
+      if (value.domains !== undefined) {
+        if (!Array.isArray(value.domains)) {
+          throw Object.assign(new Error('pinScopes.domains must be an array'), {
+            status: 400,
+          });
+        }
+        for (const d of value.domains) {
+          if (typeof d !== 'string' || !VALID_DOMAINS.includes(d)) {
+            throw Object.assign(
+              new Error(`Invalid domain in pinScopes: ${String(d)}`),
+              { status: 400 },
+            );
+          }
+        }
+      }
+      if (value.seriesIds !== undefined) {
+        if (!Array.isArray(value.seriesIds)) {
+          throw Object.assign(
+            new Error('pinScopes.seriesIds must be an array'),
+            { status: 400 },
+          );
+        }
+        for (const s of value.seriesIds) {
+          if (typeof s !== 'string' || !s.trim()) {
+            throw Object.assign(
+              new Error('pinScopes.seriesIds must contain non-empty strings'),
+              { status: 400 },
+            );
+          }
+        }
+      }
+      patch.pinScopes = normalizePinScopes({
+        domains: value.domains ?? [],
+        seriesIds: value.seriesIds ?? [],
+      });
     } else if (key === 'mediaRoot') {
       if (typeof value !== 'string' || !path.isAbsolute(value))
         throw Object.assign(new Error('Media root must be an absolute path'), {
@@ -1393,7 +1472,10 @@ export class FolioRepository {
 
   getSettings() {
     const rows = this.db.prepare('SELECT key, value FROM settings').all();
-    const out = { ...DEFAULT_SETTINGS };
+    const out = {
+      ...DEFAULT_SETTINGS,
+      pinScopes: { domains: [...VALID_DOMAINS], seriesIds: [] },
+    };
     for (const row of rows) {
       try {
         out[row.key] = JSON.parse(row.value);
@@ -1401,6 +1483,7 @@ export class FolioRepository {
         out[row.key] = row.value;
       }
     }
+    out.pinScopes = normalizePinScopes(out.pinScopes);
     return out;
   }
 
@@ -1437,7 +1520,10 @@ export class FolioRepository {
       securityChanged =
         (valid.pin !== undefined && valid.pin !== current.pin) ||
         (valid.pinEnabled !== undefined &&
-          valid.pinEnabled !== current.pinEnabled);
+          valid.pinEnabled !== current.pinEnabled) ||
+        (valid.pinScopes !== undefined &&
+          JSON.stringify(valid.pinScopes) !==
+            JSON.stringify(current.pinScopes));
       for (const [key, value] of Object.entries(valid)) {
         stmt.run(key, JSON.stringify(value));
       }
@@ -1471,6 +1557,184 @@ export class FolioRepository {
       settings: this.getSettings(),
       securityChanged,
       keptSessionCount: kept.length,
+    };
+  }
+
+  // ── Scoped PIN Access Evaluation ─────────────────────────────────────────
+
+  getPinState({ unlocked = false } = {}) {
+    const settings = this.getSettings();
+    const enabled = !!settings.pinEnabled;
+    const scopes = normalizePinScopes(settings.pinScopes);
+    const protectedDomains = enabled ? scopes.domains : [];
+    const protectedSeriesIds = enabled ? scopes.seriesIds : [];
+    const hasProtection =
+      enabled && (protectedDomains.length > 0 || protectedSeriesIds.length > 0);
+    const domainSet = new Set(protectedDomains);
+    const seriesSet = new Set(protectedSeriesIds);
+
+    const enabledSeries = this.db
+      .prepare('SELECT id, domain FROM series WHERE enabled = 1')
+      .all();
+    const protectedEnabledIds = enabled
+      ? enabledSeries
+          .filter((s) => domainSet.has(s.domain) || seriesSet.has(s.id))
+          .map((s) => s.id)
+      : [];
+
+    const allProtected = hasProtection
+      ? enabledSeries.length === 0
+        ? protectedDomains.length >= VALID_DOMAINS.length
+        : protectedEnabledIds.length === enabledSeries.length
+      : false;
+    const effectiveUnlocked = !hasProtection || unlocked;
+
+    return {
+      enabled,
+      unlocked: effectiveUnlocked,
+      hasProtection,
+      allProtected,
+      protectedDomains,
+      protectedSeriesIds,
+      lockedDomains: effectiveUnlocked ? [] : protectedDomains,
+      lockedSeriesIds: effectiveUnlocked ? [] : protectedEnabledIds,
+    };
+  }
+
+  isDomainLocked(domain, unlocked = false) {
+    if (!domain || unlocked) return false;
+    const settings = this.getSettings();
+    if (!settings.pinEnabled) return false;
+    return settings.pinScopes.domains.includes(domain);
+  }
+
+  isSeriesLocked(seriesId, unlocked = false) {
+    if (!seriesId || unlocked) return false;
+    const settings = this.getSettings();
+    if (!settings.pinEnabled) return false;
+    const scopes = settings.pinScopes;
+    if (scopes.seriesIds.includes(seriesId)) return true;
+    const row = this.db
+      .prepare('SELECT domain FROM series WHERE id = ?')
+      .get(seriesId);
+    if (!row) return false;
+    return scopes.domains.includes(row.domain);
+  }
+
+  getModelSeriesIds(idOrKey) {
+    const model = this.resolveModelRow(idOrKey);
+    if (!model) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT sid FROM (
+           SELECT a.series_id AS sid FROM albums a JOIN series s ON s.id = a.series_id
+           WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1
+           UNION
+           SELECT v.series_id AS sid FROM videos v JOIN series s ON s.id = v.series_id
+           WHERE v.model_id = ? AND v.present = 1 AND s.enabled = 1
+         )`,
+      )
+      .all(model.id, model.id);
+    return rows.map((r) => r.sid);
+  }
+
+  getEntitySeriesId(entityType, entityId) {
+    if (!entityId) return null;
+    if (entityType === 'series') return entityId;
+    if (entityType === 'album') {
+      return (
+        this.db
+          .prepare('SELECT series_id FROM albums WHERE id = ?')
+          .get(entityId)?.series_id || null
+      );
+    }
+    if (entityType === 'video') {
+      return (
+        this.db
+          .prepare('SELECT series_id FROM videos WHERE id = ?')
+          .get(entityId)?.series_id || null
+      );
+    }
+    if (entityType === 'image') {
+      return (
+        this.db
+          .prepare(
+            'SELECT a.series_id FROM images i JOIN albums a ON a.id = i.album_id WHERE i.id = ?',
+          )
+          .get(entityId)?.series_id || null
+      );
+    }
+    if (entityType === 'title') {
+      return (
+        this.db
+          .prepare('SELECT series_id FROM media_titles WHERE id = ?')
+          .get(entityId)?.series_id || null
+      );
+    }
+    if (entityType === 'media_item') {
+      return (
+        this.db
+          .prepare('SELECT series_id FROM media_items WHERE id = ?')
+          .get(entityId)?.series_id || null
+      );
+    }
+    if (entityType === 'timeline_event') {
+      return (
+        this.db
+          .prepare('SELECT series_id FROM timeline_events WHERE id = ?')
+          .get(entityId)?.series_id || null
+      );
+    }
+    if (entityType === 'timeline_asset') {
+      return (
+        this.db
+          .prepare('SELECT series_id FROM timeline_assets WHERE id = ?')
+          .get(entityId)?.series_id || null
+      );
+    }
+    if (entityType === 'book') {
+      return (
+        this.db
+          .prepare('SELECT series_id FROM books WHERE id = ?')
+          .get(entityId)?.series_id || null
+      );
+    }
+    return null;
+  }
+
+  sanitizeLockedSeries(series) {
+    if (!series) return series;
+    const { rootPath: _omitRootPath, ...rest } = series;
+    return {
+      ...rest,
+      locked: true,
+      sources: [],
+      groups: {},
+      models: 0,
+      albums: 0,
+      images: 0,
+      videos: 0,
+      titles: 0,
+      seasons: 0,
+      mediaItems: 0,
+      subtitles: 0,
+      timelineEvents: 0,
+      timelineYears: 0,
+      timelineAssets: 0,
+      timelinePhotos: 0,
+      timelineLivePhotos: 0,
+      timelineVideos: 0,
+      timelineRaws: 0,
+      timelineRawOnly: 0,
+      books: 0,
+      bookCategories: 0,
+      bookFiles: 0,
+      sizeBytes: 0,
+      cover: null,
+      coverIndex: 0,
+      coverAssetId: null,
+      liked: false,
+      marked: false,
     };
   }
 
@@ -2361,12 +2625,19 @@ export class FolioRepository {
     `);
   }
 
-  #hydrateModelCards(rows, { seriesId = null, seriesIds = [] } = {}) {
+  #hydrateModelCards(
+    rows,
+    { seriesId = null, seriesIds = [], excludeSeriesIds = [] } = {},
+  ) {
     if (!rows.length) return [];
     const modelIds = rows.map((r) => r.id);
     const ph = sqlPlaceholders(modelIds);
     const scopeIds = normalizeFilterList(seriesIds, seriesId);
     const scopePh = scopeIds.length ? sqlPlaceholders(scopeIds) : '';
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
+    const exclPh = exclIds.length ? sqlPlaceholders(exclIds) : '';
+    const exclA = exclIds.length ? `AND a.series_id NOT IN (${exclPh})` : '';
+    const exclV = exclIds.length ? `AND v.series_id NOT IN (${exclPh})` : '';
 
     const seriesBreakdown = new Map();
     const albumCounts = this.db
@@ -2377,11 +2648,11 @@ export class FolioRepository {
                 COALESCE(SUM(a.size_bytes), 0) AS size_bytes
          FROM albums a
          JOIN series s ON s.id = a.series_id
-         WHERE a.model_id IN (${ph}) AND a.present = 1 AND s.enabled = 1
+         WHERE a.model_id IN (${ph}) AND a.present = 1 AND s.enabled = 1 ${exclA}
          GROUP BY a.model_id, a.series_id
          ORDER BY s.sort_order, s.name COLLATE NOCASE`,
       )
-      .all(...modelIds);
+      .all(...modelIds, ...exclIds);
     for (const r of albumCounts) {
       let map = seriesBreakdown.get(r.model_id);
       if (!map) {
@@ -2404,10 +2675,10 @@ export class FolioRepository {
                 COALESCE(SUM(COALESCE(v.size_bytes, 0)), 0) AS size_bytes
          FROM videos v
          JOIN series s ON s.id = v.series_id
-         WHERE v.model_id IN (${ph}) AND v.present = 1 AND s.enabled = 1
+         WHERE v.model_id IN (${ph}) AND v.present = 1 AND s.enabled = 1 ${exclV}
          GROUP BY v.model_id, v.series_id`,
       )
-      .all(...modelIds);
+      .all(...modelIds, ...exclIds);
     for (const r of videoCounts) {
       let map = seriesBreakdown.get(r.model_id);
       if (!map) {
@@ -2429,15 +2700,22 @@ export class FolioRepository {
 
     const groupsByModel = new Map();
     const groupSql = scopeIds.length
-      ? `SELECT model_id, group_name FROM albums WHERE model_id IN (${ph}) AND series_id IN (${scopePh}) AND present = 1
+      ? `SELECT a.model_id, a.group_name FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id IN (${ph}) AND a.series_id IN (${scopePh}) AND a.present = 1 AND s.enabled = 1 ${exclA}
          UNION
-         SELECT model_id, group_name FROM videos WHERE model_id IN (${ph}) AND series_id IN (${scopePh}) AND present = 1`
-      : `SELECT a.model_id, a.group_name FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id IN (${ph}) AND a.present = 1 AND s.enabled = 1
+         SELECT v.model_id, v.group_name FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id IN (${ph}) AND v.series_id IN (${scopePh}) AND v.present = 1 AND s.enabled = 1 ${exclV}`
+      : `SELECT a.model_id, a.group_name FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id IN (${ph}) AND a.present = 1 AND s.enabled = 1 ${exclA}
          UNION
-         SELECT v.model_id, v.group_name FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id IN (${ph}) AND v.present = 1 AND s.enabled = 1`;
+         SELECT v.model_id, v.group_name FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id IN (${ph}) AND v.present = 1 AND s.enabled = 1 ${exclV}`;
     const groupParams = scopeIds.length
-      ? [...modelIds, ...scopeIds, ...modelIds, ...scopeIds]
-      : [...modelIds, ...modelIds];
+      ? [
+          ...modelIds,
+          ...scopeIds,
+          ...exclIds,
+          ...modelIds,
+          ...scopeIds,
+          ...exclIds,
+        ]
+      : [...modelIds, ...exclIds, ...modelIds, ...exclIds];
     for (const r of this.db.prepare(groupSql).all(...groupParams)) {
       let list = groupsByModel.get(r.model_id);
       if (!list) {
@@ -2452,21 +2730,21 @@ export class FolioRepository {
       ? this.db.prepare(
           `SELECT a.id, a.cover_index FROM albums a
            JOIN series s ON s.id = a.series_id
-           WHERE a.model_id = ? AND a.series_id IN (${scopePh}) AND a.present = 1 AND s.enabled = 1 AND a.cover_image_id IS NOT NULL
+           WHERE a.model_id = ? AND a.series_id IN (${scopePh}) AND a.present = 1 AND s.enabled = 1 ${exclA} AND a.cover_image_id IS NOT NULL
            ORDER BY (a.issue_number IS NULL) ASC, a.issue_number DESC, a.name COLLATE NOCASE ASC
            LIMIT 1`,
         )
       : this.db.prepare(
           `SELECT a.id, a.cover_index FROM albums a
            JOIN series s ON s.id = a.series_id
-           WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 AND a.cover_image_id IS NOT NULL
+           WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${exclA} AND a.cover_image_id IS NOT NULL
            ORDER BY (a.issue_number IS NULL) ASC, a.issue_number DESC, a.name COLLATE NOCASE ASC
            LIMIT 1`,
         );
     for (const id of modelIds) {
       const c = scopeIds.length
-        ? coverStmt.get(id, ...scopeIds)
-        : coverStmt.get(id);
+        ? coverStmt.get(id, ...scopeIds, ...exclIds)
+        : coverStmt.get(id, ...exclIds);
       if (c) covers.set(id, { id: c.id, index: c.cover_index });
     }
 
@@ -2492,6 +2770,7 @@ export class FolioRepository {
         groups: groupsByModel.get(r.id) || [],
         liked: !!r.liked,
         marked: !!r.marked,
+        ...(r.mark_note !== undefined ? { markNote: r.mark_note ?? null } : {}),
       };
     });
   }
@@ -2499,6 +2778,7 @@ export class FolioRepository {
   listModels({
     seriesId = null,
     seriesIds = [],
+    excludeSeriesIds = [],
     crossSeries = false,
     q = '',
     group = 'all',
@@ -2518,12 +2798,26 @@ export class FolioRepository {
     const paging = clampPage(page, pageSize);
     const params = [];
     const scopeIds = normalizeFilterList(seriesIds, seriesId);
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
     const groupList = normalizeFilterList(groups, group);
     const scopePh = scopeIds.length ? sqlPlaceholders(scopeIds) : '';
+    const exclPh = exclIds.length ? sqlPlaceholders(exclIds) : '';
     const scopeJoin = scopeIds.length ? `AND a.series_id IN (${scopePh})` : '';
     const vScopeJoin = scopeIds.length ? `AND v.series_id IN (${scopePh})` : '';
-    const aScopeParams = scopeIds;
-    const vScopeParams = scopeIds;
+    const exclJoinA = exclIds.length
+      ? `AND a.series_id NOT IN (${exclPh})`
+      : '';
+    const exclJoinV = exclIds.length
+      ? `AND v.series_id NOT IN (${exclPh})`
+      : '';
+    const exclJoinA2 = exclIds.length
+      ? `AND a2.series_id NOT IN (${exclPh})`
+      : '';
+    const exclJoinV2 = exclIds.length
+      ? `AND v2.series_id NOT IN (${exclPh})`
+      : '';
+    const aScopeParams = [...scopeIds, ...exclIds];
+    const vScopeParams = [...scopeIds, ...exclIds];
 
     const cte = `
       WITH model_stats AS (
@@ -2546,14 +2840,15 @@ export class FolioRepository {
           (
             SELECT COUNT(DISTINCT sid) FROM (
               SELECT a2.series_id AS sid FROM albums a2 JOIN series s2 ON s2.id = a2.series_id
-              WHERE a2.model_id = m.id AND a2.present = 1 AND s2.enabled = 1
+              WHERE a2.model_id = m.id AND a2.present = 1 AND s2.enabled = 1 ${exclJoinA2}
               UNION
               SELECT v2.series_id AS sid FROM videos v2 JOIN series s2 ON s2.id = v2.series_id
-              WHERE v2.model_id = m.id AND v2.present = 1 AND s2.enabled = 1
+              WHERE v2.model_id = m.id AND v2.present = 1 AND s2.enabled = 1 ${exclJoinV2}
             )
           ) AS series_count,
           ${curationExistsSql('model', 'm.id', 'like')} AS liked,
-          ${curationExistsSql('model', 'm.id', 'mark')} AS marked
+          ${curationExistsSql('model', 'm.id', 'mark')} AS marked,
+          ${curationNoteSql('model', 'm.id', 'mark')} AS mark_note
         FROM models m
         LEFT JOIN (
           SELECT a.model_id,
@@ -2564,7 +2859,7 @@ export class FolioRepository {
                  MAX(a.issue_number) AS latest_issue
           FROM albums a
           JOIN series s ON s.id = a.series_id
-          WHERE a.present = 1 AND s.enabled = 1 ${scopeJoin}
+          WHERE a.present = 1 AND s.enabled = 1 ${scopeJoin} ${exclJoinA}
           GROUP BY a.model_id
         ) a_agg ON a_agg.model_id = m.id
         LEFT JOIN (
@@ -2573,12 +2868,12 @@ export class FolioRepository {
                  COALESCE(SUM(COALESCE(v.size_bytes, 0)), 0) AS video_bytes
           FROM videos v
           JOIN series s ON s.id = v.series_id
-          WHERE v.present = 1 AND s.enabled = 1 ${vScopeJoin}
+          WHERE v.present = 1 AND s.enabled = 1 ${vScopeJoin} ${exclJoinV}
           GROUP BY v.model_id
         ) v_agg ON v_agg.model_id = m.id
       )
     `;
-    params.push(...aScopeParams, ...vScopeParams);
+    params.push(...exclIds, ...exclIds, ...aScopeParams, ...vScopeParams);
 
     const where = ['(album_count > 0 OR video_count > 0)'];
     const wantsFree =
@@ -2617,12 +2912,8 @@ export class FolioRepository {
 
     if (groupList.length > 0) {
       const groupPh = sqlPlaceholders(groupList);
-      const seriesFilterA = scopeIds.length
-        ? `AND a.series_id IN (${scopePh})`
-        : '';
-      const seriesFilterV = scopeIds.length
-        ? `AND v.series_id IN (${scopePh})`
-        : '';
+      const seriesFilterA = `${scopeIds.length ? `AND a.series_id IN (${scopePh})` : ''} ${exclJoinA}`;
+      const seriesFilterV = `${scopeIds.length ? `AND v.series_id IN (${scopePh})` : ''} ${exclJoinV}`;
       where.push(
         `(EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = model_stats.id AND a.present = 1 AND s.enabled = 1 AND a.group_name IN (${groupPh}) ${seriesFilterA})
           OR EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = model_stats.id AND v.present = 1 AND s.enabled = 1 AND v.group_name IN (${groupPh}) ${seriesFilterV}))`,
@@ -2637,12 +2928,8 @@ export class FolioRepository {
 
     const tokens = queryTokens(q);
     if (tokens.length) {
-      const albumScopeSql = scopeIds.length
-        ? `AND al.series_id IN (${scopePh})`
-        : '';
-      const videoScopeSql = scopeIds.length
-        ? `AND vi.series_id IN (${scopePh})`
-        : '';
+      const albumScopeSql = `${scopeIds.length ? `AND al.series_id IN (${scopePh})` : ''} ${exclIds.length ? `AND al.series_id NOT IN (${exclPh})` : ''}`;
+      const videoScopeSql = `${scopeIds.length ? `AND vi.series_id IN (${scopePh})` : ''} ${exclIds.length ? `AND vi.series_id NOT IN (${exclPh})` : ''}`;
       const searchCond = tokenWhere(
         [
           'name',
@@ -2706,7 +2993,10 @@ export class FolioRepository {
       .all(...params, meta.pageSize, meta.offset);
 
     return {
-      items: this.#hydrateModelCards(rows, { seriesIds: scopeIds }),
+      items: this.#hydrateModelCards(rows, {
+        seriesIds: scopeIds,
+        excludeSeriesIds: exclIds,
+      }),
       total: meta.total,
       page: meta.page,
       pageSize: meta.pageSize,
@@ -2716,9 +3006,15 @@ export class FolioRepository {
     };
   }
 
-  getModel(idOrKey, { seriesId = null } = {}) {
+  getModel(idOrKey, { seriesId = null, excludeSeriesIds = [] } = {}) {
     const row = this.resolveModelRow(idOrKey);
     if (!row) return null;
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
+    const exclPh = exclIds.length ? sqlPlaceholders(exclIds) : '';
+    const exclA = exclIds.length ? `AND a.series_id NOT IN (${exclPh})` : '';
+    const exclV = exclIds.length ? `AND v.series_id NOT IN (${exclPh})` : '';
+    const albumParams = [row.id, ...(seriesId ? [seriesId] : []), ...exclIds];
+    const videoParams = [row.id, ...(seriesId ? [seriesId] : []), ...exclIds];
     const albumAgg = this.db
       .prepare(
         `SELECT COUNT(*) AS album_count,
@@ -2728,24 +3024,25 @@ export class FolioRepository {
                 MAX(a.issue_number) AS latest_issue
          FROM albums a
          JOIN series s ON s.id = a.series_id
-         WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''}`,
+         WHERE a.model_id = ? AND a.present = 1 AND s.enabled = 1 ${seriesId ? 'AND a.series_id = ?' : ''} ${exclA}`,
       )
-      .get(...(seriesId ? [row.id, seriesId] : [row.id]));
+      .get(...albumParams);
     const videoAgg = this.db
       .prepare(
         `SELECT COUNT(*) AS video_count,
                 COALESCE(SUM(COALESCE(v.size_bytes, 0)), 0) AS video_bytes
          FROM videos v
          JOIN series s ON s.id = v.series_id
-         WHERE v.model_id = ? AND v.present = 1 AND s.enabled = 1 ${seriesId ? 'AND v.series_id = ?' : ''}`,
+         WHERE v.model_id = ? AND v.present = 1 AND s.enabled = 1 ${seriesId ? 'AND v.series_id = ?' : ''} ${exclV}`,
       )
-      .get(...(seriesId ? [row.id, seriesId] : [row.id]));
+      .get(...videoParams);
     const curationFlags = this.db
       .prepare(
         `SELECT ${curationExistsSql('model', '?', 'like')} AS liked,
-                ${curationExistsSql('model', '?', 'mark')} AS marked`,
+                ${curationExistsSql('model', '?', 'mark')} AS marked,
+                ${curationNoteSql('model', '?', 'mark')} AS mark_note`,
       )
-      .get(row.id, row.id);
+      .get(row.id, row.id, row.id);
     const agg = {
       album_count: albumAgg.album_count,
       image_count: albumAgg.image_count,
@@ -2755,8 +3052,12 @@ export class FolioRepository {
       latest_issue: albumAgg.latest_issue,
       liked: curationFlags.liked,
       marked: curationFlags.marked,
+      mark_note: curationFlags.mark_note ?? null,
     };
-    const [card] = this.#hydrateModelCards([{ ...row, ...agg }], { seriesId });
+    const [card] = this.#hydrateModelCards([{ ...row, ...agg }], {
+      seriesId,
+      excludeSeriesIds: exclIds,
+    });
     const aliases = this.db
       .prepare(
         'SELECT alias_key, source FROM model_aliases WHERE model_id = ? ORDER BY alias_key',
@@ -3022,12 +3323,14 @@ export class FolioRepository {
       sizeBytes: Number(r.size_bytes || 0),
       liked: !!r.liked,
       marked: !!r.marked,
+      ...(r.mark_note !== undefined ? { markNote: r.mark_note ?? null } : {}),
     };
   }
 
   listAlbums({
     seriesId = null,
     seriesIds = [],
+    excludeSeriesIds = [],
     modelId = null,
     group = 'all',
     groups = [],
@@ -3046,11 +3349,16 @@ export class FolioRepository {
     const params = [];
     const where = ['a.present = 1', 's.enabled = 1'];
     const scopeIds = normalizeFilterList(seriesIds, seriesId);
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
     const groupList = normalizeFilterList(groups, group);
 
     if (scopeIds.length) {
       where.push(`a.series_id IN (${sqlPlaceholders(scopeIds)})`);
       params.push(...scopeIds);
+    }
+    if (exclIds.length) {
+      where.push(`a.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      params.push(...exclIds);
     }
     if (modelId) {
       const resolved = this.resolveModelRow(modelId);
@@ -3127,7 +3435,8 @@ export class FolioRepository {
       .prepare(
         `SELECT a.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
                 ${curationExistsSql('album', 'a.id', 'like')} AS liked,
-                ${curationExistsSql('album', 'a.id', 'mark')} AS marked
+                ${curationExistsSql('album', 'a.id', 'mark')} AS marked,
+                ${curationNoteSql('album', 'a.id', 'mark')} AS mark_note
          ${from}
          ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`,
@@ -3150,7 +3459,8 @@ export class FolioRepository {
       .prepare(
         `SELECT a.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
                 ${curationExistsSql('album', 'a.id', 'like')} AS liked,
-                ${curationExistsSql('album', 'a.id', 'mark')} AS marked
+                ${curationExistsSql('album', 'a.id', 'mark')} AS marked,
+                ${curationNoteSql('album', 'a.id', 'mark')} AS mark_note
          FROM albums a
          JOIN series s ON s.id = a.series_id
          JOIN models m ON m.id = a.model_id
@@ -3162,7 +3472,8 @@ export class FolioRepository {
       .prepare(
         `SELECT i.id, i.idx, i.filename, i.width, i.height, i.size_bytes, i.mtime_ms,
                 ${curationExistsSql('image', 'i.id', 'like')} AS liked,
-                ${curationExistsSql('image', 'i.id', 'mark')} AS marked
+                ${curationExistsSql('image', 'i.id', 'mark')} AS marked,
+                ${curationNoteSql('image', 'i.id', 'mark')} AS mark_note
          FROM images i
          WHERE i.album_id = ?
          ORDER BY i.idx ASC`,
@@ -3179,6 +3490,7 @@ export class FolioRepository {
         mtimeMs: img.mtime_ms ?? null,
         liked: !!img.liked,
         marked: !!img.marked,
+        markNote: img.mark_note ?? null,
       }));
     return {
       ...this.#formatAlbumRow(row),
@@ -3192,7 +3504,7 @@ export class FolioRepository {
   getAlbumImageByIndex(albumId, idx) {
     const row = this.db
       .prepare(
-        `SELECT i.id, i.idx, i.filename, a.rel_path
+        `SELECT i.id, i.idx, i.filename, a.rel_path, a.series_id
          FROM images i
          JOIN albums a ON a.id = i.album_id
          JOIN series s ON s.id = a.series_id
@@ -3248,12 +3560,14 @@ export class FolioRepository {
       sizeBytes: Number(r.size_bytes || 0),
       liked: !!r.liked,
       marked: !!r.marked,
+      ...(r.mark_note !== undefined ? { markNote: r.mark_note ?? null } : {}),
     };
   }
 
   listVideos({
     seriesId = null,
     seriesIds = [],
+    excludeSeriesIds = [],
     modelId = null,
     group = 'all',
     groups = [],
@@ -3269,10 +3583,15 @@ export class FolioRepository {
     const params = [];
     const where = ['v.present = 1', 's.enabled = 1'];
     const scopeIds = normalizeFilterList(seriesIds, seriesId);
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
     const groupList = normalizeFilterList(groups, group);
     if (scopeIds.length) {
       where.push(`v.series_id IN (${sqlPlaceholders(scopeIds)})`);
       params.push(...scopeIds);
+    }
+    if (exclIds.length) {
+      where.push(`v.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      params.push(...exclIds);
     }
     if (modelId) {
       const resolved = this.resolveModelRow(modelId);
@@ -3327,7 +3646,8 @@ export class FolioRepository {
       .prepare(
         `SELECT v.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
                 ${curationExistsSql('video', 'v.id', 'like')} AS liked,
-                ${curationExistsSql('video', 'v.id', 'mark')} AS marked
+                ${curationExistsSql('video', 'v.id', 'mark')} AS marked,
+                ${curationNoteSql('video', 'v.id', 'mark')} AS mark_note
          ${from}
          ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`,
@@ -3349,7 +3669,8 @@ export class FolioRepository {
       .prepare(
         `SELECT v.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
                 ${curationExistsSql('video', 'v.id', 'like')} AS liked,
-                ${curationExistsSql('video', 'v.id', 'mark')} AS marked
+                ${curationExistsSql('video', 'v.id', 'mark')} AS marked,
+                ${curationNoteSql('video', 'v.id', 'mark')} AS mark_note
          FROM videos v
          JOIN series s ON s.id = v.series_id
          JOIN models m ON m.id = v.model_id
@@ -3379,12 +3700,14 @@ export class FolioRepository {
       seriesName: r.series_name,
       liked: !!r.liked,
       marked: !!r.marked,
+      ...(r.mark_note !== undefined ? { markNote: r.mark_note ?? null } : {}),
     };
   }
 
   listImages({
     albumId = null,
     seriesId = null,
+    excludeSeriesIds = [],
     modelId = null,
     q = '',
     liked = false,
@@ -3397,6 +3720,7 @@ export class FolioRepository {
     const paging = clampPage(page, pageSize);
     const params = [];
     const where = ['a.present = 1', 's.enabled = 1'];
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
     if (albumId) {
       where.push('i.album_id = ?');
       params.push(albumId);
@@ -3404,6 +3728,10 @@ export class FolioRepository {
     if (seriesId) {
       where.push('a.series_id = ?');
       params.push(seriesId);
+    }
+    if (exclIds.length) {
+      where.push(`a.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      params.push(...exclIds);
     }
     if (modelId) {
       const resolved = this.resolveModelRow(modelId);
@@ -3447,7 +3775,8 @@ export class FolioRepository {
                 a.rel_path AS album_path, a.title AS album_title, a.issue_number AS album_number, a.group_name AS album_group,
                 a.model_id, m.name AS model_name, a.series_id, s.name AS series_name,
                 ${curationExistsSql('image', 'i.id', 'like')} AS liked,
-                ${curationExistsSql('image', 'i.id', 'mark')} AS marked
+                ${curationExistsSql('image', 'i.id', 'mark')} AS marked,
+                ${curationNoteSql('image', 'i.id', 'mark')} AS mark_note
          ${from}
          ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`,
@@ -3471,7 +3800,8 @@ export class FolioRepository {
                 a.rel_path AS album_path, a.title AS album_title, a.issue_number AS album_number, a.group_name AS album_group,
                 a.model_id, m.name AS model_name, a.series_id, s.name AS series_name,
                 ${curationExistsSql('image', 'i.id', 'like')} AS liked,
-                ${curationExistsSql('image', 'i.id', 'mark')} AS marked
+                ${curationExistsSql('image', 'i.id', 'mark')} AS marked,
+                ${curationNoteSql('image', 'i.id', 'mark')} AS mark_note
          FROM images i
          JOIN albums a ON a.id = i.album_id
          JOIN series s ON s.id = a.series_id
@@ -3555,6 +3885,7 @@ export class FolioRepository {
       latestMtimeMs: Number(r.latest_mtime_ms || 0),
       liked: !!r.liked,
       marked: !!r.marked,
+      ...(r.mark_note !== undefined ? { markNote: r.mark_note ?? null } : {}),
     };
   }
 
@@ -3607,6 +3938,7 @@ export class FolioRepository {
       probedAt: r.probed_at ?? null,
       liked: !!r.liked,
       marked: !!r.marked,
+      ...(r.mark_note !== undefined ? { markNote: r.mark_note ?? null } : {}),
     };
   }
 
@@ -3719,6 +4051,7 @@ export class FolioRepository {
 
   listTimelineEvents({
     seriesId = null,
+    excludeSeriesIds = [],
     year = null,
     q = '',
     hasRaw = false,
@@ -3735,9 +4068,14 @@ export class FolioRepository {
     const paging = clampPage(page, pageSize);
     const params = [];
     const where = ['e.present = 1', 's.enabled = 1'];
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
     if (seriesId) {
       where.push('e.series_id = ?');
       params.push(seriesId);
+    }
+    if (exclIds.length) {
+      where.push(`e.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      params.push(...exclIds);
     }
     if (year !== null && year !== undefined && year !== '') {
       const y = Number(year);
@@ -3795,7 +4133,8 @@ export class FolioRepository {
       .prepare(
         `SELECT e.*, s.name AS series_name,
                 ${curationExistsSql('timeline_event', 'e.id', 'like')} AS liked,
-                ${curationExistsSql('timeline_event', 'e.id', 'mark')} AS marked
+                ${curationExistsSql('timeline_event', 'e.id', 'mark')} AS marked,
+                ${curationNoteSql('timeline_event', 'e.id', 'mark')} AS mark_note
          ${from}
          ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`,
@@ -3818,7 +4157,8 @@ export class FolioRepository {
       .prepare(
         `SELECT e.*, s.name AS series_name,
                 ${curationExistsSql('timeline_event', 'e.id', 'like')} AS liked,
-                ${curationExistsSql('timeline_event', 'e.id', 'mark')} AS marked
+                ${curationExistsSql('timeline_event', 'e.id', 'mark')} AS marked,
+                ${curationNoteSql('timeline_event', 'e.id', 'mark')} AS mark_note
          FROM timeline_events e
          JOIN series s ON s.id = e.series_id
          WHERE e.id = ? AND e.present = 1 AND s.enabled = 1`,
@@ -3857,6 +4197,7 @@ export class FolioRepository {
 
   listTimelineAssets({
     seriesId = null,
+    excludeSeriesIds = [],
     eventId = null,
     year = null,
     q = '',
@@ -3873,9 +4214,14 @@ export class FolioRepository {
     const paging = clampPage(page, pageSize);
     const params = [];
     const where = ['a.present = 1', 'e.present = 1', 's.enabled = 1'];
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
     if (seriesId) {
       where.push('a.series_id = ?');
       params.push(seriesId);
+    }
+    if (exclIds.length) {
+      where.push(`a.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      params.push(...exclIds);
     }
     if (eventId) {
       where.push('a.event_id = ?');
@@ -3950,7 +4296,8 @@ export class FolioRepository {
         `SELECT a.*, s.name AS series_name,
                 e.title AS event_title, e.event_date, e.effective_date,
                 ${curationExistsSql('timeline_asset', 'a.id', 'like')} AS liked,
-                ${curationExistsSql('timeline_asset', 'a.id', 'mark')} AS marked
+                ${curationExistsSql('timeline_asset', 'a.id', 'mark')} AS marked,
+                ${curationNoteSql('timeline_asset', 'a.id', 'mark')} AS mark_note
          ${from}
          ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`,
@@ -3974,7 +4321,8 @@ export class FolioRepository {
         `SELECT a.*, s.name AS series_name,
                 e.title AS event_title, e.event_date, e.effective_date,
                 ${curationExistsSql('timeline_asset', 'a.id', 'like')} AS liked,
-                ${curationExistsSql('timeline_asset', 'a.id', 'mark')} AS marked
+                ${curationExistsSql('timeline_asset', 'a.id', 'mark')} AS marked,
+                ${curationNoteSql('timeline_asset', 'a.id', 'mark')} AS mark_note
          FROM timeline_assets a
          JOIN timeline_events e ON e.id = a.event_id
          JOIN series s ON s.id = a.series_id
@@ -4148,6 +4496,9 @@ export class FolioRepository {
       ...(includeCandidates ? { candidates } : {}),
       liked: !!row.liked,
       marked: !!row.marked,
+      ...(row.mark_note !== undefined
+        ? { markNote: row.mark_note ?? null }
+        : {}),
     };
   }
 
@@ -4210,6 +4561,9 @@ export class FolioRepository {
       mtimeMs: Number(row.mtime_ms || 0),
       liked: !!row.liked,
       marked: !!row.marked,
+      ...(row.mark_note !== undefined
+        ? { markNote: row.mark_note ?? null }
+        : {}),
     };
   }
 
@@ -4231,11 +4585,28 @@ export class FolioRepository {
     };
   }
 
-  getCinemaFacets(seriesId = null) {
-    const scopeWhere = seriesId
-      ? 't.present = 1 AND t.series_id = ?'
-      : 't.present = 1 AND s.enabled = 1';
-    const scopeParams = seriesId ? [seriesId] : [];
+  getCinemaFacets(
+    seriesId = null,
+    { excludeSeriesIds = [], domain = null } = {},
+  ) {
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
+    const where = ['t.present = 1'];
+    const scopeParams = [];
+    if (seriesId) {
+      where.push('t.series_id = ?');
+      scopeParams.push(seriesId);
+    } else {
+      where.push('s.enabled = 1');
+    }
+    if (domain && VALID_DOMAINS.includes(domain)) {
+      where.push('s.domain = ?');
+      scopeParams.push(domain);
+    }
+    if (exclIds.length) {
+      where.push(`t.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      scopeParams.push(...exclIds);
+    }
+    const scopeWhere = where.join(' AND ');
     const fromClause =
       'FROM media_titles t JOIN series s ON s.id = t.series_id';
 
@@ -4338,6 +4709,8 @@ export class FolioRepository {
 
   listCinemaTitles({
     seriesId = null,
+    domain = null,
+    excludeSeriesIds = [],
     q = '',
     kind = null,
     kinds = null,
@@ -4367,12 +4740,21 @@ export class FolioRepository {
     const paging = clampPage(page, pageSize);
     const where = ['t.present = 1'];
     const params = [];
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
 
     if (seriesId) {
       where.push('t.series_id = ?');
       params.push(seriesId);
     } else {
       where.push('s.enabled = 1');
+    }
+    if (domain && VALID_DOMAINS.includes(domain)) {
+      where.push('s.domain = ?');
+      params.push(domain);
+    }
+    if (exclIds.length) {
+      where.push(`t.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      params.push(...exclIds);
     }
 
     const kindList = normalizeFilterList(kinds, kind);
@@ -4547,7 +4929,8 @@ export class FolioRepository {
       .prepare(
         `SELECT t.*, s.name AS series_name, s.domain AS series_domain, s.ui_preset,
                 ${curationExistsSql('title', 't.id', 'like')} AS liked,
-                ${curationExistsSql('title', 't.id', 'mark')} AS marked
+                ${curationExistsSql('title', 't.id', 'mark')} AS marked,
+                ${curationNoteSql('title', 't.id', 'mark')} AS mark_note
          ${fromSql}
          WHERE ${whereSql}
          ORDER BY ${orderBy}
@@ -4581,7 +4964,14 @@ export class FolioRepository {
       pages: meta.pages,
       start: meta.start,
       end: meta.end,
-      ...(includeFacets ? { facets: this.getCinemaFacets(seriesId) } : {}),
+      ...(includeFacets
+        ? {
+            facets: this.getCinemaFacets(seriesId, {
+              excludeSeriesIds: exclIds,
+              domain,
+            }),
+          }
+        : {}),
     };
   }
 
@@ -4590,7 +4980,8 @@ export class FolioRepository {
       .prepare(
         `SELECT t.*, s.name AS series_name, s.domain AS series_domain, s.ui_preset,
                 ${curationExistsSql('title', 't.id', 'like')} AS liked,
-                ${curationExistsSql('title', 't.id', 'mark')} AS marked
+                ${curationExistsSql('title', 't.id', 'mark')} AS marked,
+                ${curationNoteSql('title', 't.id', 'mark')} AS mark_note
          FROM media_titles t
          JOIN series s ON s.id = t.series_id
          WHERE t.id = ? AND t.present = 1`,
@@ -4671,7 +5062,8 @@ export class FolioRepository {
       .prepare(
         `SELECT mi.*, s.name AS series_name, s.domain AS series_domain, t.title AS title_name, ms.season_number,
                 ${curationExistsSql('media_item', 'mi.id', 'like')} AS liked,
-                ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked
+                ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked,
+                ${curationNoteSql('media_item', 'mi.id', 'mark')} AS mark_note
          FROM media_items mi
          JOIN series s ON s.id = mi.series_id
          JOIN media_titles t ON t.id = mi.title_id
@@ -4725,7 +5117,8 @@ export class FolioRepository {
       .prepare(
         `SELECT mi.*, s.name AS series_name, s.domain AS series_domain, t.title AS title_name, ms.season_number,
                 ${curationExistsSql('media_item', 'mi.id', 'like')} AS liked,
-                ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked
+                ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked,
+                ${curationNoteSql('media_item', 'mi.id', 'mark')} AS mark_note
          FROM media_items mi
          JOIN series s ON s.id = mi.series_id
          JOIN media_titles t ON t.id = mi.title_id
@@ -4782,11 +5175,142 @@ export class FolioRepository {
     return row ? this.#formatMediaAttachmentRow(row) : null;
   }
 
-  listContinueListening({ seriesId = null, limit = 12 } = {}) {
+  listMediaItems({
+    seriesId = null,
+    domain = null,
+    excludeSeriesIds = [],
+    q = '',
+    liked = false,
+    marked = false,
+    sort = 'name',
+    order = null,
+    page = 1,
+    pageSize = DEFAULT_PAGE_SIZE,
+  } = {}) {
+    const paging = clampPage(page, pageSize);
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
+    const where = ['mi.present = 1', 't.present = 1', 's.enabled = 1'];
+    const params = [];
+    if (seriesId) {
+      where.push('mi.series_id = ?');
+      params.push(seriesId);
+    }
+    if (domain && VALID_DOMAINS.includes(domain)) {
+      where.push('s.domain = ?');
+      params.push(domain);
+    }
+    if (exclIds.length) {
+      where.push(`mi.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      params.push(...exclIds);
+    }
+    if (liked) where.push(curationExistsSql('media_item', 'mi.id', 'like'));
+    if (marked) where.push(curationExistsSql('media_item', 'mi.id', 'mark'));
+
+    const tokens = queryTokens(q);
+    if (tokens.length) {
+      where.push(
+        tokenWhere(
+          [
+            'mi.title',
+            'mi.episode_name',
+            'mi.filename',
+            't.title',
+            't.original_title',
+          ],
+          tokens,
+          params,
+        ),
+      );
+    }
+
+    const fromSql = `
+      FROM media_items mi
+      JOIN media_titles t ON t.id = mi.title_id
+      JOIN series s ON s.id = mi.series_id
+      LEFT JOIN media_seasons ms ON ms.id = mi.season_id
+      WHERE ${where.join(' AND ')}
+    `;
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+    const orderBy =
+      sort === 'latest'
+        ? `mi.mtime_ms ${dir('DESC')}, mi.id ASC`
+        : `t.sort_key ${dir('ASC')}, (ms.season_number IS NULL) ASC, ms.season_number ASC, (mi.episode_number IS NULL) ASC, mi.episode_number ASC, mi.filename COLLATE NOCASE ASC`;
+
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS c ${fromSql}`)
+      .get(...params).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const rows = this.db
+      .prepare(
+        `SELECT mi.*, s.name AS series_name, s.domain AS series_domain, t.title AS title_name, ms.season_number,
+                wp.position_sec, wp.duration_sec AS wp_duration_sec, wp.completed, wp.updated_at AS wp_updated_at,
+                ${curationExistsSql('media_item', 'mi.id', 'like')} AS liked,
+                ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked,
+                ${curationNoteSql('media_item', 'mi.id', 'mark')} AS mark_note
+         ${fromSql.replace('WHERE ', 'LEFT JOIN watch_progress wp ON wp.item_id = mi.id WHERE ')}
+         ORDER BY ${orderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, meta.pageSize, meta.offset);
+
+    const titleArtMap = this.#loadArtworkMap('title', [
+      ...new Set(rows.map((r) => r.title_id)),
+    ]);
+    const itemIds = rows.map((r) => r.id);
+    const attsByItem = new Map();
+    if (itemIds.length) {
+      for (const ar of this.db
+        .prepare(
+          `SELECT * FROM media_attachments WHERE item_id IN (${sqlPlaceholders(itemIds)}) ORDER BY filename COLLATE NOCASE ASC`,
+        )
+        .all(...itemIds)) {
+        const list = attsByItem.get(ar.item_id) || [];
+        list.push(this.#formatMediaAttachmentRow(ar));
+        attsByItem.set(ar.item_id, list);
+      }
+    }
+    return {
+      items: rows.map((r) => {
+        const progress =
+          r.position_sec !== null && r.position_sec !== undefined
+            ? {
+                positionSec: Number(r.position_sec || 0),
+                durationSec: Number(r.wp_duration_sec || r.duration_sec || 0),
+                completed: !!r.completed,
+                updatedAt: Number(r.wp_updated_at || 0),
+              }
+            : null;
+        return {
+          ...this.#formatCinemaItemRow(
+            r,
+            [],
+            progress,
+            null,
+            attsByItem.get(r.id) || [],
+          ),
+          posterUrl: titleArtMap.get(r.title_id)?.poster?.url || null,
+        };
+      }),
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+    };
+  }
+
+  listContinueListening({
+    seriesId = null,
+    excludeSeriesIds = [],
+    limit = 12,
+  } = {}) {
     const safeLimit = Math.min(
       40,
       Math.max(1, Math.trunc(Number(limit) || 12)),
     );
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
     const where = [
       "s.domain = 'radio'",
       's.enabled = 1',
@@ -4800,12 +5324,17 @@ export class FolioRepository {
       where.push('mi.series_id = ?');
       params.push(seriesId);
     }
+    if (exclIds.length) {
+      where.push(`mi.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      params.push(...exclIds);
+    }
     const rows = this.db
       .prepare(
         `SELECT mi.*, s.name AS series_name, s.domain AS series_domain, t.title AS title_name, ms.season_number,
                 wp.position_sec, wp.duration_sec AS wp_duration_sec, wp.completed, wp.updated_at AS wp_updated_at,
                 ${curationExistsSql('media_item', 'mi.id', 'like')} AS liked,
-                ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked
+                ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked,
+                ${curationNoteSql('media_item', 'mi.id', 'mark')} AS mark_note
          FROM watch_progress wp
          JOIN media_items mi ON mi.id = wp.item_id
          JOIN media_titles t ON t.id = mi.title_id
@@ -5671,16 +6200,22 @@ export class FolioRepository {
       relDir: r.rel_dir,
       liked: !!r.liked,
       marked: !!r.marked,
+      ...(r.mark_note !== undefined ? { markNote: r.mark_note ?? null } : {}),
     };
   }
 
-  getBooksStats({ seriesId = null } = {}) {
+  getBooksStats({ seriesId = null, excludeSeriesIds = [] } = {}) {
     return this.#readSnapshot(() => {
       const where = ['b.present = 1', 's.enabled = 1'];
       const params = [];
+      const exclIds = normalizeExcludeIds(excludeSeriesIds);
       if (seriesId) {
         where.push('b.series_id = ?');
         params.push(seriesId);
+      }
+      if (exclIds.length) {
+        where.push(`b.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+        params.push(...exclIds);
       }
       const whereSql = where.join(' AND ');
       const fromSql = 'FROM books b JOIN series s ON s.id = b.series_id';
@@ -5793,6 +6328,7 @@ export class FolioRepository {
 
   listBooks({
     seriesId = null,
+    excludeSeriesIds = [],
     category = null,
     format = null,
     multiVolume = null,
@@ -5809,10 +6345,15 @@ export class FolioRepository {
     const paging = clampPage(page, pageSize);
     const params = [];
     const where = ['b.present = 1', 's.enabled = 1'];
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
 
     if (seriesId) {
       where.push('b.series_id = ?');
       params.push(seriesId);
+    }
+    if (exclIds.length) {
+      where.push(`b.series_id NOT IN (${sqlPlaceholders(exclIds)})`);
+      params.push(...exclIds);
     }
     if (category && category !== 'all') {
       where.push('b.category = ?');
@@ -5898,7 +6439,8 @@ export class FolioRepository {
       .prepare(
         `SELECT b.*, s.name AS series_name,
                 ${curationExistsSql('book', 'b.id', 'like')} AS liked,
-                ${curationExistsSql('book', 'b.id', 'mark')} AS marked
+                ${curationExistsSql('book', 'b.id', 'mark')} AS marked,
+                ${curationNoteSql('book', 'b.id', 'mark')} AS mark_note
          ${fromSql}
          WHERE ${whereSql}
          ORDER BY ${orderBy}
@@ -5922,7 +6464,8 @@ export class FolioRepository {
       .prepare(
         `SELECT b.*, s.name AS series_name,
                 ${curationExistsSql('book', 'b.id', 'like')} AS liked,
-                ${curationExistsSql('book', 'b.id', 'mark')} AS marked
+                ${curationExistsSql('book', 'b.id', 'mark')} AS marked,
+                ${curationNoteSql('book', 'b.id', 'mark')} AS mark_note
          FROM books b
          JOIN series s ON s.id = b.series_id
          WHERE b.id = ? AND b.present = 1 AND s.enabled = 1`,
@@ -5995,17 +6538,22 @@ export class FolioRepository {
     return secret;
   }
 
-  setCurationBatch(action, entityType, entityIds, note = null) {
+  setCurationBatch(action, entityType, entityIds, note = undefined) {
     validateCurationArgs(action, entityType);
     const validNote = validateNote(note);
+    const overwriteNote = validNote !== undefined;
     const ids = [...new Set(entityIds)];
     const results = [];
     this.transaction(() => {
       const now = Date.now();
       const stmt = this.db.prepare(
-        `INSERT INTO curations (entity_type, entity_id, action, note, created_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(entity_type, entity_id, action) DO UPDATE SET note = COALESCE(excluded.note, curations.note)`,
+        overwriteNote
+          ? `INSERT INTO curations (entity_type, entity_id, action, note, created_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(entity_type, entity_id, action) DO UPDATE SET note = excluded.note`
+          : `INSERT INTO curations (entity_type, entity_id, action, note, created_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(entity_type, entity_id, action) DO UPDATE SET note = curations.note`,
       );
       for (const rawId of ids) {
         const resolvedId =
@@ -6017,12 +6565,18 @@ export class FolioRepository {
             status: 404,
           });
         }
-        stmt.run(entityType, resolvedId, action, validNote, now);
+        stmt.run(entityType, resolvedId, action, validNote ?? null, now);
+        const saved = this.db
+          .prepare(
+            'SELECT note FROM curations WHERE entity_type = ? AND entity_id = ? AND action = ?',
+          )
+          .get(entityType, resolvedId, action);
         results.push({
           action,
           entityType,
           entityId: resolvedId,
           active: true,
+          note: saved?.note ?? null,
         });
       }
       if (results.length) this.bumpCurationRevision();
@@ -6050,6 +6604,7 @@ export class FolioRepository {
           entityType,
           entityId: resolvedId,
           active: false,
+          note: null,
         });
       }
       if (results.length) this.bumpCurationRevision();
@@ -6058,7 +6613,7 @@ export class FolioRepository {
     return results.map((r) => ({ ...r, summary }));
   }
 
-  setCuration(action, entityType, entityId, note = null) {
+  setCuration(action, entityType, entityId, note = undefined) {
     return this.setCurationBatch(action, entityType, [entityId], note)[0];
   }
 
@@ -6066,8 +6621,110 @@ export class FolioRepository {
     return this.removeCurationBatch(action, entityType, [entityId])[0];
   }
 
-  getCurationSummary() {
+  #buildVisibleCurationsCte(excludeSeriesIds = []) {
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
+    const exclPh = exclIds.length ? sqlPlaceholders(exclIds) : '';
+    const excl = (col) =>
+      exclIds.length ? `AND ${col} NOT IN (${exclPh})` : '';
+    const modelFilter = exclIds.length
+      ? `AND (
+           EXISTS (SELECT 1 FROM albums ma JOIN series ms ON ms.id = ma.series_id WHERE ma.model_id = m.id AND ma.present = 1 AND ms.enabled = 1 AND ma.series_id NOT IN (${exclPh}))
+           OR EXISTS (SELECT 1 FROM videos mv JOIN series ms ON ms.id = mv.series_id WHERE mv.model_id = m.id AND mv.present = 1 AND ms.enabled = 1 AND mv.series_id NOT IN (${exclPh}))
+         )`
+      : '';
+    const sql = `
+      WITH visible_curations AS (
+        SELECT c.action, c.entity_type, c.entity_id, s.domain AS domain, c.created_at, c.note, s.sort_key AS sort_name
+        FROM curations c
+        JOIN series s ON s.id = c.entity_id
+        WHERE c.entity_type = 'series' AND s.enabled = 1 ${excl('s.id')}
+        UNION ALL
+        SELECT c.action, c.entity_type, c.entity_id, 'visual' AS domain, c.created_at, c.note, m.sort_key AS sort_name
+        FROM curations c
+        JOIN models m ON m.id = c.entity_id
+        WHERE c.entity_type = 'model' ${modelFilter}
+        UNION ALL
+        SELECT c.action, c.entity_type, c.entity_id, 'visual' AS domain, c.created_at, c.note, a.sort_key AS sort_name
+        FROM curations c
+        JOIN albums a ON a.id = c.entity_id
+        JOIN series s ON s.id = a.series_id
+        WHERE c.entity_type = 'album' AND a.present = 1 AND s.enabled = 1 ${excl('a.series_id')}
+        UNION ALL
+        SELECT c.action, c.entity_type, c.entity_id, 'visual' AS domain, c.created_at, c.note, v.sort_key AS sort_name
+        FROM curations c
+        JOIN videos v ON v.id = c.entity_id
+        JOIN series s ON s.id = v.series_id
+        WHERE c.entity_type = 'video' AND v.present = 1 AND s.enabled = 1 ${excl('v.series_id')}
+        UNION ALL
+        SELECT c.action, c.entity_type, c.entity_id, 'visual' AS domain, c.created_at, c.note, i.filename AS sort_name
+        FROM curations c
+        JOIN images i ON i.id = c.entity_id
+        JOIN albums a ON a.id = i.album_id
+        JOIN series s ON s.id = a.series_id
+        WHERE c.entity_type = 'image' AND a.present = 1 AND s.enabled = 1 ${excl('a.series_id')}
+        UNION ALL
+        SELECT c.action, c.entity_type, c.entity_id, s.domain AS domain, c.created_at, c.note, t.sort_key AS sort_name
+        FROM curations c
+        JOIN media_titles t ON t.id = c.entity_id
+        JOIN series s ON s.id = t.series_id
+        WHERE c.entity_type = 'title' AND t.present = 1 AND s.enabled = 1 ${excl('t.series_id')}
+        UNION ALL
+        SELECT c.action, c.entity_type, c.entity_id, s.domain AS domain, c.created_at, c.note, mi.filename AS sort_name
+        FROM curations c
+        JOIN media_items mi ON mi.id = c.entity_id
+        JOIN media_titles t ON t.id = mi.title_id
+        JOIN series s ON s.id = mi.series_id
+        WHERE c.entity_type = 'media_item' AND mi.present = 1 AND t.present = 1 AND s.enabled = 1 ${excl('mi.series_id')}
+        UNION ALL
+        SELECT c.action, c.entity_type, c.entity_id, 'timeline' AS domain, c.created_at, c.note, e.sort_key AS sort_name
+        FROM curations c
+        JOIN timeline_events e ON e.id = c.entity_id
+        JOIN series s ON s.id = e.series_id
+        WHERE c.entity_type = 'timeline_event' AND e.present = 1 AND s.enabled = 1 ${excl('e.series_id')}
+        UNION ALL
+        SELECT c.action, c.entity_type, c.entity_id, 'timeline' AS domain, c.created_at, c.note, ta.filename AS sort_name
+        FROM curations c
+        JOIN timeline_assets ta ON ta.id = c.entity_id
+        JOIN timeline_events e ON e.id = ta.event_id
+        JOIN series s ON s.id = ta.series_id
+        WHERE c.entity_type = 'timeline_asset' AND ta.present = 1 AND e.present = 1 AND s.enabled = 1 ${excl('ta.series_id')}
+        UNION ALL
+        SELECT c.action, c.entity_type, c.entity_id, 'books' AS domain, c.created_at, c.note, b.sort_key AS sort_name
+        FROM curations c
+        JOIN books b ON b.id = c.entity_id
+        JOIN series s ON s.id = b.series_id
+        WHERE c.entity_type = 'book' AND b.present = 1 AND s.enabled = 1 ${excl('b.series_id')}
+      )
+    `;
+    // 11 exclusion bind groups: series, model(album), model(video), album, video, image, title, media_item, timeline_event, timeline_asset, book
+    const params = exclIds.length
+      ? [
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+        ]
+      : [];
+    return { sql, params };
+  }
+
+  getCurationSummary({ excludeSeriesIds = [] } = {}) {
     return this.#readSnapshot(() => {
+      const emptyDomains = () => ({
+        visual: 0,
+        cinema: 0,
+        timeline: 0,
+        books: 0,
+        courses: 0,
+        radio: 0,
+      });
       const empty = () => ({
         series: 0,
         model: 0,
@@ -6080,33 +6737,416 @@ export class FolioRepository {
         timeline_asset: 0,
         book: 0,
         total: 0,
+        byDomain: emptyDomains(),
       });
       const out = {
         likes: empty(),
         marks: empty(),
         revision: this.getCurationRevision(),
       };
+      const cte = this.#buildVisibleCurationsCte(excludeSeriesIds);
       const rows = this.db
         .prepare(
-          `SELECT c.action, c.entity_type, COUNT(*) AS c
-           FROM curations c
-           WHERE ${VISIBLE_CURATION_PREDICATE}
-           GROUP BY c.action, c.entity_type`,
+          `${cte.sql}
+           SELECT action, entity_type, domain, COUNT(*) AS c
+           FROM visible_curations
+           GROUP BY action, entity_type, domain`,
         )
-        .all();
+        .all(...cte.params);
       for (const row of rows) {
+        const count = Number(row.c);
         const bucket = row.action === 'like' ? out.likes : out.marks;
-        bucket[row.entity_type] = Number(row.c);
-        bucket.total += Number(row.c);
+        bucket[row.entity_type] = (bucket[row.entity_type] || 0) + count;
+        bucket.total += count;
+        if (row.domain && row.domain in bucket.byDomain) {
+          bucket.byDomain[row.domain] += count;
+        }
       }
       return out;
     });
+  }
+
+  listCurationsByDomain(
+    action,
+    {
+      domain = 'all',
+      subType = 'all',
+      sort = 'recent',
+      order = null,
+      page = 1,
+      pageSize = DEFAULT_PAGE_SIZE,
+      excludeSeriesIds = [],
+    } = {},
+  ) {
+    if (!CURATION_ACTIONS.includes(action)) {
+      throw Object.assign(new Error(`Invalid curation action: ${action}`), {
+        status: 400,
+      });
+    }
+    if (domain !== 'all' && !VALID_DOMAINS.includes(domain)) {
+      throw Object.assign(new Error(`Invalid curation domain: ${domain}`), {
+        status: 400,
+      });
+    }
+    if (subType !== 'all' && !ENTITY_TYPES.includes(subType)) {
+      throw Object.assign(new Error(`Invalid curation subType: ${subType}`), {
+        status: 400,
+      });
+    }
+
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
+    const paging = clampPage(page, pageSize);
+    const dir = (defaultDir) =>
+      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
+    const cte = this.#buildVisibleCurationsCte(exclIds);
+
+    const domainCounts = {
+      all: 0,
+      visual: 0,
+      cinema: 0,
+      timeline: 0,
+      books: 0,
+      courses: 0,
+      radio: 0,
+    };
+    for (const r of this.db
+      .prepare(
+        `${cte.sql}
+         SELECT domain, COUNT(*) AS c
+         FROM visible_curations
+         WHERE action = ?
+         GROUP BY domain`,
+      )
+      .all(...cte.params, action)) {
+      const c = Number(r.c);
+      if (r.domain in domainCounts) domainCounts[r.domain] = c;
+      domainCounts.all += c;
+    }
+
+    const subTypeCounts = {};
+    const subWhere = ['action = ?'];
+    const subParams = [action];
+    if (domain !== 'all') {
+      subWhere.push('domain = ?');
+      subParams.push(domain);
+    }
+    for (const r of this.db
+      .prepare(
+        `${cte.sql}
+         SELECT entity_type, COUNT(*) AS c
+         FROM visible_curations
+         WHERE ${subWhere.join(' AND ')}
+         GROUP BY entity_type`,
+      )
+      .all(...cte.params, ...subParams)) {
+      subTypeCounts[r.entity_type] = Number(r.c);
+    }
+
+    const listWhere = [...subWhere];
+    const listParams = [...subParams];
+    if (subType !== 'all') {
+      listWhere.push('entity_type = ?');
+      listParams.push(subType);
+    }
+    const orderBy =
+      sort === 'name'
+        ? `sort_name COLLATE NOCASE ${dir('ASC')}, entity_id ASC`
+        : `created_at ${dir('DESC')}, entity_id ASC`;
+
+    const total = this.db
+      .prepare(
+        `${cte.sql}
+         SELECT COUNT(*) AS c
+         FROM visible_curations
+         WHERE ${listWhere.join(' AND ')}`,
+      )
+      .get(...cte.params, ...listParams).c;
+    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
+    const pageRows = this.db
+      .prepare(
+        `${cte.sql}
+         SELECT entity_type, entity_id, domain, created_at, note
+         FROM visible_curations
+         WHERE ${listWhere.join(' AND ')}
+         ORDER BY ${orderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...cte.params, ...listParams, meta.pageSize, meta.offset);
+
+    const hydratedMap = this.#hydrateCuratedEntities(pageRows, exclIds);
+    const items = [];
+    for (const r of pageRows) {
+      const entity = hydratedMap.get(`${r.entity_type}:${r.entity_id}`);
+      if (!entity) continue;
+      items.push({
+        entityType: r.entity_type,
+        domain: r.domain,
+        id: r.entity_id,
+        curatedAt: Number(r.created_at),
+        note: r.note ?? null,
+        item: {
+          ...entity,
+          curatedAt: Number(r.created_at),
+          note: r.note ?? null,
+        },
+      });
+    }
+
+    return {
+      items,
+      total: meta.total,
+      page: meta.page,
+      pageSize: meta.pageSize,
+      pages: meta.pages,
+      start: meta.start,
+      end: meta.end,
+      domainCounts,
+      subTypeCounts,
+    };
+  }
+
+  #hydrateCuratedEntities(rows, excludeSeriesIds = []) {
+    const out = new Map();
+    if (!rows.length) return out;
+    const byType = new Map();
+    for (const r of rows) {
+      let set = byType.get(r.entity_type);
+      if (!set) {
+        set = new Set();
+        byType.set(r.entity_type, set);
+      }
+      set.add(r.entity_id);
+    }
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
+    const exclPh = exclIds.length ? sqlPlaceholders(exclIds) : '';
+    const excl = (col) =>
+      exclIds.length ? `AND ${col} NOT IN (${exclPh})` : '';
+
+    if (byType.has('series')) {
+      const ids = [...byType.get('series')];
+      for (const r of this.db
+        .prepare(`SELECT * FROM series WHERE id IN (${sqlPlaceholders(ids)})`)
+        .all(...ids)) {
+        out.set(`series:${r.id}`, this.#hydrateSeries(r));
+      }
+    }
+    if (byType.has('model')) {
+      const ids = [...byType.get('model')];
+      const mRows = this.db
+        .prepare(
+          `SELECT m.*,
+                  (SELECT COUNT(*) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1 ${excl('a.series_id')}) AS album_count,
+                  (SELECT COALESCE(SUM(a.image_count), 0) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1 ${excl('a.series_id')}) AS image_count,
+                  (SELECT COUNT(*) FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1 ${excl('v.series_id')}) AS video_count,
+                  (COALESCE((SELECT SUM(a.size_bytes) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1 ${excl('a.series_id')}), 0)
+                   + COALESCE((SELECT SUM(COALESCE(v.size_bytes, 0)) FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1 ${excl('v.series_id')}), 0)) AS size_bytes,
+                  (SELECT MIN(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1 ${excl('a.series_id')}) AS first_issue,
+                  (SELECT MAX(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1 ${excl('a.series_id')}) AS latest_issue,
+                  ${curationExistsSql('model', 'm.id', 'like')} AS liked,
+                  ${curationExistsSql('model', 'm.id', 'mark')} AS marked,
+                  ${curationNoteSql('model', 'm.id', 'mark')} AS mark_note
+           FROM models m
+           WHERE m.id IN (${sqlPlaceholders(ids)})`,
+        )
+        .all(
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...exclIds,
+          ...ids,
+        );
+      for (const card of this.#hydrateModelCards(mRows, {
+        excludeSeriesIds: exclIds,
+      })) {
+        out.set(`model:${card.id}`, card);
+      }
+    }
+    if (byType.has('album')) {
+      const ids = [...byType.get('album')];
+      for (const r of this.db
+        .prepare(
+          `SELECT a.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
+                  ${curationExistsSql('album', 'a.id', 'like')} AS liked,
+                  ${curationExistsSql('album', 'a.id', 'mark')} AS marked,
+                  ${curationNoteSql('album', 'a.id', 'mark')} AS mark_note
+           FROM albums a
+           JOIN series s ON s.id = a.series_id
+           JOIN models m ON m.id = a.model_id
+           WHERE a.id IN (${sqlPlaceholders(ids)})`,
+        )
+        .all(...ids)) {
+        out.set(`album:${r.id}`, this.#formatAlbumRow(r));
+      }
+    }
+    if (byType.has('video')) {
+      const ids = [...byType.get('video')];
+      for (const r of this.db
+        .prepare(
+          `SELECT v.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
+                  ${curationExistsSql('video', 'v.id', 'like')} AS liked,
+                  ${curationExistsSql('video', 'v.id', 'mark')} AS marked,
+                  ${curationNoteSql('video', 'v.id', 'mark')} AS mark_note
+           FROM videos v
+           JOIN series s ON s.id = v.series_id
+           JOIN models m ON m.id = v.model_id
+           WHERE v.id IN (${sqlPlaceholders(ids)})`,
+        )
+        .all(...ids)) {
+        out.set(`video:${r.id}`, this.#formatVideoRow(r));
+      }
+    }
+    if (byType.has('image')) {
+      const ids = [...byType.get('image')];
+      for (const r of this.db
+        .prepare(
+          `SELECT i.id, i.album_id, i.idx, i.filename, i.width, i.height,
+                  a.rel_path AS album_path, a.title AS album_title, a.issue_number AS album_number, a.group_name AS album_group,
+                  a.model_id, m.name AS model_name, a.series_id, s.name AS series_name,
+                  ${curationExistsSql('image', 'i.id', 'like')} AS liked,
+                  ${curationExistsSql('image', 'i.id', 'mark')} AS marked,
+                  ${curationNoteSql('image', 'i.id', 'mark')} AS mark_note
+           FROM images i
+           JOIN albums a ON a.id = i.album_id
+           JOIN series s ON s.id = a.series_id
+           JOIN models m ON m.id = a.model_id
+           WHERE i.id IN (${sqlPlaceholders(ids)})`,
+        )
+        .all(...ids)) {
+        out.set(`image:${r.id}`, this.#formatImageRow(r));
+      }
+    }
+    if (byType.has('title')) {
+      const ids = [...byType.get('title')];
+      const tRows = this.db
+        .prepare(
+          `SELECT t.*, s.name AS series_name, s.domain AS series_domain, s.ui_preset,
+                  ${curationExistsSql('title', 't.id', 'like')} AS liked,
+                  ${curationExistsSql('title', 't.id', 'mark')} AS marked,
+                  ${curationNoteSql('title', 't.id', 'mark')} AS mark_note
+           FROM media_titles t
+           JOIN series s ON s.id = t.series_id
+           WHERE t.id IN (${sqlPlaceholders(ids)})`,
+        )
+        .all(...ids);
+      const artMap = this.#loadArtworkMap('title', ids);
+      for (const r of tRows) {
+        out.set(`title:${r.id}`, this.#formatCinemaTitleRow(r, artMap));
+      }
+    }
+    if (byType.has('media_item')) {
+      const ids = [...byType.get('media_item')];
+      const miRows = this.db
+        .prepare(
+          `SELECT mi.*, s.name AS series_name, s.domain AS series_domain, t.title AS title_name, ms.season_number,
+                  wp.position_sec, wp.duration_sec AS wp_duration_sec, wp.completed, wp.updated_at AS wp_updated_at,
+                  ${curationExistsSql('media_item', 'mi.id', 'like')} AS liked,
+                  ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked,
+                  ${curationNoteSql('media_item', 'mi.id', 'mark')} AS mark_note
+           FROM media_items mi
+           JOIN media_titles t ON t.id = mi.title_id
+           JOIN series s ON s.id = mi.series_id
+           LEFT JOIN media_seasons ms ON ms.id = mi.season_id
+           LEFT JOIN watch_progress wp ON wp.item_id = mi.id
+           WHERE mi.id IN (${sqlPlaceholders(ids)})`,
+        )
+        .all(...ids);
+      const titleArtMap = this.#loadArtworkMap('title', [
+        ...new Set(miRows.map((r) => r.title_id)),
+      ]);
+      const attsByItem = new Map();
+      for (const ar of this.db
+        .prepare(
+          `SELECT * FROM media_attachments WHERE item_id IN (${sqlPlaceholders(ids)}) ORDER BY filename COLLATE NOCASE ASC`,
+        )
+        .all(...ids)) {
+        const list = attsByItem.get(ar.item_id) || [];
+        list.push(this.#formatMediaAttachmentRow(ar));
+        attsByItem.set(ar.item_id, list);
+      }
+      for (const r of miRows) {
+        const progress =
+          r.position_sec !== null && r.position_sec !== undefined
+            ? {
+                positionSec: Number(r.position_sec || 0),
+                durationSec: Number(r.wp_duration_sec || r.duration_sec || 0),
+                completed: !!r.completed,
+                updatedAt: Number(r.wp_updated_at || 0),
+              }
+            : null;
+        out.set(`media_item:${r.id}`, {
+          ...this.#formatCinemaItemRow(
+            r,
+            [],
+            progress,
+            null,
+            attsByItem.get(r.id) || [],
+          ),
+          posterUrl: titleArtMap.get(r.title_id)?.poster?.url || null,
+        });
+      }
+    }
+    if (byType.has('timeline_event')) {
+      const ids = [...byType.get('timeline_event')];
+      for (const r of this.db
+        .prepare(
+          `SELECT e.*, s.name AS series_name,
+                  ${curationExistsSql('timeline_event', 'e.id', 'like')} AS liked,
+                  ${curationExistsSql('timeline_event', 'e.id', 'mark')} AS marked,
+                  ${curationNoteSql('timeline_event', 'e.id', 'mark')} AS mark_note
+           FROM timeline_events e
+           JOIN series s ON s.id = e.series_id
+           WHERE e.id IN (${sqlPlaceholders(ids)})`,
+        )
+        .all(...ids)) {
+        out.set(`timeline_event:${r.id}`, this.#formatTimelineEventRow(r));
+      }
+    }
+    if (byType.has('timeline_asset')) {
+      const ids = [...byType.get('timeline_asset')];
+      for (const r of this.db
+        .prepare(
+          `SELECT a.*, s.name AS series_name,
+                  e.title AS event_title, e.event_date, e.effective_date,
+                  ${curationExistsSql('timeline_asset', 'a.id', 'like')} AS liked,
+                  ${curationExistsSql('timeline_asset', 'a.id', 'mark')} AS marked,
+                  ${curationNoteSql('timeline_asset', 'a.id', 'mark')} AS mark_note
+           FROM timeline_assets a
+           JOIN timeline_events e ON e.id = a.event_id
+           JOIN series s ON s.id = a.series_id
+           WHERE a.id IN (${sqlPlaceholders(ids)})`,
+        )
+        .all(...ids)) {
+        out.set(`timeline_asset:${r.id}`, this.#formatTimelineAssetRow(r));
+      }
+    }
+    if (byType.has('book')) {
+      const ids = [...byType.get('book')];
+      for (const r of this.db
+        .prepare(
+          `SELECT b.*, s.name AS series_name,
+                  ${curationExistsSql('book', 'b.id', 'like')} AS liked,
+                  ${curationExistsSql('book', 'b.id', 'mark')} AS marked,
+                  ${curationNoteSql('book', 'b.id', 'mark')} AS mark_note
+           FROM books b
+           JOIN series s ON s.id = b.series_id
+           WHERE b.id IN (${sqlPlaceholders(ids)})`,
+        )
+        .all(...ids)) {
+        out.set(`book:${r.id}`, this.#formatBookRow(r));
+      }
+    }
+    return out;
   }
 
   listCurations(
     action,
     entityType,
     {
+      domain = null,
+      excludeSeriesIds = [],
       sort = 'recent',
       order = null,
       page = 1,
@@ -6114,457 +7154,23 @@ export class FolioRepository {
     } = {},
   ) {
     validateCurationArgs(action, entityType);
-    const paging = clampPage(page, pageSize);
-    const dir = (defaultDir) =>
-      order === 'asc' ? 'ASC' : order === 'desc' ? 'DESC' : defaultDir;
-
-    if (entityType === 'series') {
-      const total = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c FROM curations c JOIN series s ON s.id = c.entity_id
-           WHERE c.action = ? AND c.entity_type = 'series' AND s.enabled = 1`,
-        )
-        .get(action).c;
-      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-      const orderBy =
-        sort === 'name'
-          ? `s.sort_key ${dir('ASC')}, s.id ASC`
-          : `c.created_at ${dir('DESC')}, s.sort_order ASC, s.id ASC`;
-      const rows = this.db
-        .prepare(
-          `SELECT s.*, c.created_at AS curated_at, c.note
-           FROM curations c JOIN series s ON s.id = c.entity_id
-           WHERE c.action = ? AND c.entity_type = 'series' AND s.enabled = 1
-           ORDER BY ${orderBy}
-           LIMIT ? OFFSET ?`,
-        )
-        .all(action, meta.pageSize, meta.offset);
-      return {
-        items: rows.map((r) => ({
-          ...this.#hydrateSeries(r),
-          curatedAt: r.curated_at,
-          note: r.note ?? null,
-        })),
-        total: meta.total,
-        page: meta.page,
-        pageSize: meta.pageSize,
-        pages: meta.pages,
-        start: meta.start,
-        end: meta.end,
-      };
-    }
-
-    if (entityType === 'model') {
-      const total = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c FROM curations c JOIN models m ON m.id = c.entity_id
-           WHERE c.action = ? AND c.entity_type = 'model'`,
-        )
-        .get(action).c;
-      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-      const orderBy =
-        sort === 'name'
-          ? `m.sort_key ${dir('ASC')}, m.id ASC`
-          : `c.created_at ${dir('DESC')}, m.sort_key ASC, m.id ASC`;
-      const rows = this.db
-        .prepare(
-          `SELECT m.*, c.created_at AS curated_at, c.note,
-                  (SELECT COUNT(*) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS album_count,
-                  (SELECT COALESCE(SUM(a.image_count), 0) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS image_count,
-                  (SELECT COUNT(*) FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1) AS video_count,
-                  (COALESCE((SELECT SUM(a.size_bytes) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1), 0)
-                   + COALESCE((SELECT SUM(COALESCE(v.size_bytes, 0)) FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1), 0)) AS size_bytes,
-                  (SELECT MIN(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS first_issue,
-                  (SELECT MAX(a.issue_number) FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1) AS latest_issue,
-                  ${curationExistsSql('model', 'm.id', 'like')} AS liked,
-                  ${curationExistsSql('model', 'm.id', 'mark')} AS marked
-           FROM curations c JOIN models m ON m.id = c.entity_id
-           WHERE c.action = ? AND c.entity_type = 'model'
-           ORDER BY ${orderBy}
-           LIMIT ? OFFSET ?`,
-        )
-        .all(action, meta.pageSize, meta.offset);
-      const hydrated = this.#hydrateModelCards(rows);
-      return {
-        items: hydrated.map((item, i) => ({
-          ...item,
-          curatedAt: rows[i].curated_at,
-          note: rows[i].note ?? null,
-        })),
-        total: meta.total,
-        page: meta.page,
-        pageSize: meta.pageSize,
-        pages: meta.pages,
-        start: meta.start,
-        end: meta.end,
-      };
-    }
-
-    if (entityType === 'album') {
-      const total = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c
-           FROM curations c
-           JOIN albums a ON a.id = c.entity_id
-           JOIN series s ON s.id = a.series_id
-           WHERE c.action = ? AND c.entity_type = 'album' AND a.present = 1 AND s.enabled = 1`,
-        )
-        .get(action).c;
-      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-      const orderBy =
-        sort === 'name'
-          ? `a.sort_key ${dir('ASC')}, a.id ASC`
-          : `c.created_at ${dir('DESC')}, a.id ASC`;
-      const rows = this.db
-        .prepare(
-          `SELECT a.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
-                  c.created_at AS curated_at, c.note,
-                  ${curationExistsSql('album', 'a.id', 'like')} AS liked,
-                  ${curationExistsSql('album', 'a.id', 'mark')} AS marked
-           FROM curations c
-           JOIN albums a ON a.id = c.entity_id
-           JOIN series s ON s.id = a.series_id
-           JOIN models m ON m.id = a.model_id
-           WHERE c.action = ? AND c.entity_type = 'album' AND a.present = 1 AND s.enabled = 1
-           ORDER BY ${orderBy}
-           LIMIT ? OFFSET ?`,
-        )
-        .all(action, meta.pageSize, meta.offset);
-      return {
-        items: rows.map((r) => ({
-          ...this.#formatAlbumRow(r),
-          curatedAt: r.curated_at,
-          note: r.note ?? null,
-        })),
-        total: meta.total,
-        page: meta.page,
-        pageSize: meta.pageSize,
-        pages: meta.pages,
-        start: meta.start,
-        end: meta.end,
-      };
-    }
-
-    if (entityType === 'video') {
-      const total = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c
-           FROM curations c
-           JOIN videos v ON v.id = c.entity_id
-           JOIN series s ON s.id = v.series_id
-           WHERE c.action = ? AND c.entity_type = 'video' AND v.present = 1 AND s.enabled = 1`,
-        )
-        .get(action).c;
-      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-      const orderBy =
-        sort === 'name'
-          ? `v.sort_key ${dir('ASC')}, v.id ASC`
-          : `c.created_at ${dir('DESC')}, v.id ASC`;
-      const rows = this.db
-        .prepare(
-          `SELECT v.*, s.name AS series_name, m.name AS model_name, m.canonical_key AS model_key,
-                  c.created_at AS curated_at, c.note,
-                  ${curationExistsSql('video', 'v.id', 'like')} AS liked,
-                  ${curationExistsSql('video', 'v.id', 'mark')} AS marked
-           FROM curations c
-           JOIN videos v ON v.id = c.entity_id
-           JOIN series s ON s.id = v.series_id
-           JOIN models m ON m.id = v.model_id
-           WHERE c.action = ? AND c.entity_type = 'video' AND v.present = 1 AND s.enabled = 1
-           ORDER BY ${orderBy}
-           LIMIT ? OFFSET ?`,
-        )
-        .all(action, meta.pageSize, meta.offset);
-      return {
-        items: rows.map((r) => ({
-          ...this.#formatVideoRow(r),
-          curatedAt: r.curated_at,
-          note: r.note ?? null,
-        })),
-        total: meta.total,
-        page: meta.page,
-        pageSize: meta.pageSize,
-        pages: meta.pages,
-        start: meta.start,
-        end: meta.end,
-      };
-    }
-
-    if (entityType === 'title') {
-      const total = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c
-           FROM curations c
-           JOIN media_titles t ON t.id = c.entity_id
-           JOIN series s ON s.id = t.series_id
-           WHERE c.action = ? AND c.entity_type = 'title' AND t.present = 1 AND s.enabled = 1`,
-        )
-        .get(action).c;
-      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-      const orderBy =
-        sort === 'name'
-          ? `t.sort_key ${dir('ASC')}, t.id ASC`
-          : `c.created_at ${dir('DESC')}, t.id ASC`;
-      const rows = this.db
-        .prepare(
-          `SELECT t.*, s.name AS series_name, s.domain AS series_domain, s.ui_preset,
-                  c.created_at AS curated_at, c.note,
-                  ${curationExistsSql('title', 't.id', 'like')} AS liked,
-                  ${curationExistsSql('title', 't.id', 'mark')} AS marked
-           FROM curations c
-           JOIN media_titles t ON t.id = c.entity_id
-           JOIN series s ON s.id = t.series_id
-           WHERE c.action = ? AND c.entity_type = 'title' AND t.present = 1 AND s.enabled = 1
-           ORDER BY ${orderBy}
-           LIMIT ? OFFSET ?`,
-        )
-        .all(action, meta.pageSize, meta.offset);
-      const artMap = this.#loadArtworkMap(
-        'title',
-        rows.map((r) => r.id),
-      );
-      return {
-        items: rows.map((r) => ({
-          ...this.#formatCinemaTitleRow(r, artMap),
-          curatedAt: r.curated_at,
-          note: r.note ?? null,
-        })),
-        total: meta.total,
-        page: meta.page,
-        pageSize: meta.pageSize,
-        pages: meta.pages,
-        start: meta.start,
-        end: meta.end,
-      };
-    }
-
-    if (entityType === 'book') {
-      const total = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c
-           FROM curations c
-           JOIN books b ON b.id = c.entity_id
-           JOIN series s ON s.id = b.series_id
-           WHERE c.action = ? AND c.entity_type = 'book' AND b.present = 1 AND s.enabled = 1`,
-        )
-        .get(action).c;
-      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-      const orderBy =
-        sort === 'name'
-          ? `b.sort_key ${dir('ASC')}, b.id ASC`
-          : `c.created_at ${dir('DESC')}, b.id ASC`;
-      const rows = this.db
-        .prepare(
-          `SELECT b.*, s.name AS series_name,
-                  c.created_at AS curated_at, c.note,
-                  ${curationExistsSql('book', 'b.id', 'like')} AS liked,
-                  ${curationExistsSql('book', 'b.id', 'mark')} AS marked
-           FROM curations c
-           JOIN books b ON b.id = c.entity_id
-           JOIN series s ON s.id = b.series_id
-           WHERE c.action = ? AND c.entity_type = 'book' AND b.present = 1 AND s.enabled = 1
-           ORDER BY ${orderBy}
-           LIMIT ? OFFSET ?`,
-        )
-        .all(action, meta.pageSize, meta.offset);
-      return {
-        items: rows.map((r) => ({
-          ...this.#formatBookRow(r),
-          curatedAt: r.curated_at,
-          note: r.note ?? null,
-        })),
-        total: meta.total,
-        page: meta.page,
-        pageSize: meta.pageSize,
-        pages: meta.pages,
-        start: meta.start,
-        end: meta.end,
-      };
-    }
-
-    if (entityType === 'media_item') {
-      const total = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c
-           FROM curations c
-           JOIN media_items mi ON mi.id = c.entity_id
-           JOIN series s ON s.id = mi.series_id
-           WHERE c.action = ? AND c.entity_type = 'media_item' AND mi.present = 1 AND s.enabled = 1`,
-        )
-        .get(action).c;
-      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-      const orderBy =
-        sort === 'name'
-          ? `mi.sort_key ${dir('ASC')}, mi.id ASC`
-          : `c.created_at ${dir('DESC')}, mi.id ASC`;
-      const rows = this.db
-        .prepare(
-          `SELECT mi.*, s.name AS series_name, t.title AS title_name, ms.season_number,
-                  c.created_at AS curated_at, c.note,
-                  ${curationExistsSql('media_item', 'mi.id', 'like')} AS liked,
-                  ${curationExistsSql('media_item', 'mi.id', 'mark')} AS marked
-           FROM curations c
-           JOIN media_items mi ON mi.id = c.entity_id
-           JOIN series s ON s.id = mi.series_id
-           JOIN media_titles t ON t.id = mi.title_id
-           LEFT JOIN media_seasons ms ON ms.id = mi.season_id
-           WHERE c.action = ? AND c.entity_type = 'media_item' AND mi.present = 1 AND s.enabled = 1
-           ORDER BY ${orderBy}
-           LIMIT ? OFFSET ?`,
-        )
-        .all(action, meta.pageSize, meta.offset);
-      return {
-        items: rows.map((r) => ({
-          ...this.#formatCinemaItemRow(r),
-          curatedAt: r.curated_at,
-          note: r.note ?? null,
-        })),
-        total: meta.total,
-        page: meta.page,
-        pageSize: meta.pageSize,
-        pages: meta.pages,
-        start: meta.start,
-        end: meta.end,
-      };
-    }
-
-    if (entityType === 'timeline_event') {
-      const total = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c
-           FROM curations c
-           JOIN timeline_events e ON e.id = c.entity_id
-           JOIN series s ON s.id = e.series_id
-           WHERE c.action = ? AND c.entity_type = 'timeline_event' AND e.present = 1 AND s.enabled = 1`,
-        )
-        .get(action).c;
-      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-      const orderBy =
-        sort === 'name'
-          ? `e.sort_key ${dir('ASC')}, e.id ASC`
-          : `c.created_at ${dir('DESC')}, e.effective_date DESC, e.id ASC`;
-      const rows = this.db
-        .prepare(
-          `SELECT e.*, s.name AS series_name,
-                  c.created_at AS curated_at, c.note,
-                  ${curationExistsSql('timeline_event', 'e.id', 'like')} AS liked,
-                  ${curationExistsSql('timeline_event', 'e.id', 'mark')} AS marked
-           FROM curations c
-           JOIN timeline_events e ON e.id = c.entity_id
-           JOIN series s ON s.id = e.series_id
-           WHERE c.action = ? AND c.entity_type = 'timeline_event' AND e.present = 1 AND s.enabled = 1
-           ORDER BY ${orderBy}
-           LIMIT ? OFFSET ?`,
-        )
-        .all(action, meta.pageSize, meta.offset);
-      return {
-        items: rows.map((r) => ({
-          ...this.#formatTimelineEventRow(r),
-          curatedAt: r.curated_at,
-          note: r.note ?? null,
-        })),
-        total: meta.total,
-        page: meta.page,
-        pageSize: meta.pageSize,
-        pages: meta.pages,
-        start: meta.start,
-        end: meta.end,
-      };
-    }
-
-    if (entityType === 'timeline_asset') {
-      const total = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c
-           FROM curations c
-           JOIN timeline_assets a ON a.id = c.entity_id
-           JOIN timeline_events e ON e.id = a.event_id
-           JOIN series s ON s.id = a.series_id
-           WHERE c.action = ? AND c.entity_type = 'timeline_asset' AND a.present = 1 AND e.present = 1 AND s.enabled = 1`,
-        )
-        .get(action).c;
-      const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-      const orderBy =
-        sort === 'name'
-          ? `a.filename COLLATE NOCASE ${dir('ASC')}, a.id ASC`
-          : `c.created_at ${dir('DESC')}, a.id ASC`;
-      const rows = this.db
-        .prepare(
-          `SELECT a.*, s.name AS series_name,
-                  e.title AS event_title, e.event_date, e.effective_date,
-                  c.created_at AS curated_at, c.note,
-                  ${curationExistsSql('timeline_asset', 'a.id', 'like')} AS liked,
-                  ${curationExistsSql('timeline_asset', 'a.id', 'mark')} AS marked
-           FROM curations c
-           JOIN timeline_assets a ON a.id = c.entity_id
-           JOIN timeline_events e ON e.id = a.event_id
-           JOIN series s ON s.id = a.series_id
-           WHERE c.action = ? AND c.entity_type = 'timeline_asset' AND a.present = 1 AND e.present = 1 AND s.enabled = 1
-           ORDER BY ${orderBy}
-           LIMIT ? OFFSET ?`,
-        )
-        .all(action, meta.pageSize, meta.offset);
-      return {
-        items: rows.map((r) => ({
-          ...this.#formatTimelineAssetRow(r),
-          curatedAt: r.curated_at,
-          note: r.note ?? null,
-        })),
-        total: meta.total,
-        page: meta.page,
-        pageSize: meta.pageSize,
-        pages: meta.pages,
-        start: meta.start,
-        end: meta.end,
-      };
-    }
-
-    // image
-    const total = this.db
-      .prepare(
-        `SELECT COUNT(*) AS c
-         FROM curations c
-         JOIN images i ON i.id = c.entity_id
-         JOIN albums a ON a.id = i.album_id
-         JOIN series s ON s.id = a.series_id
-         WHERE c.action = ? AND c.entity_type = 'image' AND a.present = 1 AND s.enabled = 1`,
-      )
-      .get(action).c;
-    const meta = pageMeta(Number(total), paging.page, paging.pageSize);
-    const orderBy =
-      sort === 'name'
-        ? `i.filename COLLATE NOCASE ${dir('ASC')}, i.id ASC`
-        : `c.created_at ${dir('DESC')}, i.id ASC`;
-    const rows = this.db
-      .prepare(
-        `SELECT i.id, i.album_id, i.idx, i.filename, i.width, i.height,
-                a.rel_path AS album_path, a.title AS album_title, a.issue_number AS album_number, a.group_name AS album_group,
-                a.model_id, m.name AS model_name, a.series_id, s.name AS series_name,
-                c.created_at AS curated_at, c.note,
-                ${curationExistsSql('image', 'i.id', 'like')} AS liked,
-                ${curationExistsSql('image', 'i.id', 'mark')} AS marked
-         FROM curations c
-         JOIN images i ON i.id = c.entity_id
-         JOIN albums a ON a.id = i.album_id
-         JOIN series s ON s.id = a.series_id
-         JOIN models m ON m.id = a.model_id
-         WHERE c.action = ? AND c.entity_type = 'image' AND a.present = 1 AND s.enabled = 1
-         ORDER BY ${orderBy}
-         LIMIT ? OFFSET ?`,
-      )
-      .all(action, meta.pageSize, meta.offset);
+    const res = this.listCurationsByDomain(action, {
+      domain: domain && domain !== 'all' ? domain : 'all',
+      subType: entityType,
+      sort,
+      order,
+      page,
+      pageSize,
+      excludeSeriesIds,
+    });
     return {
-      items: rows.map((r) => ({
-        ...this.#formatImageRow(r),
-        curatedAt: r.curated_at,
-        note: r.note ?? null,
-      })),
-      total: meta.total,
-      page: meta.page,
-      pageSize: meta.pageSize,
-      pages: meta.pages,
-      start: meta.start,
-      end: meta.end,
+      items: res.items.map((e) => e.item),
+      total: res.total,
+      page: res.page,
+      pageSize: res.pageSize,
+      pages: res.pages,
+      start: res.start,
+      end: res.end,
     };
   }
 
@@ -6574,6 +7180,8 @@ export class FolioRepository {
     q,
     {
       types = null,
+      domain = null,
+      excludeSeriesIds = [],
       limit = 6,
       page = 1,
       pageSize = DEFAULT_PAGE_SIZE,
@@ -6592,6 +7200,18 @@ export class FolioRepository {
       }
       if (requested.length) activeTypes = [...new Set(requested)];
     }
+    const activeDomain =
+      domain && domain !== 'all'
+        ? VALID_DOMAINS.includes(domain)
+          ? domain
+          : (() => {
+              throw Object.assign(
+                new Error(`Invalid search domain: ${domain}`),
+                { status: 400 },
+              );
+            })()
+        : null;
+    const exclIds = normalizeExcludeIds(excludeSeriesIds);
 
     const clean = String(q || '').trim();
     const emptyCounts = {
@@ -6607,16 +7227,27 @@ export class FolioRepository {
       book: 0,
       total: 0,
     };
+    const emptyDomains = {
+      visual: 0,
+      cinema: 0,
+      timeline: 0,
+      books: 0,
+      courses: 0,
+      radio: 0,
+    };
     if (!clean) {
       return {
         query: '',
         counts: emptyCounts,
+        domainCounts: emptyDomains,
+        excludedLockedCount: exclIds.length,
         series: [],
         models: [],
         albums: [],
         videos: [],
         images: [],
         titles: [],
+        mediaItems: [],
         timelineEvents: [],
         timelineAssets: [],
         books: [],
@@ -6624,16 +7255,23 @@ export class FolioRepository {
     }
 
     const tokens = queryTokens(clean);
-    const seriesMatches = (() => {
+    const exclPh = exclIds.length ? sqlPlaceholders(exclIds) : '';
+    const exclCond = (col) =>
+      exclIds.length ? `AND ${col} NOT IN (${exclPh})` : '';
+
+    const allSeriesMatches = (() => {
       const p = [];
       const cond = tokenWhere(['id', 'name'], tokens, p);
       const rows = this.db
         .prepare(
-          `SELECT * FROM series WHERE enabled = 1 AND ${cond} ORDER BY sort_order, name COLLATE NOCASE, id ASC`,
+          `SELECT * FROM series WHERE enabled = 1 ${exclCond('id')} AND ${cond} ORDER BY sort_order, name COLLATE NOCASE, id ASC`,
         )
-        .all(...p);
+        .all(...exclIds, ...p);
       return rows.map((r) => this.#hydrateSeries(r));
     })();
+    const seriesMatches = activeDomain
+      ? allSeriesMatches.filter((s) => s.domain === activeDomain)
+      : allSeriesMatches;
 
     const paging =
       mode === 'palette'
@@ -6653,67 +7291,209 @@ export class FolioRepository {
       seriesMeta.offset + seriesMeta.pageSize,
     );
 
+    const wantsVisual = !activeDomain || activeDomain === 'visual';
+    const wantsTimeline = !activeDomain || activeDomain === 'timeline';
+    const wantsBooks = !activeDomain || activeDomain === 'books';
+    const wantsTitleDomain =
+      !activeDomain ||
+      activeDomain === 'cinema' ||
+      activeDomain === 'courses' ||
+      activeDomain === 'radio';
+
     const modelRes = this.listModels({
       q: clean,
       includeFree: true,
-      page: activeTypes.includes('model') ? paging.page : 1,
-      pageSize: activeTypes.includes('model') ? paging.pageSize : 1,
+      excludeSeriesIds: exclIds,
+      page: wantsVisual && activeTypes.includes('model') ? paging.page : 1,
+      pageSize:
+        wantsVisual && activeTypes.includes('model') ? paging.pageSize : 1,
     });
     const albumRes = this.listAlbums({
       q: clean,
       includeFree: true,
-      page: activeTypes.includes('album') ? paging.page : 1,
-      pageSize: activeTypes.includes('album') ? paging.pageSize : 1,
+      excludeSeriesIds: exclIds,
+      page: wantsVisual && activeTypes.includes('album') ? paging.page : 1,
+      pageSize:
+        wantsVisual && activeTypes.includes('album') ? paging.pageSize : 1,
     });
     const videoRes = this.listVideos({
       q: clean,
-      page: activeTypes.includes('video') ? paging.page : 1,
-      pageSize: activeTypes.includes('video') ? paging.pageSize : 1,
+      excludeSeriesIds: exclIds,
+      page: wantsVisual && activeTypes.includes('video') ? paging.page : 1,
+      pageSize:
+        wantsVisual && activeTypes.includes('video') ? paging.pageSize : 1,
     });
     const imageRes = this.listImages({
       q: clean,
-      page: activeTypes.includes('image') ? paging.page : 1,
-      pageSize: activeTypes.includes('image') ? paging.pageSize : 1,
+      excludeSeriesIds: exclIds,
+      page: wantsVisual && activeTypes.includes('image') ? paging.page : 1,
+      pageSize:
+        wantsVisual && activeTypes.includes('image') ? paging.pageSize : 1,
     });
     const titleRes = this.listCinemaTitles({
       q: clean,
-      page: activeTypes.includes('title') ? paging.page : 1,
-      pageSize: activeTypes.includes('title') ? paging.pageSize : 1,
+      domain:
+        activeDomain === 'cinema' ||
+        activeDomain === 'courses' ||
+        activeDomain === 'radio'
+          ? activeDomain
+          : null,
+      excludeSeriesIds: exclIds,
+      page: wantsTitleDomain && activeTypes.includes('title') ? paging.page : 1,
+      pageSize:
+        wantsTitleDomain && activeTypes.includes('title') ? paging.pageSize : 1,
+    });
+    const mediaItemRes = this.listMediaItems({
+      q: clean,
+      domain:
+        activeDomain === 'cinema' ||
+        activeDomain === 'courses' ||
+        activeDomain === 'radio'
+          ? activeDomain
+          : null,
+      excludeSeriesIds: exclIds,
+      page:
+        wantsTitleDomain && activeTypes.includes('media_item')
+          ? paging.page
+          : 1,
+      pageSize:
+        wantsTitleDomain && activeTypes.includes('media_item')
+          ? paging.pageSize
+          : 1,
     });
     const timelineEventRes = this.listTimelineEvents({
       q: clean,
-      page: activeTypes.includes('timeline_event') ? paging.page : 1,
-      pageSize: activeTypes.includes('timeline_event') ? paging.pageSize : 1,
+      excludeSeriesIds: exclIds,
+      page:
+        wantsTimeline && activeTypes.includes('timeline_event')
+          ? paging.page
+          : 1,
+      pageSize:
+        wantsTimeline && activeTypes.includes('timeline_event')
+          ? paging.pageSize
+          : 1,
     });
     const timelineAssetRes = this.listTimelineAssets({
       q: clean,
-      page: activeTypes.includes('timeline_asset') ? paging.page : 1,
-      pageSize: activeTypes.includes('timeline_asset') ? paging.pageSize : 1,
+      excludeSeriesIds: exclIds,
+      page:
+        wantsTimeline && activeTypes.includes('timeline_asset')
+          ? paging.page
+          : 1,
+      pageSize:
+        wantsTimeline && activeTypes.includes('timeline_asset')
+          ? paging.pageSize
+          : 1,
     });
     const bookRes = this.listBooks({
       q: clean,
-      page: activeTypes.includes('book') ? paging.page : 1,
-      pageSize: activeTypes.includes('book') ? paging.pageSize : 1,
+      excludeSeriesIds: exclIds,
+      page: wantsBooks && activeTypes.includes('book') ? paging.page : 1,
+      pageSize:
+        wantsBooks && activeTypes.includes('book') ? paging.pageSize : 1,
     });
 
+    const domainCounts = { ...emptyDomains };
+    for (const s of allSeriesMatches) {
+      if (s.domain in domainCounts) domainCounts[s.domain] += 1;
+    }
+    domainCounts.visual +=
+      modelRes.total + albumRes.total + videoRes.total + imageRes.total;
+    domainCounts.timeline += timelineEventRes.total + timelineAssetRes.total;
+    domainCounts.books += bookRes.total;
+
+    // Cross-domain counts for media_titles and media_items (cinema / courses / radio).
+    const titleWhere = ['t.present = 1', 's.enabled = 1'];
+    const titleParams = [];
+    if (exclIds.length) {
+      titleWhere.push(`t.series_id NOT IN (${exclPh})`);
+      titleParams.push(...exclIds);
+    }
+    for (const token of tokens) {
+      const pattern = `%${escapeLike(token)}%`;
+      titleWhere.push(
+        `(t.title LIKE ? ESCAPE '\\' OR t.original_title LIKE ? ESCAPE '\\' OR t.raw_name LIKE ? ESCAPE '\\' OR COALESCE(t.collection_name, '') LIKE ? ESCAPE '\\' OR COALESCE(t.genres_json, '') LIKE ? ESCAPE '\\' OR COALESCE(t.directors_json, '') LIKE ? ESCAPE '\\' OR COALESCE(t.cast_json, '') LIKE ? ESCAPE '\\' OR COALESCE(t.overview, '') LIKE ? ESCAPE '\\' OR CAST(COALESCE(t.year, '') AS TEXT) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM media_items mi WHERE mi.title_id = t.id AND mi.present = 1 AND (mi.filename LIKE ? ESCAPE '\\' OR mi.title LIKE ? ESCAPE '\\' OR mi.episode_name LIKE ? ESCAPE '\\')))`,
+      );
+      titleParams.push(
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+      );
+    }
+    let totalTitlesAllDomains = 0;
+    for (const r of this.db
+      .prepare(
+        `SELECT s.domain, COUNT(*) AS c FROM media_titles t JOIN series s ON s.id = t.series_id WHERE ${titleWhere.join(' AND ')} GROUP BY s.domain`,
+      )
+      .all(...titleParams)) {
+      const c = Number(r.c);
+      totalTitlesAllDomains += c;
+      if (r.domain in domainCounts) domainCounts[r.domain] += c;
+    }
+
+    const miWhere = ['mi.present = 1', 't.present = 1', 's.enabled = 1'];
+    const miParams = [];
+    if (exclIds.length) {
+      miWhere.push(`mi.series_id NOT IN (${exclPh})`);
+      miParams.push(...exclIds);
+    }
+    miWhere.push(
+      tokenWhere(
+        [
+          'mi.title',
+          'mi.episode_name',
+          'mi.filename',
+          't.title',
+          't.original_title',
+        ],
+        tokens,
+        miParams,
+      ),
+    );
+    let totalMediaItemsAllDomains = 0;
+    for (const r of this.db
+      .prepare(
+        `SELECT s.domain, COUNT(*) AS c
+         FROM media_items mi
+         JOIN media_titles t ON t.id = mi.title_id
+         JOIN series s ON s.id = mi.series_id
+         WHERE ${miWhere.join(' AND ')}
+         GROUP BY s.domain`,
+      )
+      .all(...miParams)) {
+      const c = Number(r.c);
+      totalMediaItemsAllDomains += c;
+      if (r.domain in domainCounts) domainCounts[r.domain] += c;
+    }
+
     const counts = {
-      series: seriesMatches.length,
+      series: allSeriesMatches.length,
       model: modelRes.total,
       album: albumRes.total,
       video: videoRes.total,
       image: imageRes.total,
-      title: titleRes.total,
-      media_item: 0,
+      title: totalTitlesAllDomains,
+      media_item: totalMediaItemsAllDomains,
       timeline_event: timelineEventRes.total,
       timeline_asset: timelineAssetRes.total,
       book: bookRes.total,
       total:
-        seriesMatches.length +
+        allSeriesMatches.length +
         modelRes.total +
         albumRes.total +
         videoRes.total +
         imageRes.total +
-        titleRes.total +
+        totalTitlesAllDomains +
+        totalMediaItemsAllDomains +
         timelineEventRes.total +
         timelineAssetRes.total +
         bookRes.total,
@@ -6722,19 +7502,32 @@ export class FolioRepository {
     return {
       query: clean,
       counts,
+      domainCounts,
+      excludedLockedCount: exclIds.length,
       series: activeTypes.includes('series') ? pagedSeries : [],
-      models: activeTypes.includes('model') ? modelRes.items : [],
-      albums: activeTypes.includes('album') ? albumRes.items : [],
-      videos: activeTypes.includes('video') ? videoRes.items : [],
-      images: activeTypes.includes('image') ? imageRes.items : [],
-      titles: activeTypes.includes('title') ? titleRes.items : [],
-      timelineEvents: activeTypes.includes('timeline_event')
-        ? timelineEventRes.items
-        : [],
-      timelineAssets: activeTypes.includes('timeline_asset')
-        ? timelineAssetRes.items
-        : [],
-      books: activeTypes.includes('book') ? bookRes.items : [],
+      models:
+        wantsVisual && activeTypes.includes('model') ? modelRes.items : [],
+      albums:
+        wantsVisual && activeTypes.includes('album') ? albumRes.items : [],
+      videos:
+        wantsVisual && activeTypes.includes('video') ? videoRes.items : [],
+      images:
+        wantsVisual && activeTypes.includes('image') ? imageRes.items : [],
+      titles:
+        wantsTitleDomain && activeTypes.includes('title') ? titleRes.items : [],
+      mediaItems:
+        wantsTitleDomain && activeTypes.includes('media_item')
+          ? mediaItemRes.items
+          : [],
+      timelineEvents:
+        wantsTimeline && activeTypes.includes('timeline_event')
+          ? timelineEventRes.items
+          : [],
+      timelineAssets:
+        wantsTimeline && activeTypes.includes('timeline_asset')
+          ? timelineAssetRes.items
+          : [],
+      books: wantsBooks && activeTypes.includes('book') ? bookRes.items : [],
       ...(mode === 'page' && activeTypes.length === 1
         ? {
             pagination:
@@ -6756,29 +7549,35 @@ export class FolioRepository {
                             titleRes.page,
                             titleRes.pageSize,
                           )
-                        : activeTypes[0] === 'timeline_event'
+                        : activeTypes[0] === 'media_item'
                           ? pageMeta(
-                              timelineEventRes.total,
-                              timelineEventRes.page,
-                              timelineEventRes.pageSize,
+                              mediaItemRes.total,
+                              mediaItemRes.page,
+                              mediaItemRes.pageSize,
                             )
-                          : activeTypes[0] === 'timeline_asset'
+                          : activeTypes[0] === 'timeline_event'
                             ? pageMeta(
-                                timelineAssetRes.total,
-                                timelineAssetRes.page,
-                                timelineAssetRes.pageSize,
+                                timelineEventRes.total,
+                                timelineEventRes.page,
+                                timelineEventRes.pageSize,
                               )
-                            : activeTypes[0] === 'book'
+                            : activeTypes[0] === 'timeline_asset'
                               ? pageMeta(
-                                  bookRes.total,
-                                  bookRes.page,
-                                  bookRes.pageSize,
+                                  timelineAssetRes.total,
+                                  timelineAssetRes.page,
+                                  timelineAssetRes.pageSize,
                                 )
-                              : pageMeta(
-                                  imageRes.total,
-                                  imageRes.page,
-                                  imageRes.pageSize,
-                                ),
+                              : activeTypes[0] === 'book'
+                                ? pageMeta(
+                                    bookRes.total,
+                                    bookRes.page,
+                                    bookRes.pageSize,
+                                  )
+                                : pageMeta(
+                                    imageRes.total,
+                                    imageRes.page,
+                                    imageRes.pageSize,
+                                  ),
           }
         : {}),
     };
@@ -6786,37 +7585,44 @@ export class FolioRepository {
 
   // ── Global Stats & Doctor ────────────────────────────────────────────────
 
-  stats() {
+  stats({ excludeSeriesIds = [] } = {}) {
     return this.#readSnapshot(() => {
+      const exclIds = normalizeExcludeIds(excludeSeriesIds);
+      const exclPh = exclIds.length ? sqlPlaceholders(exclIds) : '';
+      const excl = (col) =>
+        exclIds.length ? `AND ${col} NOT IN (${exclPh})` : '';
+
       const seriesCount = this.db
-        .prepare('SELECT COUNT(*) AS c FROM series WHERE enabled = 1')
-        .get().c;
+        .prepare(
+          `SELECT COUNT(*) AS c FROM series WHERE enabled = 1 ${excl('id')}`,
+        )
+        .get(...exclIds).c;
       const modelCount = this.db
         .prepare(
           `SELECT COUNT(DISTINCT m.id) AS c
            FROM models m
            WHERE m.is_free = 0
-             AND (EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1)
-               OR EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1))`,
+             AND (EXISTS (SELECT 1 FROM albums a JOIN series s ON s.id = a.series_id WHERE a.model_id = m.id AND a.present = 1 AND s.enabled = 1 ${excl('a.series_id')})
+               OR EXISTS (SELECT 1 FROM videos v JOIN series s ON s.id = v.series_id WHERE v.model_id = m.id AND v.present = 1 AND s.enabled = 1 ${excl('v.series_id')}))`,
         )
-        .get().c;
+        .get(...exclIds, ...exclIds).c;
       const albumStats = this.db
         .prepare(
           `SELECT COUNT(*) AS albums,
                   COALESCE(SUM(a.image_count), 0) AS images,
                   COALESCE(SUM(a.size_bytes), 0) AS album_bytes
            FROM albums a JOIN series s ON s.id = a.series_id
-           WHERE a.present = 1 AND s.enabled = 1`,
+           WHERE a.present = 1 AND s.enabled = 1 ${excl('a.series_id')}`,
         )
-        .get();
+        .get(...exclIds);
       const videoStats = this.db
         .prepare(
           `SELECT COUNT(*) AS c,
                   COALESCE(SUM(COALESCE(v.size_bytes, 0)), 0) AS video_bytes
            FROM videos v JOIN series s ON s.id = v.series_id
-           WHERE v.present = 1 AND s.enabled = 1`,
+           WHERE v.present = 1 AND s.enabled = 1 ${excl('v.series_id')}`,
         )
-        .get();
+        .get(...exclIds);
       const cinemaStats = this.db
         .prepare(
           `SELECT COUNT(*) AS titles,
@@ -6825,9 +7631,9 @@ export class FolioRepository {
                   COALESCE(SUM(t.subtitle_count), 0) AS subtitles,
                   COALESCE(SUM(t.size_bytes), 0) AS cinema_bytes
            FROM media_titles t JOIN series s ON s.id = t.series_id
-           WHERE t.present = 1 AND s.enabled = 1`,
+           WHERE t.present = 1 AND s.enabled = 1 ${excl('t.series_id')}`,
         )
-        .get();
+        .get(...exclIds);
       const timelineStats = this.db
         .prepare(
           `SELECT COUNT(*) AS events,
@@ -6835,18 +7641,18 @@ export class FolioRepository {
                   COALESCE(SUM(e.asset_count), 0) AS assets,
                   COALESCE(SUM(e.size_bytes), 0) AS tl_bytes
            FROM timeline_events e JOIN series s ON s.id = e.series_id
-           WHERE e.present = 1 AND s.enabled = 1`,
+           WHERE e.present = 1 AND s.enabled = 1 ${excl('e.series_id')}`,
         )
-        .get();
+        .get(...exclIds);
       const bookStats = this.db
         .prepare(
           `SELECT COUNT(*) AS books,
                   COALESCE(SUM(b.volume_count), 0) AS book_files,
                   COALESCE(SUM(b.size_bytes), 0) AS book_bytes
            FROM books b JOIN series s ON s.id = b.series_id
-           WHERE b.present = 1 AND s.enabled = 1`,
+           WHERE b.present = 1 AND s.enabled = 1 ${excl('b.series_id')}`,
         )
-        .get();
+        .get(...exclIds);
       return {
         series: Number(seriesCount),
         models: Number(modelCount),
@@ -6868,7 +7674,7 @@ export class FolioRepository {
           Number(cinemaStats.cinema_bytes) +
           Number(timelineStats.tl_bytes) +
           Number(bookStats.book_bytes),
-        curations: this.getCurationSummary(),
+        curations: this.getCurationSummary({ excludeSeriesIds: exclIds }),
         lastScan: this.lastScanRun(),
         indexRevision: this.getIndexRevision(),
       };

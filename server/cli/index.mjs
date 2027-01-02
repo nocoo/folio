@@ -139,7 +139,7 @@ const COMMAND_FLAGS = {
   status: [],
   scan: ['series', 'dimensions'],
   doctor: ['prune-orphans'],
-  search: ['type', 'limit', 'page'],
+  search: ['type', 'domain', 'limit', 'page'],
   'series:list': ['all'],
   'series:show': [],
   'series:add': [
@@ -608,9 +608,11 @@ export async function runCli(argv, options = {}) {
       const q = positionals.slice(1).join(' ').trim();
       if (!q) throw usageError('Usage: folio search <query>');
       const type = flags.type ? String(flags.type) : null;
+      const domain = flags.domain ? String(flags.domain) : null;
       const result = repo.search(q, {
         types: type ? [type] : null,
-        mode: type ? 'page' : 'palette',
+        domain,
+        mode: type || domain ? 'page' : 'palette',
         limit: Number(flags.limit || 10),
         page: Number(flags.page || 1),
         pageSize: Number(flags.limit || DEFAULT_PAGE_SIZE),
@@ -1247,6 +1249,7 @@ export async function runCli(argv, options = {}) {
         const allowed = new Set([
           'pin',
           'pinEnabled',
+          'pinScopes',
           'mediaRoot',
           'slideInterval',
           'gridColumns',
@@ -1264,6 +1267,25 @@ export async function runCli(argv, options = {}) {
           if (raw !== 'true' && raw !== 'false')
             throw usageError(`${key} must be true or false`);
           value = raw === 'true';
+        } else if (key === 'pinScopes') {
+          const trimmed = String(raw).trim();
+          if (trimmed.startsWith('{')) {
+            try {
+              value = JSON.parse(trimmed);
+            } catch {
+              throw usageError(
+                'pinScopes must be valid JSON or comma-separated domains',
+              );
+            }
+          } else {
+            const domains = trimmed
+              ? trimmed
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : [];
+            value = { domains, seriesIds: [] };
+          }
         } else if (key === 'slideInterval' || key === 'gridColumns') {
           value = Number(raw);
         } else if (raw === '""' || raw === "''") {
