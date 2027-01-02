@@ -1732,6 +1732,116 @@ try {
     await fs.rm(coldDir, { recursive: true, force: true });
   }
 
+  // Scoped PIN partial-protection + inline PIN unlock + Bookmark note E2E verification
+  server.folio.repo.applySettingsPatch({
+    pinEnabled: true,
+    pin: '0000',
+    pinScopes: { domains: ['visual'], seriesIds: [] },
+  });
+  const scopedCtx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    colorScheme: 'dark',
+  });
+  const scopedPage = await scopedCtx.newPage();
+  const scopedErrors = [];
+  scopedPage.on('pageerror', (e) => scopedErrors.push(e.message));
+  try {
+    // 1. Fresh unauthenticated visit lands directly on public Movies (no full-screen PIN wall)
+    await scopedPage.goto(url);
+    await scopedPage
+      .getByRole('heading', { name: 'Movies', level: 1 })
+      .waitFor();
+    await scopedPage
+      .locator('[aria-label="Galleries is PIN protected"]')
+      .waitFor();
+    await scopedPage
+      .locator('[aria-label="Settings is PIN protected"]')
+      .waitFor();
+
+    // 2. Clicking locked Galleries renders inline PIN card while Sidebar stays interactive
+    await scopedPage
+      .getByRole('button', { name: /Galleries/ })
+      .first()
+      .click();
+    await scopedPage.getByText(/Unlock Studio Archive/).waitFor();
+    await checkLayout(scopedPage, 'scoped-pin-inline', 1440);
+
+    // Switching away from inline PIN gate to public Moments works without unlocking
+    await scopedPage
+      .getByRole('button', { name: /Moments/ })
+      .first()
+      .click();
+    await scopedPage
+      .getByRole('heading', { name: 'Photo Timeline', level: 1 })
+      .waitFor();
+
+    // 3. Return to Galleries and unlock inline -> Studio Archive loads immediately
+    await scopedPage
+      .getByRole('button', { name: /Galleries/ })
+      .first()
+      .click();
+    await scopedPage.getByRole('textbox', { name: 'PIN' }).fill('0000');
+    await scopedPage
+      .getByRole('button', { name: 'Unlock', exact: true })
+      .click();
+    await scopedPage
+      .getByRole('heading', { name: 'Studio Archive', level: 1 })
+      .waitFor();
+    await scopedPage.locator('.model-card').first().waitFor();
+
+    // 4. Bookmark Clara Lin + attach a short reminder note -> verify it appears in Bookmarks
+    const claraCard = scopedPage
+      .locator('.model-card')
+      .filter({ hasText: 'Clara Lin' })
+      .first();
+    await claraCard.getByRole('button', { name: 'Bookmark Clara Lin' }).click();
+    await claraCard
+      .getByRole('button', { name: 'Add bookmark note for Clara Lin' })
+      .click();
+    await scopedPage
+      .getByPlaceholder('Add a short reminder…')
+      .fill('Top portrait pick');
+    await Promise.all([
+      scopedPage.waitForResponse(
+        (res) =>
+          res.url().includes('/api/curations/mark/model/') &&
+          res.request().method() === 'PUT' &&
+          res.status() === 200,
+      ),
+      scopedPage.getByRole('button', { name: 'Save', exact: true }).click(),
+    ]);
+    await scopedPage
+      .getByRole('button', { name: /Bookmarks/ })
+      .first()
+      .click();
+    await scopedPage
+      .getByRole('heading', { name: 'Bookmarks', level: 1 })
+      .waitFor();
+    await scopedPage.getByText('Top portrait pick').waitFor();
+    await checkLayout(scopedPage, 'bookmarks-notes', 1440);
+
+    // 5. Settings Access & Privacy card -> Lock now returns to public Movies
+    await scopedPage
+      .getByRole('button', { name: /Settings/ })
+      .first()
+      .click();
+    await scopedPage.getByText('Access & Privacy').waitFor();
+    await scopedPage
+      .getByRole('checkbox', { name: 'Protect Galleries' })
+      .waitFor();
+    await scopedPage.getByRole('button', { name: 'Lock now' }).click();
+    await scopedPage
+      .getByRole('heading', { name: 'Movies', level: 1 })
+      .waitFor();
+    assert.deepEqual(
+      scopedErrors,
+      [],
+      `Scoped PIN browser errors: ${scopedErrors.join('; ')}`,
+    );
+  } finally {
+    await scopedCtx.close();
+  }
+
   console.log(JSON.stringify({ screenshots, results }, null, 2));
 } finally {
   await browser.close();
