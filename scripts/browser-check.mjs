@@ -2191,8 +2191,9 @@ try {
     // Once the in-flight scan finishes, album now has 3 images (0.png, 1.png, cover.png) -> counter becomes 2 / 3
     await coldPage.waitForFunction(
       () =>
-        document.querySelector('.light-counter')?.textContent?.trim() ===
-        '2 / 3',
+        document
+          .querySelector('[aria-label="Album position"]')
+          ?.getAttribute('aria-valuetext') === 'Image 2 of 3',
       undefined,
       { timeout: 6000 },
     );

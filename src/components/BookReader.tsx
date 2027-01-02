@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Spinner } from '@nocoo/basalt';
 import {
   BookOpen,
   Bookmark,
@@ -907,12 +906,30 @@ export function BookReader({
         </button>
       </div>
 
+      {(loadingBook || (!engineReady && !errorMsg)) && (
+        <div className="fs-reader-skeleton" aria-hidden="true">
+          <i className="h" />
+          <i />
+          <i style={{ width: '94%' }} />
+          <i style={{ width: '88%' }} />
+          <i className="gap" style={{ width: '62%' }} />
+          <i />
+          <i style={{ width: '91%' }} />
+          <i style={{ width: '96%' }} />
+          <i style={{ width: '74%' }} />
+        </div>
+      )}
+
       {/* Center loading / error / transient feedback layer */}
       <div className="fs-center">
         {(loadingBook || (!engineReady && !errorMsg)) && (
-          <div className="fs-reader-state fs-glass strong" role="status">
-            <Spinner size="md" />
-            <p>Opening {activeFile?.title || book.title}…</p>
+          <div
+            className="fs-spin fs-glass"
+            role="status"
+            aria-label={`Opening ${activeFile?.title || book.title}`}
+          >
+            <div className="arc" />
+            <span>Opening {activeFile?.title || book.title}…</span>
           </div>
         )}
 
@@ -1008,54 +1025,6 @@ export function BookReader({
           <div className="fs-group fs-glass">
             <button
               type="button"
-              className={`fs-btn${sheetOpen && sheetTab === 'toc' ? ' on' : ''}`}
-              aria-label="Table of contents"
-              data-tip="Contents"
-              data-kbd="T"
-              onClick={() =>
-                sheetOpen && sheetTab === 'toc'
-                  ? setSheetOpen(false)
-                  : openSheet('toc')
-              }
-            >
-              <List strokeWidth={1.8} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              className={`fs-btn desk${sheetOpen && sheetTab === 'search' ? ' on' : ''}`}
-              aria-label="Search in book"
-              data-tip="Search in book"
-              data-kbd="/"
-              onClick={() =>
-                sheetOpen && sheetTab === 'search'
-                  ? setSheetOpen(false)
-                  : openSheet('search')
-              }
-            >
-              <Search strokeWidth={1.8} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              data-reader-display-btn
-              className={`fs-btn${displayAnchor ? ' on' : ''}`}
-              aria-label="Typography and display"
-              aria-expanded={Boolean(displayAnchor)}
-              data-tip="Typography & theme"
-              data-kbd="A"
-              onClick={(e) => {
-                hideTooltip();
-                setDisplayAnchor((cur) => (cur ? null : e.currentTarget));
-              }}
-            >
-              <Type strokeWidth={1.8} aria-hidden="true" />
-            </button>
-
-            <span className="fs-sep" aria-hidden="true" />
-
-            <button
-              type="button"
               className={`fs-btn like${liked ? ' on pop' : ''}`}
               aria-label={liked ? 'Remove from favorites' : 'Add to favorites'}
               aria-pressed={liked}
@@ -1088,31 +1057,50 @@ export function BookReader({
               <BurstParticles activeKey={markBurst} />
             </button>
 
-            {activeFile && (
-              <a
-                className="fs-btn desk"
-                href={activeFile.downloadUrl}
-                download={activeFile.filename}
-                aria-label="Download original file"
-                data-tip="Download"
-              >
-                <Download strokeWidth={1.8} aria-hidden="true" />
-              </a>
-            )}
+            <span className="fs-sep" aria-hidden="true" />
 
             <button
               type="button"
-              className="fs-btn desk"
-              aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-              data-tip={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-              data-kbd="F"
-              onClick={toggleFullscreen}
+              className={`fs-btn${sheetOpen && sheetTab === 'toc' ? ' on' : ''}`}
+              aria-label="Table of contents"
+              data-tip="Contents"
+              data-kbd="T"
+              onClick={() =>
+                sheetOpen && sheetTab === 'toc'
+                  ? setSheetOpen(false)
+                  : openSheet('toc')
+              }
             >
-              {fullscreen ? (
-                <Minimize2 strokeWidth={1.8} aria-hidden="true" />
-              ) : (
-                <Maximize2 strokeWidth={1.8} aria-hidden="true" />
-              )}
+              <List strokeWidth={1.8} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className={`fs-btn desk${sheetOpen && sheetTab === 'search' ? ' on' : ''}`}
+              aria-label="Search in book"
+              data-tip="Search in book"
+              data-kbd="/"
+              onClick={() =>
+                sheetOpen && sheetTab === 'search'
+                  ? setSheetOpen(false)
+                  : openSheet('search')
+              }
+            >
+              <Search strokeWidth={1.8} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className={`fs-btn${sheetOpen && sheetTab === 'info' ? ' on' : ''}`}
+              aria-label="Book info"
+              data-tip="Book info"
+              onClick={() =>
+                sheetOpen && sheetTab === 'info'
+                  ? setSheetOpen(false)
+                  : openSheet('info')
+              }
+            >
+              <Info strokeWidth={1.8} aria-hidden="true" />
             </button>
 
             <button
@@ -1679,8 +1667,8 @@ export function BookReader({
 
       {/* Bottom capsule dock matching LightboxView & CinemaPlayer */}
       <div ref={dockWrapRef} className="fs-dock-wrap fs-chrome hides">
-        <div className="fs-dock fs-glass strong fs-reader-dock">
-          <div className="fs-rail-row">
+        <div className="fs-dock fs-vdock fs-glass strong fs-reader-dock">
+          <div className="d-rail fs-rail-row">
             <span className="fs-time-pill fs-num">
               {formatReaderProgressPct(displayedFraction)}
             </span>
@@ -1746,14 +1734,12 @@ export function BookReader({
               />
             </div>
 
-            {pageNum && totalPages ? (
-              <span className="fs-time-pill fs-num">
-                {pageNum} / {totalPages}
-              </span>
-            ) : null}
+            <span className="fs-time-pill fs-num dim">
+              {pageNum && totalPages ? `${pageNum} / ${totalPages}` : '—'}
+            </span>
           </div>
 
-          <div className="fs-dock-row">
+          <div className="d-left fs-cluster">
             <button
               type="button"
               className="fs-btn"
@@ -1774,45 +1760,6 @@ export function BookReader({
             >
               <ChevronRight strokeWidth={1.8} aria-hidden="true" />
             </button>
-
-            <span className="fs-sep" aria-hidden="true" />
-
-            <button
-              type="button"
-              className="fs-btn"
-              aria-label={
-                activeFile?.format === 'pdf' ? 'Zoom out' : 'Smaller text'
-              }
-              data-tip={
-                activeFile?.format === 'pdf' ? 'Zoom out' : 'Smaller text'
-              }
-              data-kbd="−"
-              onClick={() => handleAdjustScale(-1)}
-            >
-              <Minus strokeWidth={1.8} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="fs-btn"
-              aria-label={
-                activeFile?.format === 'pdf' ? 'Zoom in' : 'Larger text'
-              }
-              data-tip={
-                activeFile?.format === 'pdf' ? 'Zoom in' : 'Larger text'
-              }
-              data-kbd="+"
-              onClick={() => handleAdjustScale(1)}
-            >
-              <Plus strokeWidth={1.8} aria-hidden="true" />
-            </button>
-
-            <span
-              className="fs-reader-dock-chapter grow"
-              title={chapterLabel || activeFile?.title || book.title}
-            >
-              {chapterLabel || activeFile?.title || book.title}
-            </span>
-
             {files.length > 1 && (
               <button
                 type="button"
@@ -1831,6 +1778,70 @@ export function BookReader({
                 </span>
               </button>
             )}
+          </div>
+
+          <div className="d-mid fs-cluster">
+            <button
+              type="button"
+              className="fs-btn"
+              aria-label={
+                activeFile?.format === 'pdf' ? 'Zoom out' : 'Smaller text'
+              }
+              data-tip={
+                activeFile?.format === 'pdf' ? 'Zoom out' : 'Smaller text'
+              }
+              data-kbd="−"
+              onClick={() => handleAdjustScale(-1)}
+            >
+              <Minus strokeWidth={1.8} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="fs-btn text fs-zoom-pill fs-num"
+              aria-label={
+                activeFile?.format === 'pdf' ? 'Reset zoom' : 'Reset text size'
+              }
+              data-tip={
+                activeFile?.format === 'pdf' ? 'Reset zoom' : 'Reset text size'
+              }
+              onClick={handleResetScale}
+            >
+              {activeFile?.format === 'pdf'
+                ? `${Math.round(prefs.pdfZoom * 100)}%`
+                : `${prefs.fontSize}px`}
+            </button>
+            <button
+              type="button"
+              className="fs-btn"
+              aria-label={
+                activeFile?.format === 'pdf' ? 'Zoom in' : 'Larger text'
+              }
+              data-tip={
+                activeFile?.format === 'pdf' ? 'Zoom in' : 'Larger text'
+              }
+              data-kbd="+"
+              onClick={() => handleAdjustScale(1)}
+            >
+              <Plus strokeWidth={1.8} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="d-right fs-cluster">
+            <button
+              type="button"
+              data-reader-display-btn
+              className={`fs-btn${displayAnchor ? ' on' : ''}`}
+              aria-label="Typography and display"
+              aria-expanded={Boolean(displayAnchor)}
+              data-tip="Typography & theme"
+              data-kbd="A"
+              onClick={(e) => {
+                hideTooltip();
+                setDisplayAnchor((cur) => (cur ? null : e.currentTarget));
+              }}
+            >
+              <Type strokeWidth={1.8} aria-hidden="true" />
+            </button>
 
             <button
               type="button"
@@ -1867,18 +1878,31 @@ export function BookReader({
               </button>
             )}
 
+            {activeFile && (
+              <a
+                className="fs-btn desk"
+                href={activeFile.downloadUrl}
+                download={activeFile.filename}
+                aria-label="Download original file"
+                data-tip="Download"
+              >
+                <Download strokeWidth={1.8} aria-hidden="true" />
+              </a>
+            )}
+
             <button
               type="button"
-              className={`fs-btn${sheetOpen && sheetTab === 'info' ? ' on' : ''}`}
-              aria-label="Book info"
-              data-tip="Book info"
-              onClick={() =>
-                sheetOpen && sheetTab === 'info'
-                  ? setSheetOpen(false)
-                  : openSheet('info')
-              }
+              className="fs-btn desk"
+              aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              data-tip={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              data-kbd="F"
+              onClick={toggleFullscreen}
             >
-              <Info strokeWidth={1.8} aria-hidden="true" />
+              {fullscreen ? (
+                <Minimize2 strokeWidth={1.8} aria-hidden="true" />
+              ) : (
+                <Maximize2 strokeWidth={1.8} aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>

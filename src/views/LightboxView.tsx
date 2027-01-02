@@ -1517,6 +1517,7 @@ export function LightboxView({
 
         <div className="fs-dock fs-vdock fs-glass">
           <div className="d-rail fs-rail-row">
+            <span className="fs-time-pill fs-num">{current + 1}</span>
             <div
               ref={railRef}
               className={`fs-rail${scrubbingRail ? ' dragging' : ''}`}
@@ -1632,9 +1633,7 @@ export function LightboxView({
                 </div>
               )}
             </div>
-            <span className="fs-time-pill fs-num light-counter">
-              {current + 1} / {count}
-            </span>
+            <span className="fs-time-pill fs-num dim">{count}</span>
             {nextPhoto && (
               <span
                 className="fs-next-peek ss-only"

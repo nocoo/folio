@@ -617,7 +617,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 4px 8px 0;
+  padding: 4px 12px 0;
 }
 
 .folio-stage .fs-rail {
@@ -680,16 +680,27 @@
 
 .folio-stage .fs-rail .knob {
   position: absolute;
+  z-index: 2;
   top: 50%;
   left: 0;
   width: 14px;
   height: 14px;
   margin: -7px 0 0 -7px;
   border-radius: 50%;
+  background: var(--fs-crown);
+  box-shadow:
+    0 0 0 2.5px rgb(6 7 10 / 0.5),
+    0 2px 10px rgb(232 53 56 / 0.35);
+  transform: scale(0.58);
+  transition:
+    transform 420ms var(--fs-spring),
+    box-shadow 320ms var(--fs-ease);
+}
+
+.folio-stage .fs-vol .fs-rail .knob {
   background: #fff;
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.5);
   transform: scale(0);
-  transition: transform 320ms var(--fs-spring);
 }
 
 .folio-stage .fs-rail .ticks {
@@ -806,6 +817,10 @@
   text-overflow: ellipsis;
 }
 
+.folio-stage .fs-time-pill.dim {
+  color: var(--fs-plume-3);
+}
+
 .folio-stage .fs-time-pill {
   flex: none;
   display: inline-flex;
@@ -819,7 +834,7 @@
   background: transparent;
   font-size: 12px;
   font-weight: 600;
-  color: var(--fs-plume-2);
+  color: var(--fs-plume);
   text-align: center;
   cursor: default;
 }
@@ -1059,7 +1074,7 @@
 
 .folio-stage .fs-ep .now i {
   width: 3px;
-  background: var(--fs-plume);
+  background: var(--fs-crown);
   border-radius: 2px;
   animation: fs-eq 900ms ease-in-out infinite alternate;
 }
@@ -1511,7 +1526,7 @@
   width: 16px;
   height: 16px;
   flex: none;
-  color: var(--fs-crown);
+  color: var(--fs-plume-2);
 }
 
 .folio-stage .fs-notice .drain {
@@ -2172,12 +2187,44 @@
 }
 
 .folio-stage .fs-spin .arc {
-  width: 38px;
-  height: 38px;
+  position: relative;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  border: 2.5px solid rgb(255 255 255 / 0.14);
-  border-top-color: var(--fs-plume);
-  animation: fs-rot 820ms linear infinite;
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in srgb, var(--fs-plume) 16%, transparent);
+  animation: fs-rot 1100ms cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite;
+}
+
+.folio-stage .fs-spin .arc::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0 62%,
+    color-mix(in srgb, var(--fs-plume) 70%, transparent) 100%
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 1.5px),
+    #000 0
+  );
+  mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 0);
+}
+
+.folio-stage .fs-spin .arc::after {
+  content: '';
+  position: absolute;
+  top: -2.25px;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: var(--fs-crown);
+  box-shadow: 0 0 8px rgb(232 53 56 / 0.55);
 }
 
 @keyframes fs-rot {
@@ -2399,6 +2446,13 @@
   .folio-stage {
     --fs-ctrl: 44px;
   }
+  .folio-stage .fs-rail-row {
+    gap: 8px;
+  }
+  .folio-stage .fs-time-pill {
+    min-width: 40px;
+    padding: 0 4px;
+  }
   .folio-stage .desk {
     display: none !important;
   }
@@ -2526,7 +2580,10 @@
 }
 
 .folio-stage.reader.reader-light .fs-rail .knob {
-  background: var(--fs-plume);
+  background: var(--fs-crown-deep);
+  box-shadow:
+    0 0 0 2.5px var(--fs-ink),
+    0 2px 8px rgb(204 30 36 / 0.3);
 }
 
 .folio-stage.reader.reader-light .fs-seg {
@@ -2784,8 +2841,8 @@
 }
 
 .folio-stage.reader .fs-theme-swatch[aria-pressed='true'] {
-  border-color: var(--fs-crown);
-  box-shadow: 0 0 0 1px var(--fs-crown);
+  border-color: var(--fs-plume);
+  box-shadow: 0 0 0 1px var(--fs-plume);
 }
 
 .folio-stage.reader .fs-theme-dot {
@@ -2832,9 +2889,20 @@
 }
 
 .folio-stage.reader .fs-toc-btn.active {
-  background: rgb(242 95 100 / 0.14);
-  color: var(--fs-crown);
+  background: var(--fs-hover);
+  color: var(--fs-plume);
   font-weight: 600;
+}
+
+.folio-stage.reader .fs-toc-btn.active > span:first-child::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 8px 0 -2px;
+  border-radius: 50%;
+  background: var(--fs-crown);
+  vertical-align: 0.18em;
 }
 
 .folio-stage.reader .fs-toc-btn .meta {
@@ -2865,7 +2933,7 @@
 }
 
 .folio-stage.reader .fs-reader-search-input:focus {
-  border-color: var(--fs-crown);
+  border-color: color-mix(in srgb, var(--fs-plume) 45%, transparent);
 }
 
 .folio-stage.reader .fs-search-hit {
@@ -2894,7 +2962,7 @@
 }
 
 .folio-stage.reader .fs-search-hit mark {
-  background: rgb(242 95 100 / 0.28);
+  background: rgb(211 185 115 / 0.34);
   color: inherit;
   border-radius: 3px;
   padding: 0 2px;
@@ -2952,50 +3020,57 @@
   color: var(--fs-plume-2);
 }
 
-.folio-stage.reader .fs-reader-dock {
+/* Reader skeleton page while the book opens */
+.folio-stage.reader .fs-reader-skeleton {
+  position: absolute;
+  z-index: 1;
+  top: calc(var(--fs-safe-top) + 112px);
+  left: 50%;
+  width: min(620px, calc(100vw - 64px));
+  transform: translateX(-50%);
   display: grid;
-  gap: 6px;
-  padding: 10px 14px 8px;
+  gap: 14px;
+  pointer-events: none;
+  animation: fs-stage-in 420ms var(--fs-ease) both;
 }
 
-.folio-stage.reader .fs-reader-dock .fs-rail-row {
-  padding: 4px 12px 0;
-  gap: 12px;
+.folio-stage.reader .fs-reader-skeleton i {
+  display: block;
+  height: 11px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--fs-plume) 6%, transparent) 30%,
+    color-mix(in srgb, var(--fs-plume) 13%, transparent) 50%,
+    color-mix(in srgb, var(--fs-plume) 6%, transparent) 70%
+  );
+  background-size: 220% 100%;
+  animation: fs-shimmer 1.6s linear infinite;
 }
 
-.folio-stage.reader .fs-reader-dock .fs-time-pill {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--fs-plume-2);
-  white-space: nowrap;
-  flex: none;
+.folio-stage.reader .fs-reader-skeleton i.h {
+  width: 46%;
+  height: 26px;
+  margin-bottom: 14px;
+  border-radius: 8px;
 }
 
-.folio-stage.reader .fs-reader-dock-chapter {
-  min-width: 0;
-  padding: 0 12px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--fs-plume-2);
-  text-align: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.folio-stage.reader .fs-reader-skeleton i.gap {
+  margin-bottom: 12px;
+}
+
+@keyframes fs-shimmer {
+  from {
+    background-position: 110% 0;
+  }
+  to {
+    background-position: -110% 0;
+  }
 }
 
 @media (max-width: 760px) {
   .folio-stage.reader .fs-top-right .fs-group .fs-btn {
     --fs-ctrl: 38px;
-  }
-  .folio-stage.reader .fs-reader-dock {
-    padding: 10px 12px 8px;
-  }
-  .folio-stage.reader .fs-reader-dock .fs-rail-row {
-    padding: 4px 10px 0;
-    gap: 10px;
-  }
-  .folio-stage.reader .fs-reader-dock-chapter {
-    display: none;
   }
 }
 
@@ -3099,7 +3174,9 @@
 }
 
 .folio-stage.reader .fs-reader-file-item.active {
-  background: rgb(242 95 100 / 0.13);
+  background: var(--fs-hover);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--fs-plume) 14%, transparent);
 }
 
 .folio-stage.reader .fs-reader-file-main {

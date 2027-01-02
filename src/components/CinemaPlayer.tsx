@@ -1714,6 +1714,7 @@ export function CinemaPlayer({
               />
               <BurstParticles activeKey={markBurstKey} />
             </button>
+            <span className="fs-sep" aria-hidden="true" />
             <button
               type="button"
               className={`fs-btn${showStats ? ' on' : ''}`}
@@ -1725,7 +1726,6 @@ export function CinemaPlayer({
             >
               <Activity size={18} strokeWidth={1.7} aria-hidden="true" />
             </button>
-            <span className="fs-sep" aria-hidden="true" />
             <button
               type="button"
               className="fs-btn desk"
@@ -2232,7 +2232,7 @@ export function CinemaPlayer({
 
               <button
                 type="button"
-                className="fs-time-pill fs-num"
+                className="fs-time-pill fs-num dim"
                 aria-label="Toggle remaining time"
                 data-tip="Toggle remaining time"
                 onClick={() => setShowRemaining((r) => !r)}
@@ -2245,6 +2245,29 @@ export function CinemaPlayer({
 
             <div className="fs-dock-row">
               <div className="fs-cluster">
+                {canSwitchPlaylist && (
+                  <button
+                    type="button"
+                    className="fs-btn desk"
+                    aria-label="Previous item"
+                    data-tip="Previous"
+                    data-kbd="P"
+                    disabled={!prevEntry}
+                    onClick={() => prevEntry && selectEntry(prevEntry)}
+                  >
+                    <SkipBack size={18} strokeWidth={1.7} aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="fs-btn"
+                  aria-label="Rewind 10 seconds"
+                  data-tip="Back 10s"
+                  data-kbd="←"
+                  onClick={() => stepSeek(-10)}
+                >
+                  <RotateCcw size={18} strokeWidth={1.7} aria-hidden="true" />
+                </button>
                 <button
                   type="button"
                   className="fs-btn primary"
@@ -2268,29 +2291,6 @@ export function CinemaPlayer({
                       aria-hidden="true"
                     />
                   )}
-                </button>
-                {canSwitchPlaylist && (
-                  <button
-                    type="button"
-                    className="fs-btn desk"
-                    aria-label="Previous item"
-                    data-tip="Previous"
-                    data-kbd="P"
-                    disabled={!prevEntry}
-                    onClick={() => prevEntry && selectEntry(prevEntry)}
-                  >
-                    <SkipBack size={18} strokeWidth={1.7} aria-hidden="true" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="fs-btn"
-                  aria-label="Rewind 10 seconds"
-                  data-tip="Back 10s"
-                  data-kbd="←"
-                  onClick={() => stepSeek(-10)}
-                >
-                  <RotateCcw size={18} strokeWidth={1.7} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
